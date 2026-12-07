@@ -276,7 +276,9 @@ class TestViewer(CmdlineTmpl):
             if (match := re.match(r"v(\d+\.\d+)-[0-9a-f]+$", path)) is not None:
                 perfetto_version = match.group(1)
                 with open(os.path.join(web_dist_path, "trace_processor")) as f:
-                    match = re.search(r"tools/roll-prebuilts v(\d+\.\d+)", f.read())
+                    match = re.search(
+                        r"tools/(?:release/)?roll-prebuilts v(\d+\.\d+)", f.read()
+                    )
                 if match is None:
                     self.fail("Can't find perfetto version in trace_processor")
                 processor_version = match.group(1)
