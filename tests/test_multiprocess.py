@@ -348,6 +348,15 @@ os.kill(os.getpid(), signal.SIGTERM)
 print("survived")
 """
 
+file_sigterm_in_exit_function = """
+import os
+import signal
+from multiprocessing.util import Finalize
+
+# exitpriority=0 runs in multiprocessing's atexit hook before viztracer saves
+Finalize(None, os.kill, args=(os.getpid(), signal.SIGTERM), exitpriority=0)
+"""
+
 file_loky = """
 from loky import get_reusable_executor
 import time
@@ -841,6 +850,16 @@ class TestMultiprocessing(CmdlineTmpl):
             expected_output_file=None,
             script=file_sigterm_after_exit_routine,
             expected_stdout="survived",
+        )
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_sigterm_in_exit_function(self):
+        # A SIGTERM during multiprocessing's exit hook should let it finish
+        # and save the trace, not exit before viztracer's finalizer runs
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=file_sigterm_in_exit_function,
         )
 
     def test_multiprosessing_stack_depth(self):
