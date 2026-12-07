@@ -65,6 +65,11 @@
 
 #define CHECK_FLAG(reg, flag) (((reg) & (flag)) != 0) 
 
+#ifndef Py_NO_INLINE
+// Py_NO_INLINE is new in Python 3.11
+#define Py_NO_INLINE _Py_NO_INLINE
+#endif
+
 #define SNAPTRACE_TOOL_ID 2
 
 struct FunctionNode {
@@ -115,6 +120,7 @@ typedef struct {
     unsigned int check_flags;
     int verbose;
     char* lib_file_path;
+    size_t lib_file_path_len;
     int max_stack_depth;
     PyObject* process_name;
     PyObject* include_files;
