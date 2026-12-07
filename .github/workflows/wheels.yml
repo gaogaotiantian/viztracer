@@ -30,14 +30,14 @@ jobs:
         arch: [auto, aarch64]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Set up QEMU
         if: ${{ matrix.arch == 'aarch64' }}
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
         with:
           image: tonistiigi/binfmt:master
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: 3.11
       - name: Install dependencies
@@ -59,7 +59,7 @@ jobs:
 
       - name: Upload wheels
         if: ${{ inputs.upload_artifacts || false }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.os }}-${{ matrix.arch }}
           path: wheelhouse/*.whl
@@ -73,9 +73,9 @@ jobs:
         os: [macos-latest, macos-15-intel, windows-latest, windows-11-arm]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Install dependencies
@@ -107,7 +107,7 @@ jobs:
 
       - name: Upload wheels
         if: ${{ inputs.upload_artifacts || false }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           # Upload all wheels built in wheelhouse/*
           name: wheels-${{ matrix.os }}
