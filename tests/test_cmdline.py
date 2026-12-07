@@ -1010,7 +1010,7 @@ class TestCommandLineBasic(CmdlineTmpl):
         )
 
     @skipIf(
-        platform.machine() == "ARM64"
+        sys.platform == "win32"
         or (sys.platform == "darwin" and platform.machine() == "x86_64"),
         "jaxlib is not available on this platform",
     )
