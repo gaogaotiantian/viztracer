@@ -602,7 +602,10 @@ class VizTracer(Tracer):
             # For multiprocessing.pool, it's possible we receive SIGTERM
             # in util._exit_function(), but before tracer.exit_routine()
             # executes. In this case, we can just let the exit finish
-            if not frame_stack_has_func(
+            # Pool re-sends SIGTERM, so it can also arrive after exit_routine().
+            # In a forked child, SystemExit raised then could skip os._exit()
+            # and run the parent's code
+            if not self._exiting and not frame_stack_has_func(
                 frame, (self.exit_routine, multiprocessing.util._exit_function)
             ):
                 sys.exit(0)

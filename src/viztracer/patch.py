@@ -15,6 +15,7 @@ import sys
 import textwrap
 import weakref
 from multiprocessing import Process
+from multiprocessing.process import BaseProcess
 from typing import TYPE_CHECKING, Any, Callable, Sequence, no_type_check
 
 if TYPE_CHECKING:
@@ -154,6 +155,37 @@ def patch_subprocess(viz_args: list[str]) -> None:
     setattr(subprocess.Popen, "__init__", subprocess_init)
 
 
+@functools.cache
+def patch_multiprocessing_pool() -> None:
+    # Pool.terminate() sends SIGTERM to each worker once, then waits for it. The
+    # worker can miss it: its SIGTERM handler is Python code, which CPython only
+    # runs between bytecodes. If SIGTERM arrives right before the worker blocks on
+    # the task queue lock, which the pool holds, the handler never runs. So keep
+    # sending SIGTERM to a terminated pool worker until it exits.
+    # Patch only once and never undo it, a pool still open at exit is terminated
+    # by multiprocessing's atexit finalizer, after tracer.stop() removed the hooks
+    terminate_orig = BaseProcess.terminate
+    join_orig = BaseProcess.join
+
+    def terminate(self):
+        # Pool names its workers *PoolWorker-N, start() already deleted _target
+        if "PoolWorker" in self.name:
+            self._viztracer_terminated = True
+        terminate_orig(self)
+
+    def join(self, timeout=None):
+        if timeout is None and getattr(self, "_viztracer_terminated", False):
+            join_orig(self, 1)
+            while self.exitcode is None:
+                terminate_orig(self)
+                join_orig(self, 1)
+        else:
+            join_orig(self, timeout)
+
+    setattr(BaseProcess, "terminate", terminate)
+    setattr(BaseProcess, "join", join)
+
+
 def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
     tracer_ref = weakref.ref(tracer)
 
@@ -242,6 +274,8 @@ def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
 
         multiprocessing.util.spawnv_passfds_orig = multiprocessing.util.spawnv_passfds  # type: ignore
         multiprocessing.util.spawnv_passfds = spawnv_passfds  # type: ignore
+
+        patch_multiprocessing_pool()
 
 
 class SpawnProcess:
