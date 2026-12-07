@@ -297,6 +297,57 @@ if __name__ == "__main__":
     done.set()
 """
 
+file_pool_sigterm_lost = """
+import multiprocessing
+import signal
+import sys
+import time
+
+
+def lose_first_sigterm(started):
+    global worker_started
+    worker_started = started
+    # A worker can miss the SIGTERM from Pool.terminate(), e.g. if it arrives
+    # right before the worker blocks in sem_wait(). Swallow the first one
+    handler = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, lambda signum, frame: signal.signal(signal.SIGTERM, handler))
+
+
+def sleep_in_worker():
+    worker_started.set()
+    time.sleep(120)
+
+
+if __name__ == "__main__":
+    pools = []
+    for method in ("fork", "forkserver", "spawn"):
+        if method in multiprocessing.get_all_start_methods():
+            ctx = multiprocessing.get_context(method)
+            started = ctx.Event()
+            pool = ctx.Pool(1, initializer=lose_first_sigterm, initargs=(started,))
+            pool.apply_async(sleep_in_worker)
+            started.wait()
+            if "--leave-open" in sys.argv:
+                # multiprocessing terminates it at exit, after viztracer stops
+                pools.append(pool)
+            else:
+                pool.terminate()
+"""
+
+file_sigterm_after_exit_routine = """
+import os
+import signal
+
+from viztracer import VizTracer
+
+tracer = VizTracer(verbose=0)
+tracer.register_exit()
+# Pretend exit_routine() has run, a repeated SIGTERM should not raise SystemExit
+tracer._exiting = True
+os.kill(os.getpid(), signal.SIGTERM)
+print("survived")
+"""
+
 file_loky = """
 from loky import get_reusable_executor
 import time
@@ -754,6 +805,42 @@ class TestMultiprocessing(CmdlineTmpl):
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
             script=file_pool_sigterm_before_worker_ready,
+        )
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_multiprocessing_pool_sigterm_lost(self):
+        # Pool.terminate() must not wait forever for a worker that lost its
+        # SIGTERM, and the worker should still save its trace. That includes a
+        # pool still open at exit, which is terminated after tracer.stop()
+        start_methods = [
+            method
+            for method in ("fork", "forkserver", "spawn")
+            if method in multiprocessing.get_all_start_methods()
+        ]
+
+        def check_func(data):
+            pids = set()
+            for entry in data["traceEvents"]:
+                if "sleep_in_worker" in entry.get("name", ""):
+                    pids.add(entry["pid"])
+            self.assertEqual(len(pids), len(start_methods))
+
+        for args in ([], ["--leave-open"]):
+            with self.subTest(args=args):
+                self.template(
+                    ["viztracer", "-o", "result.json", "cmdline_test.py", *args],
+                    expected_output_file="result.json",
+                    script=file_pool_sigterm_lost,
+                    check_func=check_func,
+                )
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_sigterm_after_exit_routine(self):
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            expected_output_file=None,
+            script=file_sigterm_after_exit_routine,
+            expected_stdout="survived",
         )
 
     def test_multiprosessing_stack_depth(self):
