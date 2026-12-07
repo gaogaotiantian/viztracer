@@ -155,15 +155,17 @@ def patch_subprocess(viz_args: list[str]) -> None:
     setattr(subprocess.Popen, "__init__", subprocess_init)
 
 
-@functools.cache
 def patch_multiprocessing_pool() -> None:
     # Pool.terminate() sends SIGTERM to each worker once, then waits for it. The
     # worker can miss it: its SIGTERM handler is Python code, which CPython only
     # runs between bytecodes. If SIGTERM arrives right before the worker blocks on
     # the task queue lock, which the pool holds, the handler never runs. So keep
     # sending SIGTERM to a terminated pool worker until it exits.
-    # Patch only once and never undo it, a pool still open at exit is terminated
-    # by multiprocessing's atexit finalizer, after tracer.stop() removed the hooks
+    # tracer.stop() keeps this patch, a pool still open at exit is terminated by
+    # multiprocessing's atexit finalizer before tracer.exit_routine() runs.
+    # tracer.terminate() undoes it with unpatch_multiprocessing_pool().
+    if hasattr(BaseProcess, "_viztracer_terminate_orig"):
+        return
     terminate_orig = BaseProcess.terminate
     join_orig = BaseProcess.join
 
@@ -182,8 +184,18 @@ def patch_multiprocessing_pool() -> None:
         else:
             join_orig(self, timeout)
 
+    setattr(BaseProcess, "_viztracer_terminate_orig", terminate_orig)
+    setattr(BaseProcess, "_viztracer_join_orig", join_orig)
     setattr(BaseProcess, "terminate", terminate)
     setattr(BaseProcess, "join", join)
+
+
+def unpatch_multiprocessing_pool() -> None:
+    if hasattr(BaseProcess, "_viztracer_terminate_orig"):
+        setattr(BaseProcess, "terminate", BaseProcess._viztracer_terminate_orig)  # type: ignore[attr-defined]
+        setattr(BaseProcess, "join", BaseProcess._viztracer_join_orig)  # type: ignore[attr-defined]
+        delattr(BaseProcess, "_viztracer_terminate_orig")
+        delattr(BaseProcess, "_viztracer_join_orig")
 
 
 def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:

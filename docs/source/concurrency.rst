@@ -64,6 +64,17 @@ so the report can include all processes. You can skip the waiting using Ctrl+C.
 
 This feature is available on all platforms and for both ``fork`` and ``spawn`` type ``Process``.
 
+For inline VizTracer, pass ``ignore_multiprocess=False``
+
+.. code-block:: python
+
+    with VizTracer(ignore_multiprocess=False):
+        with multiprocessing.Pool(4) as pool:
+            pool.map(work, range(10))
+
+Inline VizTracer doesn't change your ``SIGTERM`` handler. If you want the report saved when the main process
+gets ``SIGTERM``, call ``tracer.register_exit()``. The traced child processes always do.
+
 However, on Windows, ``multiprocessing.Pool`` won't work with VizTracer because there's no way to gracefully catch the exit of the process
 
 os.fork()
@@ -87,8 +98,9 @@ generic multi process support
 
 VizTracer has a simple instrumentation for all the third party libraries to integrate VizTracer to their multi process code.
 
-First, your main process has to be executed by ``viztracer``. Inline VizTracer won't work. In your program, you need
-``get_tracer().init_kwargs``, which is a ``Dict`` that can be easily serializable with ``pickle`` or other libraries.
+First, your main process has to be executed by ``viztracer``, or traced by an inline ``VizTracer(ignore_multiprocess=False)``.
+In your program, you need ``get_tracer().init_kwargs``, which is a ``Dict`` that can be easily serializable with ``pickle``
+or other libraries.
 
 Then, pass this argument to your sub-process, and instantiate a VizTracer object with it
 
@@ -99,6 +111,7 @@ Then, pass this argument to your sub-process, and instantiate a VizTracer object
     tracer.register_exit()
     tracer.start()
 
+``register_exit()`` saves the report when the sub-process exits, including when it gets ``SIGTERM``.
 And you are good to go. The main process should collect the data from sub-processes automatically and put together a report.
 
 combine reports
