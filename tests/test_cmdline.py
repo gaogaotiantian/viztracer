@@ -5,6 +5,7 @@ import configparser
 import importlib.util
 import json
 import os
+import platform
 import re
 import signal
 import sys
@@ -196,7 +197,7 @@ async def print_sum(x, y):
     await t1
     await t2
 
-loop = asyncio.get_event_loop()
+loop = asyncio.new_event_loop()
 loop.run_until_complete(print_sum(1, 2))
 loop.close()
 """
@@ -1009,8 +1010,9 @@ class TestCommandLineBasic(CmdlineTmpl):
         )
 
     @skipIf(
-        sys.platform == "win32" or sys.version_info >= (3, 11),
-        "jaxlib does not support Windows",
+        platform.machine() == "ARM64"
+        or (sys.platform == "darwin" and platform.machine() == "x86_64"),
+        "jaxlib is not available on this platform",
     )
     def test_sanitize_function_name(self):
         self.template(
