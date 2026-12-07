@@ -312,6 +312,20 @@ class HookManager:
             cls._sigmask_before_fork = None
         return cls._instance
 
+    @staticmethod
+    def _with_tracer(method: Callable[..., None]) -> Callable[..., None]:
+        # Call the hook with the active tracer, skip it if there is none
+        @functools.wraps(method)
+        def wrapper(self: HookManager, *args: Any) -> None:
+            if (
+                self._tracer
+                and (tracer := self._tracer())
+                and not tracer.ignore_multiprocess
+            ):
+                method(self, tracer, *args)
+
+        return wrapper
+
     def set_tracer(self, tracer: VizTracer | None) -> None:
         self._tracer = weakref.ref(tracer) if tracer is not None else None
         self.install_hooks()
@@ -322,7 +336,7 @@ class HookManager:
                 os.register_at_fork(
                     before=self._before_fork,
                     after_in_parent=self._after_fork_in_parent,
-                    after_in_child=self._after_fork,
+                    after_in_child=self._after_fork_in_child,
                 )
             sys.addaudithook(self._audit_callback)
             self._installed = True
@@ -341,23 +355,22 @@ class HookManager:
     def _after_fork_in_parent(self):
         signal.pthread_sigmask(signal.SIG_SETMASK, self._sigmask_before_fork)
 
-    def _after_fork(self):
+    def _after_fork_in_child(self):
         try:
-            if (
-                self._tracer
-                and (tracer := self._tracer())
-                and not tracer.ignore_multiprocess
-            ):
-                if tracer.report_server_process is not None:
-                    tracer.report_server_process = None
-                if tracer.report_socket_file is not None:
-                    # Reconnect to report server in the forked child process
-                    # otherwise it conflicts with the parent's connection
-                    tracer.connect_report_server()
-                tracer.register_exit()
-                tracer.start()
+            self._after_fork()
         finally:
             self._unblock_sigterm_in_child()
+
+    @_with_tracer
+    def _after_fork(self, tracer: VizTracer):
+        if tracer.report_server_process is not None:
+            tracer.report_server_process = None
+        if tracer.report_socket_file is not None:
+            # Reconnect to report server in the forked child process
+            # otherwise it conflicts with the parent's connection
+            tracer.connect_report_server()
+        tracer.register_exit()
+        tracer.start()
 
     def _unblock_sigterm_in_child(self):
         # Use the default action for a SIGTERM received while blocked, the
@@ -369,21 +382,19 @@ class HookManager:
         if callable(handler):
             signal.signal(signal.SIGTERM, handler)
 
-    def _audit_callback(self, event: str, args: Any) -> None:  # pragma: no cover
-        if (
-            self._tracer
-            and (tracer := self._tracer())
-            and not tracer.ignore_multiprocess
-        ):
-            if event == "os.exec":
-                tracer.exit_routine()
+    @_with_tracer
+    def _audit_callback(
+        self, tracer: VizTracer, event: str, args: Any
+    ) -> None:  # pragma: no cover
+        if event == "os.exec":
+            tracer.exit_routine()
 
-            if tracer.log_audit is not None:
-                audit_regex_list = [re.compile(regex) for regex in tracer.log_audit]
-                if len(audit_regex_list) == 0 or any(
-                    (regex.fullmatch(event) for regex in audit_regex_list)
-                ):
-                    tracer.log_instant(event, args={"args": [str(arg) for arg in args]})
+        if tracer.log_audit is not None:
+            audit_regex_list = [re.compile(regex) for regex in tracer.log_audit]
+            if len(audit_regex_list) == 0 or any(
+                (regex.fullmatch(event) for regex in audit_regex_list)
+            ):
+                tracer.log_instant(event, args={"args": [str(arg) for arg in args]})
 
 
 def install_all_hooks(tracer: VizTracer) -> None:
