@@ -179,6 +179,40 @@ clear_stack(struct FunctionNode** stack_top) {
 // Thread info related functions
 // =============================================================================
 
+// Return the name of the thread bootstrapping in the current frame, or NULL
+// if the current frame is not a Thread bootstrap
+static PyObject*
+thread_name_from_bootstrap_frame(void)
+{
+    PyFrameObject* frame = PyEval_GetFrame();
+    if (!frame) {
+        return NULL;
+    }
+    PyCodeObject* code = PyFrame_GetCode(frame);
+    int is_bootstrap = PyUnicode_CompareWithASCIIString(code->co_name, "_bootstrap") == 0;
+    Py_DECREF(code);
+    if (!is_bootstrap) {
+        return NULL;
+    }
+
+    PyObject* thread = PyFrame_GetVarString(frame, "self");
+    if (!thread) {
+        PyErr_Clear();
+        return NULL;
+    }
+
+    PyObject* thread_name = NULL;
+    // Only trust a real Thread, whose name is always a string
+    PyObject* thread_type = PyObject_GetAttrString(threading_module, "Thread");
+    if (thread_type && PyObject_IsInstance(thread, thread_type) == 1) {
+        thread_name = PyObject_GetAttrString(thread, "name");
+    }
+    Py_XDECREF(thread_type);
+    Py_DECREF(thread);
+    PyErr_Clear();
+    return thread_name;
+}
+
 static struct ThreadInfo*
 snaptrace_createthreadinfo(TracerObject* self) {
     struct ThreadInfo* info = PyMem_Calloc(1, sizeof(struct ThreadInfo));
@@ -208,19 +242,28 @@ snaptrace_createthreadinfo(TracerObject* self) {
     PyGILState_STATE state = PyGILState_Ensure();
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
 
-    PyObject* current_thread = PyObject_CallMethod(threading_module, "current_thread", "");
-    if (!current_thread) {
-        PyErr_SetString(PyExc_RuntimeError, "Failed to get current thread");
-        goto cleanup;
-    }
-    PyObject* thread_name = PyObject_GetAttrString(current_thread, "name");
-    if (!thread_name) {
-        // It's okay not having a name
-        PyErr_Clear();
-        thread_name = PyUnicode_FromString("Unknown");
-    }
+    // On Python >= 3.12, the first traced event of a new thread is
+    // Thread._bootstrap, which runs before threading registers the thread in
+    // _active, so current_thread() would return a _DummyThread there. Read
+    // the name from the frame's "self" instead -- it is the Thread object,
+    // whose name is already final.
+    PyObject* thread_name = thread_name_from_bootstrap_frame();
 
-    Py_DECREF(current_thread);
+    if (!thread_name) {
+        PyObject* current_thread = PyObject_CallMethod(threading_module, "current_thread", "");
+        if (!current_thread) {
+            PyErr_SetString(PyExc_RuntimeError, "Failed to get current thread");
+            goto cleanup;
+        }
+        thread_name = PyObject_GetAttrString(current_thread, "name");
+        if (!thread_name) {
+            // It's okay not having a name
+            PyErr_Clear();
+            thread_name = PyUnicode_FromString("Unknown");
+        }
+
+        Py_DECREF(current_thread);
+    }
 
     // Check for existing node for the same tid first
     struct MetadataNode* node = self->metadata_head;
