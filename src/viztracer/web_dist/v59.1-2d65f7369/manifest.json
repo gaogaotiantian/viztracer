@@ -65,9 +65,9 @@
     "assets/syntaqlite-runtime.wasm": "sha256-/2Vh3J/dda+5V70kG6t23YpRk4MCO8Ue2cPVbKKsHiA=",
     "assets/syntaqlite-sqlite.wasm": "sha256-wpSDrwxb4BhCM1q4r0MsFVt2FSuevcDL/7DFUEd4Lbw=",
     "assets/vscode-icon.png": "sha256-gnDKIFtMec1sbVIFhIz6CLCas3ddURGjUzZ8QC8iBrk=",
-    "engine_bundle.js": "sha256-4weSaOlpaBZyJM/NxjtQ3F9Lk+aqCfvpI9MleDg7WnY=",
-    "frontend.css": "sha256-f0iNhp0/p5X4I+mvGhrnH9dQVyb998V/b+Z8nmmDHiM=",
-    "frontend_bundle.js": "sha256-x5bfF0QX+BVyVcHaSfSkd24Iu/6MahVhHNKA/YmIVtw=",
+    "engine_bundle.js": "sha256-2NSUo8YB5IM6Y8ExT40b16n1GLOjDrhmDxJtlfd5bxo=",
+    "frontend.css": "sha256-ONW/DU8ttaoEOAYi2E/emTkRv6ElPUnExq7Km8M8Xkw=",
+    "frontend_bundle.js": "sha256-QidZ69PNdo2+36HCPmS0le0IULlO/SwGvgc4G5b4er0=",
     "proto_utils.wasm": "sha256-QCkyXrH2gAbi9icor1yM9sE+Q85Y6LoKmCz5rjJm7N4=",
     "stdlib_docs.json": "sha256-8aSgAypS+ce/1iRk6P6WHGvJ8vKyzo3CGGnV5xp/A/w=",
     "syntaqlite-runtime.js": "sha256-3LNEjB/tj9I9KvCoyTVFf1GY8053I74X0tW6c8I4mV4=",
@@ -76,6 +76,6 @@
     "trace_processor.wasm": "sha256-NzqMwxV9+Jtx3h/T9KEaDD+7u8g+omfrQ6HdVWISPEI=",
     "trace_processor_memory64.wasm": "sha256-9OkUBDFsGYDysL334qPAx6DzREhKd6Rhyou4YFEOk1Y=",
     "traceconv.wasm": "sha256-Qm5WYU2ZQngODKvQcIILQ1K+hAK0ydw4rrU93YtIWqk=",
-    "traceconv_bundle.js": "sha256-WKdLHhkhMjGSdUnGItH01J516U97v4zSAw0uI3MSmx4="
+    "traceconv_bundle.js": "sha256-eUmasSdOLUN49jyBnqEZbjF/uQjWU6bYda+aGttTkD8="
   }
 }
