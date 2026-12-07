@@ -38,7 +38,7 @@ class TestMultithread(BaseTmpl):
         thread1 = MyThread()
         thread2 = MyThread()
         thread3 = MyThread()
-        thread4 = MyThread()
+        thread4 = MyThread(name="named-thread")
 
         thread1.start()
         thread2.start()
@@ -57,6 +57,10 @@ class TestMultithread(BaseTmpl):
         metadata = [e for e in tracer.data["traceEvents"] if e["ph"] == "M"]
         self.assertEqual(len([e for e in metadata if e["name"] == "process_name"]), 1)
         self.assertEqual(len([e for e in metadata if e["name"] == "thread_name"]), 5)
+        thread_names = [
+            e["args"]["name"] for e in metadata if e["name"] == "thread_name"
+        ]
+        self.assertIn("named-thread", thread_names)
 
     def test_with_small_buffer(self):
         tracer = VizTracer(tracer_entries=300, verbose=0)
