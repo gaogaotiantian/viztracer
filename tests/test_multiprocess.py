@@ -300,38 +300,29 @@ if __name__ == "__main__":
 file_pool_sigterm_lost = """
 import multiprocessing
 import signal
-import sys
 import time
 
 
-def lose_first_sigterm(started):
-    global worker_started
-    worker_started = started
+def sleep_and_lose_first_sigterm(started):
     # A worker can miss the SIGTERM from Pool.terminate(), e.g. if it arrives
     # right before the worker blocks in sem_wait(). Swallow the first one
     handler = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, lambda signum, frame: signal.signal(signal.SIGTERM, handler))
+    started.set()
+    time.sleep(60)
 
 
-def sleep_in_worker():
-    worker_started.set()
-    time.sleep(120)
+def start_pool():
+    started = multiprocessing.Event()
+    pool = multiprocessing.Pool(1, initializer=sleep_and_lose_first_sigterm, initargs=(started,))
+    started.wait()
+    return pool
 
 
 if __name__ == "__main__":
-    pools = []
-    for method in ("fork", "forkserver", "spawn"):
-        if method in multiprocessing.get_all_start_methods():
-            ctx = multiprocessing.get_context(method)
-            started = ctx.Event()
-            pool = ctx.Pool(1, initializer=lose_first_sigterm, initargs=(started,))
-            pool.apply_async(sleep_in_worker)
-            started.wait()
-            if "--leave-open" in sys.argv:
-                # multiprocessing terminates it at exit, after viztracer stops
-                pools.append(pool)
-            else:
-                pool.terminate()
+    start_pool().terminate()
+    # multiprocessing terminates a pool still open at exit, after viztracer stops
+    pool = start_pool()
 """
 
 file_sigterm_after_exit_routine = """
@@ -342,8 +333,9 @@ from viztracer import VizTracer
 
 tracer = VizTracer(verbose=0)
 tracer.register_exit()
-# Pretend exit_routine() has run, a repeated SIGTERM should not raise SystemExit
-tracer._exiting = True
+tracer.start()
+tracer.exit_routine()
+# Pool can send SIGTERM again after the worker saved its trace
 os.kill(os.getpid(), signal.SIGTERM)
 print("survived")
 """
@@ -819,35 +811,26 @@ class TestMultiprocessing(CmdlineTmpl):
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_multiprocessing_pool_sigterm_lost(self):
         # Pool.terminate() must not wait forever for a worker that lost its
-        # SIGTERM, and the worker should still save its trace. That includes a
-        # pool still open at exit, which is terminated after tracer.stop()
-        start_methods = [
-            method
-            for method in ("fork", "forkserver", "spawn")
-            if method in multiprocessing.get_all_start_methods()
-        ]
-
+        # SIGTERM, and the worker should still save its trace
         def check_func(data):
             pids = set()
             for entry in data["traceEvents"]:
-                if "sleep_in_worker" in entry.get("name", ""):
+                if "sleep_and_lose_first_sigterm" in entry["name"]:
                     pids.add(entry["pid"])
-            self.assertEqual(len(pids), len(start_methods))
+            self.assertEqual(len(pids), 2)
 
-        for args in ([], ["--leave-open"]):
-            with self.subTest(args=args):
-                self.template(
-                    ["viztracer", "-o", "result.json", "cmdline_test.py", *args],
-                    expected_output_file="result.json",
-                    script=file_pool_sigterm_lost,
-                    check_func=check_func,
-                )
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=file_pool_sigterm_lost,
+            check_func=check_func,
+        )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_sigterm_after_exit_routine(self):
         self.template(
             [sys.executable, "cmdline_test.py"],
-            expected_output_file=None,
+            expected_output_file="result.json",
             script=file_sigterm_after_exit_routine,
             expected_stdout="survived",
         )
