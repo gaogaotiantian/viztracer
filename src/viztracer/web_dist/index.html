@@ -6,7 +6,7 @@
   <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0" name="viewport" />
   <link rel="shortcut icon" id="favicon" type="image/png" href="data:image/png;base64,iVBORw0KGgo=">
 </head>
-<body data-perfetto_version='{"stable":"v52.0-6b9586def"}'>
+<body data-perfetto_version='{"stable":"v59.1-2d65f7369"}'>
   <!--
     Don't add any content here. The whole <body> is replaced by
     frontend/index.ts when bootstrapping. This is only used for very early
@@ -115,11 +115,29 @@ Technical Information:
       // sub-directory directory, hence ./frontend_bundle.js.
       const version = versionMap[channel] || versionMap['stable'] || '.';
 
+      // Preloading reduce latency of key assets requires for drawing the app.
+      // We need to strike a balance here to avoid kicking off too many
+      // concurrent requests and slowing down everything.
+      // Note: Fonts (and only fonts) require "crossorigin" as per
+      // https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/rel/preload.
+      const fontAttrs = {crossOrigin: '', as: 'font', type: 'font/woff2'}
+      const assetsPreload = {
+        '/frontend.css': {as: 'style'},
+        '/assets/MaterialSymbolsOutlined.woff2': fontAttrs,
+        '/assets/Roboto.woff2': fontAttrs,
+      };
+      for (const [preloadPath, preloadAttrs] of Object.entries(assetsPreload)) {
+        const preloadLink = document.createElement('link');
+        preloadLink.rel = 'preload';
+        preloadLink.href = version + preloadPath;
+        Object.assign(preloadLink, preloadAttrs);
+        document.head.append(preloadLink);
+      }
+
       const script = document.createElement('script');
       script.async = true;
       script.src = version + '/frontend_bundle.js';
       script.onerror = () => errHandler(`Failed to load ${script.src}`);
-
       document.head.append(script);
     })();
   </script>
