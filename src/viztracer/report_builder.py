@@ -15,7 +15,7 @@ from string import Template
 from typing import Any, Sequence, TextIO
 
 from . import __version__
-from .util import atomic_write, color_print, same_line_print
+from .util import atomic_write, color_print, safe_print, same_line_print
 
 
 def get_json(data: dict[str, Any] | str | tuple[str, dict]) -> dict[str, Any]:
@@ -329,7 +329,7 @@ class ReportBuilder:
             same_line_print("")
             for msg_type, msg_args in self.final_messages:
                 if msg_type == "overflow":
-                    print("")
+                    safe_print("")
                     color_print(
                         "WARNING",
                         (
@@ -346,18 +346,18 @@ class ReportBuilder:
                         "    Or, you can try the filter options to filter out some data you don't need",
                     )
                     color_print("WARNING", "    use --quiet to shut me up")
-                    print("")
+                    safe_print("")
                 elif msg_type == "total_entries":
-                    print(f"Total Entries: {msg_args['total_entries']}")
+                    safe_print(f"Total Entries: {msg_args['total_entries']}")
                 elif msg_type == "view_command":
                     report_abspath = os.path.abspath(msg_args["output_file"])
-                    print("Use the following command to open the report:")
+                    safe_print("Use the following command to open the report:")
                     if " " in report_abspath:
                         color_print("OKGREEN", f'vizviewer "{report_abspath}"')
                     else:
                         color_print("OKGREEN", f"vizviewer {report_abspath}")
                 elif msg_type == "invalid_json":
-                    print("")
+                    safe_print("")
                     color_print(
                         "WARNING",
                         "Found and ignored invalid json file, you may lost some process data.",
@@ -365,4 +365,4 @@ class ReportBuilder:
                     color_print("WARNING", "Invalid json file:")
                     for msg in msg_args["paths"]:
                         color_print("WARNING", f"    {msg}")
-                    print("")
+                    safe_print("")

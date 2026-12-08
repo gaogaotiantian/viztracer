@@ -29,7 +29,13 @@ from .patch import (
 )
 from .report_builder import ReportBuilder
 from .report_server import ReportServer
-from .util import atomic_write, frame_stack_has_func, same_line_print, unique_path
+from .util import (
+    atomic_write,
+    frame_stack_has_func,
+    safe_print,
+    same_line_print,
+    unique_path,
+)
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
@@ -572,7 +578,7 @@ class VizTracer(Tracer):
                     while line := self.report_server_process.stdout.readline():
                         if line.startswith(b"\r"):
                             line = line.strip(b"\n")
-                        print(line.decode(), end="")
+                        safe_print(line.decode(), end="")
                 self.report_server_process.wait()
                 if self.report_server_process.returncode != 0:
                     raise RuntimeError(
