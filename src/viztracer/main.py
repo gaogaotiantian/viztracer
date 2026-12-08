@@ -8,6 +8,7 @@ import builtins
 import io
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -519,7 +520,9 @@ class VizUI:
                 return False, "report_server endpoint should be in host:port format"
 
             for config in configs:
-                if config not in ["append_newline"]:
+                if config != "append_newline" and not re.fullmatch(
+                    r"parent_pid=\d+", config
+                ):
                     return False, f"Unknown report_server config: {config}"
 
         self.options, self.command = options, command

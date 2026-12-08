@@ -365,7 +365,10 @@ class VizTracer(Tracer):
                             output_file=self.output_file,
                             minimize_memory=self.minimize_memory,
                             verbose=self.verbose,
-                            report_endpoint="|append_newline",
+                            # The server runs in its own session, pass our pid so
+                            # it can tell that it's orphaned if we die before it
+                            # receives any report.
+                            report_endpoint=f"|append_newline,parent_pid={os.getpid()}",
                         )
                     )
 
@@ -668,8 +671,10 @@ class VizTracer(Tracer):
             ):
                 same_line_print("Saving trace data, this could take a while")
             os.chdir(self.cwd)
-            self.save()
-            self.terminate()
+            try:
+                self.save()
+            finally:
+                self.terminate()
 
     def enable_thread_tracing(self) -> None:
         if sys.version_info < (3, 12):
