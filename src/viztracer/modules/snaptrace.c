@@ -621,21 +621,27 @@ tracer_pycall_callback(TracerObject* self, PyCodeObject* code)
     if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC) &&
             info->curr_task == NULL &&
             (code->co_flags & CO_COROUTINE) != 0) {
-        PyObject* curr_task = Py_None;
+        PyObject* curr_task = NULL;
         info->paused = 1;
         for (size_t i = 0; i < sizeof(curr_task_getters)/sizeof(curr_task_getters[0]); i++) {
             if (curr_task_getters[i] != NULL) {
                 curr_task = PyObject_CallNoArgs(curr_task_getters[i]);
                 if (!curr_task) {
                     PyErr_Clear();  // RuntimeError, probably
-                    curr_task = Py_None;
                 } else if (curr_task != Py_None) {
                     break;  // got a valid task
+                } else {
+                    Py_CLEAR(curr_task);
                 }
             }
         }
         info->paused = 0;
-        info->curr_task = Py_NewRef(curr_task);
+        // The task getter can release the GIL while another thread stops us.
+        if (!is_collecting(self)) {
+            Py_XDECREF(curr_task);
+            return 0;
+        }
+        info->curr_task = curr_task ? curr_task : Py_NewRef(Py_None);
         info->curr_task_frame = (PyFrameObject*)Py_NewRef(PyEval_GetFrame());
     }
 
@@ -1293,6 +1299,12 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
             continue;
         }
 
+        // Detach both references while the thread info is protected. A
+        // finalizer can suspend the critical section and allow it to be freed.
+        PyObject* curr_task = info->curr_task;
+        PyFrameObject* curr_task_frame = info->curr_task_frame;
+        info->curr_task = NULL;
+        info->curr_task_frame = NULL;
         struct FunctionNode* func_node = info->stack_top;
 
         while (func_node->prev && info->curr_stack_depth > 0) {
@@ -1350,6 +1362,8 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
         }
         info->stack_top = func_node;
         meta_node = meta_node->next;
+        Py_XDECREF(curr_task);
+        Py_XDECREF(curr_task_frame);
     }
 
     SNAPTRACE_THREAD_PROTECT_END();
@@ -1729,7 +1743,7 @@ tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
         }
     }
 
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
+    if (task_dict) {
         Py_ssize_t pos = 0;
         PyObject* key = NULL;
         PyObject* value = NULL;
@@ -1748,7 +1762,9 @@ tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
             PyDict_SetItem(dict, key_args, args);
             Py_DECREF(args);
             PyList_Append(lst, dict);
+            Py_DECREF(dict);
         }
+        Py_DECREF(task_dict);
     }
 
     verbose_printf(self, 1, "Loading finish                                        \n");
@@ -1975,7 +1991,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
         }
     }
 
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
+    if (task_dict) {
         Py_ssize_t pos = 0;
         PyObject* key = NULL;
         PyObject* value = NULL;
