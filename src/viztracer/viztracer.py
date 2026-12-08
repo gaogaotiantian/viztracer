@@ -34,6 +34,20 @@ from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
 
+def _normalize_paths(paths: list[str] | None) -> list[str] | None:
+    # The tracer matches code filenames by prefix. Directories get a trailing
+    # separator so "pkg" does not match "pkgextra/". Both the given and the
+    # absolute path are kept because code filenames can be either.
+    if paths is None:
+        return None
+    ret = []
+    for path in paths:
+        is_dir = path.endswith(("/", os.sep))
+        for p in (path, os.path.abspath(path)):
+            ret.append(os.path.join(p, "") if is_dir or os.path.isdir(p) else p)
+    return list(dict.fromkeys(ret))
+
+
 # This is the interface of the package. Almost all user should use this
 # class for the functions
 class VizTracer(Tracer):
@@ -88,19 +102,8 @@ class VizTracer(Tracer):
         self.process_name = process_name
         self.min_duration = min_duration
 
-        if include_files is None:
-            self.include_files = include_files
-        else:
-            self.include_files = include_files[:] + [
-                os.path.abspath(f) for f in include_files if not f.startswith("/")
-            ]
-
-        if exclude_files is None:
-            self.exclude_files = exclude_files
-        else:
-            self.exclude_files = exclude_files[:] + [
-                os.path.abspath(f) for f in exclude_files if not f.startswith("/")
-            ]
+        self.include_files = _normalize_paths(include_files)
+        self.exclude_files = _normalize_paths(exclude_files)
 
         # Members of VizTracer object
         self.pid_suffix = pid_suffix
