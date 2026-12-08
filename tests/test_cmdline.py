@@ -5,7 +5,6 @@ import configparser
 import importlib.util
 import json
 import os
-import platform
 import re
 import signal
 import sys
@@ -1009,11 +1008,7 @@ class TestCommandLineBasic(CmdlineTmpl):
             check_func=check_func,
         )
 
-    @skipIf(
-        sys.platform == "win32"
-        or (sys.platform == "darwin" and platform.machine() == "x86_64"),
-        "jaxlib is not available on this platform",
-    )
+    @skipIf(sys.platform == "win32", "jaxlib fails to load on Windows")
     def test_sanitize_function_name(self):
         self.template(
             ["viztracer", "--sanitize_function_name", "cmdline_test.py"],

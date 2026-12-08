@@ -19,5 +19,5 @@ psutil
 # 3rd party packages for test
 ipywidgets>8.0.5
 loky>3.5.0
-# jaxlib fails to load on Windows and has no current wheels for Intel Mac
-jaxlib; sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64')
+# jaxlib fails to load on Windows
+jaxlib; sys_platform != 'win32'
