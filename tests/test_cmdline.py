@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import configparser
+import gzip
 import importlib.util
 import json
 import os
@@ -337,6 +338,24 @@ class TestCommandLineBasic(CmdlineTmpl):
             expected_output_file=None,
             expected_stdout="Only html, json and gz are supported",
         )
+
+    @package_matrix(
+        ["~orjson", "orjson"] if "free-threading" not in sys.version else None
+    )
+    def test_outputfile_non_utf8_locale(self):
+        env = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C"}
+        try:
+            with mock.patch.dict(os.environ, env):
+                self.template(
+                    ["viztracer", "-o", "result.json.gz", "cmdline_test.py"],
+                    script="def 函数(): pass\n函数()\n",
+                    expected_output_file="result.json.gz",
+                    cleanup=False,
+                )
+            with gzip.open("result.json.gz", "rt", encoding="utf-8") as f:
+                self.assertFunctionInEvents(json.load(f), "函数 (")
+        finally:
+            self.cleanup(output_file="result.json.gz")
 
     def test_unique_outputfile(self):
         with tempfile.TemporaryDirectory() as tmpdir:

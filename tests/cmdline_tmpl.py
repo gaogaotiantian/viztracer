@@ -27,7 +27,7 @@ fib(5)
 
 class CmdlineTmpl(BaseTmpl):
     def build_script(self, script, name="cmdline_test.py"):
-        with open(name, "w") as f:
+        with open(name, "w", encoding="utf-8") as f:
             f.write(textwrap.dedent(script))
 
     def cleanup(self, output_file="result.json", script_name="cmdline_test.py"):

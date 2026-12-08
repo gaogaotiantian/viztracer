@@ -312,7 +312,7 @@ class ReportBuilder:
                 with open(output_file, "w", encoding="utf-8") as f:
                     self.generate_report(f, output_format="json", file_info=file_info)
             elif file_type == "gz":
-                with gzip.open(output_file, "wt") as f:
+                with gzip.open(output_file, "wt", encoding="utf-8") as f:
                     self.generate_report(f, output_format="json", file_info=file_info)
             else:
                 raise Exception("Only html, json and gz are supported")
