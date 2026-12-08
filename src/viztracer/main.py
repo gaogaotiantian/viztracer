@@ -746,11 +746,11 @@ class VizUI:
         else:
             output_file = self.options.output_file
 
-        with open(file_to_compress) as f:
+        with open(file_to_compress, encoding="utf-8") as f:
             import lzma
 
             data = json.load(f)
-            with lzma.open(output_file, "wt") as cf:
+            with lzma.open(output_file, "wt", encoding="utf-8") as cf:
                 json.dump(data, cf)
 
         return True, None
@@ -765,12 +765,16 @@ class VizUI:
         else:
             output_file = self.options.output_file
 
-        with open(output_file, "w") as f:
-            import lzma
+        import lzma
 
-            with lzma.open(file_to_decompress, "rt") as cf:
+        try:
+            with lzma.open(file_to_decompress, "rt", encoding="utf-8") as cf:
                 data = json.load(cf)
-                json.dump(data, f)
+        except (lzma.LZMAError, EOFError, ValueError) as e:
+            return False, f"Unable to decompress {file_to_decompress}: {e}"
+
+        with open(output_file, "w", encoding="utf-8") as f:
+            json.dump(data, f)
 
         return True, None
 
