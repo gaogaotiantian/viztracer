@@ -11,6 +11,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+import warnings
 
 from viztracer import VizTracer
 from viztracer.report_server import ReportServer
@@ -104,6 +105,23 @@ class TestReportServer(CmdlineTmpl):
             with self.assertRaises(RuntimeError):
                 with VizTracer(ignore_multiprocess=False) as tracer:
                     tracer.report_server_process.terminate()
+
+    def test_unreachable_report_server(self):
+        # If the report server is unreachable, the program should run untraced
+        # instead of raising, and stop()/save() should not warn or crash
+        port = get_free_port()
+        tracer = VizTracer(
+            report_endpoint=f"127.0.0.1:{port}", ignore_multiprocess=False, verbose=0
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            tracer.start()
+            tracer.stop()
+            tracer.save()
+        self.assertFalse(
+            any(issubclass(w.category, RuntimeWarning) for w in caught),
+            [str(w.message) for w in caught],
+        )
 
     def test_report_server_env_variable(self):
         with tempfile.TemporaryDirectory() as tmpdir:

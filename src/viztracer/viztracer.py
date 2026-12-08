@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import builtins
+import contextlib
 import gc
 import inspect
 import io
@@ -134,6 +135,7 @@ class VizTracer(Tracer):
             if (endpoint := os.getenv("VIZTRACER_REPORT_SERVER_ENDPOINT")) is not None:
                 self.report_endpoint = endpoint
         self.report_directory: str | None = None
+        self._report_connect_failed = False
 
         self._exiting = False
         self._prev_sigterm_handler: Any = None
@@ -257,19 +259,39 @@ class VizTracer(Tracer):
             self.terminate()
             builtins.__dict__.pop("__viz_tracer__", None)
 
-    def connect_report_server(self) -> None:
+    def connect_report_server(self) -> bool:
         assert self.report_endpoint is not None
         if self.report_socket_file is not None:
             try:
                 self.report_socket_file.close()
             except Exception:  # pragma: no cover
                 pass
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.report_socket_file = None
         addr, port = self.report_endpoint.split(":")
-        sock.connect((addr, int(port)))
-        self.report_socket_file = sock.makefile("rwb")
-        sock.close()
-        self.report_directory = self.report_socket_file.readline().decode().strip()
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.connect((addr, int(port)))
+                self.report_socket_file = sock.makefile("rwb")
+            if not (greeting := self.report_socket_file.readline()):
+                raise ConnectionResetError("the report server closed the connection")
+            self.report_directory = greeting.decode().strip()
+        except OSError as e:
+            # Tracing should never prevent the program from running. The report
+            # server could be gone, e.g. the parent process already finished.
+            if self.report_socket_file is not None:
+                self.report_socket_file.close()
+                self.report_socket_file = None
+            self._report_connect_failed = True
+            # Not print(), which could be overloaded by log_print in a forked child.
+            # A broken stderr should not stop the program either.
+            with contextlib.suppress(OSError):
+                sys.stderr.write(
+                    f"viztracer: failed to connect to the report server at "
+                    f"{self.report_endpoint} ({e}). Running without tracing.\n"
+                )
+            return False
+        self._report_connect_failed = False
+        return True
 
     def clean_report_server_process(self) -> None:
         if self.report_server_process is None:
@@ -340,15 +362,6 @@ class VizTracer(Tracer):
     def start(self) -> None:
         if not self.enable:
             self.parsed = False
-            if self.log_torch:
-                from torch.profiler import profile, supported_activities  # type: ignore
-
-                self.torch_profile = profile(
-                    activities=supported_activities()
-                ).__enter__()
-                self.torch_base_times = [(time.time_ns(), self.get_base_time())]
-            if self.log_print:
-                self.overload_print()
             if self.include_files is not None and self.exclude_files is not None:
                 raise Exception(
                     "include_files and exclude_files can't be both specified!"
@@ -367,10 +380,22 @@ class VizTracer(Tracer):
                     )
 
                 if self.report_socket_file is None:
-                    self.connect_report_server()
+                    if not self.connect_report_server():
+                        # The program should still run, just untraced
+                        return
 
-                if not self.ignore_multiprocess:
-                    install_all_hooks(self)
+            if self.log_torch:
+                from torch.profiler import profile, supported_activities  # type: ignore
+
+                self.torch_profile = profile(
+                    activities=supported_activities()
+                ).__enter__()
+                self.torch_base_times = [(time.time_ns(), self.get_base_time())]
+            if self.log_print:
+                self.overload_print()
+
+            if not self.ignore_multiprocess:
+                install_all_hooks(self)
 
             self._plugin_manager.event("pre-start")
             if not self.log_sparse:
@@ -510,11 +535,13 @@ class VizTracer(Tracer):
             return
 
         if self.report_endpoint is None or self.report_socket_file is None:
-            warnings.warn(
-                "Tried to save report without starting VizTracer. No data will be saved.",
-                RuntimeWarning,
-                2,
-            )
+            if not self._report_connect_failed:
+                # connect_report_server() has already warned about the failure
+                warnings.warn(
+                    "Tried to save report without starting VizTracer. No data will be saved.",
+                    RuntimeWarning,
+                    2,
+                )
             return
 
         enabled = False

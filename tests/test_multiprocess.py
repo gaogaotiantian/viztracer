@@ -470,6 +470,41 @@ class TestSubprocess(CmdlineTmpl):
                 check_func=check_func,
             )
 
+    @unittest.skipIf(sys.platform == "win32", "Orphans are not reparented on Windows")
+    def test_fire_and_forget_child(self):
+        # A subprocess the parent doesn't wait for should still run, even if the
+        # parent and its report server are gone before the child starts tracing
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Block the child at startup until its parent exits
+            with open(os.path.join(tmpdir, "sitecustomize.py"), "w") as f:
+                f.write(
+                    textwrap.dedent("""
+                    import os
+                    import time
+
+                    while os.getppid() == int(os.environ["PARENT_PID"]):
+                        time.sleep(0.05)
+                """)
+                )
+            marker = os.path.join(tmpdir, "marker")
+            script = textwrap.dedent(f"""
+                import os
+                import subprocess
+                import sys
+
+                env = {{**os.environ, "PYTHONPATH": {tmpdir!r}, "PARENT_PID": str(os.getpid())}}
+                subprocess.Popen([sys.executable, "-c", "open({marker!r}, 'w')"], env=env)
+            """)
+            output_file = os.path.join(tmpdir, "result.json")
+            self.template(
+                ["viztracer", "-o", output_file, "cmdline_test.py"],
+                expected_output_file=output_file,
+                script=script,
+                expected_stderr="failed to connect to the report server",
+            )
+            # The child holds the stderr pipe, so it has finished by now
+            self.assertFileExists(marker)
+
     def test_nested(self):
         def check_func(data):
             pids = set()
