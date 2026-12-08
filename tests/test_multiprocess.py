@@ -522,6 +522,35 @@ class TestMultiprocessing(CmdlineTmpl):
             )
 
     @unittest.skipIf(sys.platform not in ["linux", "linux2"], "Only works on Linux")
+    def test_many_sequential_children(self):
+        # The report server used to fill its stdout pipe with progress messages
+        # before the main process read it, then stop accepting connections
+        script = textwrap.dedent("""
+            import multiprocessing
+
+            def work():
+                pass
+
+            if __name__ == "__main__":
+                ctx = multiprocessing.get_context("fork")
+                for _ in range(300):
+                    p = ctx.Process(target=work)
+                    p.start()
+                    p.join()
+        """)
+
+        def check_func(data):
+            pids = {entry["pid"] for entry in data["traceEvents"]}
+            self.assertEqual(len(pids), 301)
+
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
+        )
+
+    @unittest.skipIf(sys.platform not in ["linux", "linux2"], "Only works on Linux")
     def test_os_fork_term(self):
         def check_func_wrapper(process_num):
             def check_func(data):
