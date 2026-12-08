@@ -11,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 from contextlib import contextmanager
+from unittest import mock
 from unittest.case import skipIf
 
 from .cmdline_tmpl import CmdlineTmpl
@@ -1097,6 +1098,16 @@ class TestCommandLineBasic(CmdlineTmpl):
         )
         m = re.match(r".*\..*\..*", result.stdout.decode("utf-8").strip())
         self.assertNotEqual(m, None)
+
+    def test_no_tmpdir_leak(self):
+        # The default run also starts the report server process, which
+        # must not leave anything behind in TMPDIR either
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            mock.patch.dict(os.environ, {"TMPDIR": tmpdir}),
+        ):
+            self.template(["viztracer", "cmdline_test.py"])
+            self.assertEqual(os.listdir(tmpdir), [])
 
     def test_invalid_file(self):
         self.template(
