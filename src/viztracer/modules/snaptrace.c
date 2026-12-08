@@ -4,6 +4,9 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <stdlib.h>
+#if !defined(_WIN32)
+#include <sched.h>
+#endif
 #include <frameobject.h>
 #if _WIN32
 #include <windows.h>
@@ -373,23 +376,31 @@ snaptrace_threaddestructor(void* key) {
 // GIL, no other thread can be in a tracing callback at that point. Without it,
 // another thread could be pushing or popping its stack at the same time.
 //
-// To keep locks out of the callbacks, each thread raises its own in_callback
-// for the duration of a callback, and only then checks collecting. stop()
-// clears collecting, and only then waits until no other thread has raised
-// in_callback. Both sides use seq_cst atomics, so at least one of them sees
-// the other's write: either the callback sees collecting == 0 and leaves its
-// stack alone, or stop() sees in_callback and waits for the callback to end.
+// A callback first checks collecting and skips the event if it is already 0,
+// so callbacks arriving during stop() don't keep it waiting. Otherwise it
+// raises its thread's in_callback and checks collecting again before touching
+// the stack. stop() clears collecting and waits for raised in_callback flags.
+// Both sides use seq_cst atomics, so either the callback's second check sees
+// collecting == 0 and leaves the stack alone, or stop() sees in_callback and
+// waits for the callback to end.
 
 #ifdef Py_GIL_DISABLED
 
-static inline struct ThreadInfo*
-callback_enter(TracerObject* self)
+static inline int
+callback_enter(TracerObject* self, struct ThreadInfo** info)
 {
-    struct ThreadInfo* info = get_thread_info(self);
-    if (info) {
-        _Py_atomic_store_int(&info->in_callback, 1);
+    if (!_Py_atomic_load_int(&self->collecting)) {
+        return 0;
     }
-    return info;
+    *info = get_thread_info(self);
+    if (!*info) {
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
+        }
+        return -1;
+    }
+    _Py_atomic_store_int(&(*info)->in_callback, 1);
+    return 1;
 }
 
 static inline void
@@ -430,6 +441,12 @@ stop_collecting(TracerObject* self, struct ThreadInfo* curr_info)
         if (busy) {
             // Detach, as the callback may be waiting for a stop-the-world
             Py_BEGIN_ALLOW_THREADS
+            // Let a thread preempted in a callback run and clear its flag.
+#if _WIN32
+            SwitchToThread();
+#else
+            sched_yield();
+#endif
             Py_END_ALLOW_THREADS
         }
     }
@@ -456,10 +473,10 @@ snaptrace_atfork_child(void)
 
 #else
 
-static inline struct ThreadInfo*
-callback_enter(TracerObject* Py_UNUSED(self))
+static inline int
+callback_enter(TracerObject* Py_UNUSED(self), struct ThreadInfo** Py_UNUSED(info))
 {
-    return NULL;
+    return 1;
 }
 
 static inline void
@@ -955,8 +972,15 @@ PyObject* get_cfunc_from_callable(PyObject* callable, PyObject* self_arg)
 PyObject*
 _pystart_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
 {
+    struct ThreadInfo* info = NULL;
+    int entered = callback_enter((TracerObject*)self, &info);
+    if (entered < 0) {
+        return NULL;
+    }
+    if (!entered) {
+        Py_RETURN_NONE;
+    }
     PyCodeObject* code = (PyCodeObject*)args[0];
-    struct ThreadInfo* info = callback_enter((TracerObject*)self);
     int ret = tracer_pycall_callback((TracerObject*)self, code);
     callback_exit(info);
     if (ret != 0) {
@@ -968,9 +992,16 @@ _pystart_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
 PyObject*
 _pyreturn_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
 {
+    struct ThreadInfo* info = NULL;
+    int entered = callback_enter((TracerObject*)self, &info);
+    if (entered < 0) {
+        return NULL;
+    }
+    if (!entered) {
+        Py_RETURN_NONE;
+    }
     PyCodeObject* code = (PyCodeObject*)args[0];
     PyObject* arg = args[2];
-    struct ThreadInfo* info = callback_enter((TracerObject*)self);
     int ret = tracer_pyreturn_callback((TracerObject*)self, code, arg);
     callback_exit(info);
     if (ret != 0) {
@@ -987,7 +1018,15 @@ _ccall_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
     if (!cfunc) {
         Py_RETURN_NONE;
     }
-    struct ThreadInfo* info = callback_enter((TracerObject*)self);
+    struct ThreadInfo* info = NULL;
+    int entered = callback_enter((TracerObject*)self, &info);
+    if (entered <= 0) {
+        Py_DECREF(cfunc);
+        if (entered < 0) {
+            return NULL;
+        }
+        Py_RETURN_NONE;
+    }
     int ret = tracer_ccall_callback((TracerObject*)self, code, cfunc);
     callback_exit(info);
     Py_DECREF(cfunc);
@@ -1005,7 +1044,15 @@ _creturn_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
     if (!cfunc) {
         Py_RETURN_NONE;
     }
-    struct ThreadInfo* info = callback_enter((TracerObject*)self);
+    struct ThreadInfo* info = NULL;
+    int entered = callback_enter((TracerObject*)self, &info);
+    if (entered <= 0) {
+        Py_DECREF(cfunc);
+        if (entered < 0) {
+            return NULL;
+        }
+        Py_RETURN_NONE;
+    }
     int ret = tracer_creturn_callback((TracerObject*)self, code, cfunc);
     callback_exit(info);
     Py_DECREF(cfunc);

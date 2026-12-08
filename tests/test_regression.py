@@ -727,10 +727,15 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             tracer.start()
             for t in threads:
                 t.start()
+            # stop() can take a while on free-threaded builds, so cap the time as
+            # well. The race used to crash within the first few cycles.
+            deadline = time.monotonic() + 3
             for _ in range(100):
                 time.sleep(0.001)
                 tracer.stop()
                 tracer.start()
+                if time.monotonic() > deadline:
+                    break
             tracer.stop()
             done = True
             for t in threads:
