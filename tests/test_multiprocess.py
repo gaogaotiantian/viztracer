@@ -430,6 +430,10 @@ class TestSubprocess(CmdlineTmpl):
             subprocess.run([pathlib.Path(sys.executable), "-c", "pass"], check=True)
             subprocess.run([os.fsencode(sys.executable), b"-c", b"pass"], check=True)
             subprocess.run([sys.executable, b"-c", "pass"], check=True)
+            try:
+                subprocess.run([object()])
+            except TypeError:
+                pass
         """)
 
         def check_func(data):

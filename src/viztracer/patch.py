@@ -130,7 +130,7 @@ def patch_subprocess(viz_args: list[str]) -> None:
             # to inspect the command. Leave anything we can't understand alone.
             try:
                 cmd_args = [os.fsdecode(arg) for arg in new_args]
-            except (TypeError, ValueError):
+            except TypeError:
                 cmd_args = []
             if cmd_args and "python" in os.path.basename(cmd_args[0]):
                 new_args = build_command(cmd_args)
