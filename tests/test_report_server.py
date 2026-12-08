@@ -99,11 +99,30 @@ class TestReportServer(CmdlineTmpl):
             with self.assertWarns(RuntimeWarning):
                 tracer.save()
 
+    @unittest.skipIf(
+        sys.platform == "win32",
+        "Windows terminate will kill the process without cleanup",
+    )
+    def test_report_server_stop_cleanup(self):
+        tracer = VizTracer(ignore_multiprocess=False, verbose=0)
+        tracer.start()
+        tracer.stop()
+        server_proc = tracer.report_server_process
+        report_directory = tracer.report_directory
+        self.assertTrue(os.path.isdir(report_directory))
+
+        # The tracer's report socket is still open, so the server won't exit by
+        # itself and has to be stopped
+        tracer.clean_report_server_process()
+
+        self.assertEqual(server_proc.returncode, 1)
+        self.assertFalse(os.path.exists(report_directory))
+
     def test_report_server_down(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             with self.assertRaises(RuntimeError):
                 with VizTracer(ignore_multiprocess=False) as tracer:
-                    tracer.report_server_process.terminate()
+                    tracer.report_server_process.kill()
 
     def test_report_server_env_variable(self):
         with tempfile.TemporaryDirectory() as tmpdir:

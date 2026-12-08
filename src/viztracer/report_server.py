@@ -168,9 +168,9 @@ class ReportServer:
         except KeyboardInterrupt:
             pass
         finally:
-            if self.verbose > 0:
-                same_line_print("")
             sel.close()
+        if self.verbose > 0:
+            same_line_print("")
 
     def _recv_info(self, conn: socket.socket) -> None:
         buffer = bytearray()
