@@ -7,6 +7,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -251,6 +252,46 @@ class TestCommandLineBasic(CmdlineTmpl):
 
     def test_cmd_string(self):
         self.template(["viztracer", "-c", "lst=[]; lst.append(1)"], expected_entries=3)
+
+    def test_main_paths(self):
+        # sys.path and __file__ of the traced code should match plain python
+        with tempfile.TemporaryDirectory() as tmpdir:
+            code = (
+                "import json, sys; "
+                "print(json.dumps([sys.path, globals().get('__file__')]))"
+            )
+            os.mkdir(os.path.join(tmpdir, "lib"))
+            with open(os.path.join(tmpdir, "lib", "probe.py"), "w") as f:
+                f.write(code)
+            with open(os.path.join(tmpdir, "probe.py"), "w") as f:
+                f.write(code)
+            cases = [["-c", code], ["-m", "probe"], ["probe.py"]]
+            try:
+                os.symlink(
+                    os.path.join("lib", "probe.py"), os.path.join(tmpdir, "linked.py")
+                )
+                cases.append(["linked.py"])
+            except OSError:
+                pass
+            output = os.path.join(tmpdir, "result.json")
+            for safe_path in ("", "1"):
+                env = {
+                    **os.environ,
+                    "PYTHONPATH": os.path.join(tmpdir, "lib"),
+                    "PYTHONSAFEPATH": safe_path,
+                }
+                for args in cases:
+                    with self.subTest(args=args[0], safe_path=safe_path):
+                        expected = subprocess.check_output(
+                            [sys.executable, *args], cwd=tmpdir, env=env, text=True
+                        )
+                        actual = subprocess.check_output(
+                            ["viztracer", "--quiet", "-o", output, *args],
+                            cwd=tmpdir,
+                            env=env,
+                            text=True,
+                        )
+                        self.assertEqual(json.loads(actual), json.loads(expected))
 
     @package_matrix(
         ["~orjson", "orjson"] if "free-threading" not in sys.version else None
