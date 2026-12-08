@@ -1191,6 +1191,16 @@ class TestCommandLineBasic(CmdlineTmpl):
             result = self.template(["viztracer", "cmdline_test.py"])
             self.assertEqual(result.stdout.decode(), "")
 
+        with option_to_file({"quiet": "False"}):
+            self.template(["viztracer", "cmdline_test.py"], expected_stdout="vizviewer")
+
+        with option_to_file({"quiet": "maybe"}):
+            self.template(
+                ["viztracer", "cmdline_test.py"],
+                success=False,
+                expected_stderr="quiet in .viztracerrc should be a boolean",
+            )
+
         with option_to_file({"log_var": "a.* d"}):
             self.template(
                 ["viztracer", "cmdline_test.py"],
