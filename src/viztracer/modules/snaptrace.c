@@ -141,12 +141,16 @@ log_func_args(struct FunctionNode* node, PyFrameObject* frame, PyObject* log_fun
     while (idx < name_length) {
         // Borrowed
         PyObject* name = PyTuple_GET_ITEM(names, idx);
+        PyObject* value = PyDict_GetItem(locals, name);
         PyObject* repr = NULL;
         // New
-        if (log_func_repr) {
-            repr = PyObject_CallOneArg(log_func_repr, PyDict_GetItem(locals, name));
+        if (!value) {
+            // The argument was deleted, like `del x` in the function body
+            repr = PyUnicode_FromString("<NULL>");
+        } else if (log_func_repr) {
+            repr = PyObject_CallOneArg(log_func_repr, value);
         } else {
-            repr = PyObject_Repr(PyDict_GetItem(locals, name));
+            repr = PyObject_Repr(value);
         }
         if (!repr) {
             repr = PyUnicode_FromString("Not Displayable");

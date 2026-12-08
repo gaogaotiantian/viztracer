@@ -235,6 +235,25 @@ class TestTracerFeature(BaseTmpl):
             and events[0]["args"]["func_args"]["n"] == "deadbeef"
         )
 
+    def test_log_func_args_deleted(self):
+        def gen(x):
+            del x
+            yield
+
+        for log_func_repr in (None, lambda obj: "deadbeef"):
+            with self.subTest(log_func_repr=log_func_repr):
+                tracer = VizTracer(log_func_args=True, log_func_repr=log_func_repr)
+                tracer.start()
+                list(gen(1))
+                tracer.stop()
+                tracer.parse()
+                func_args = [
+                    e["args"]["func_args"]["x"]
+                    for e in tracer.data["traceEvents"]
+                    if "<locals>.gen" in e["name"]
+                ]
+                self.assertEqual(func_args[1:], ["<NULL>"])
+
     def test_log_gc(self):
         import gc
 
