@@ -72,7 +72,14 @@ class TestTracerBasic(BaseTmpl):
 class TestVizTracerBasic(BaseTmpl):
     def test_run(self):
         snap = VizTracer(verbose=0)
-        snap.run("import random; random.randrange(10)", output_file="test_run.json")
+        snap.run("viztracer_test_run = 1", output_file="test_run.json")
+        self.assertEqual(sys.modules["__main__"].__dict__.pop("viztracer_test_run"), 1)
+        self.assertFileExists("test_run.json")
+        os.remove("test_run.json")
+
+        with self.assertRaises(ZeroDivisionError):
+            snap.run("1 / 0", output_file="test_run.json")
+        self.assertFalse(snap.enable)
         self.assertFileExists("test_run.json")
         os.remove("test_run.json")
 

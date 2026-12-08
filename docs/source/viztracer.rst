@@ -346,7 +346,8 @@ VizTracer
     
     .. py:method:: run(command, output_file=None)
 
-        run ``command`` and save report to ``output_file``
+        run ``command`` in the namespace of ``__main__`` and save report to ``output_file``.
+        The report is saved even if ``command`` raises.
     
     .. py:method:: save(output_file=None, file_info=None, verbose=None)
 

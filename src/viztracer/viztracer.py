@@ -420,10 +420,14 @@ class VizTracer(Tracer):
         return self.total_entries
 
     def run(self, command: str, output_file: str | None = None) -> None:
+        import __main__
+
         self.start()
-        exec(command)
-        self.stop()
-        self.save(output_file)
+        try:
+            exec(command, __main__.__dict__)
+        finally:
+            self.stop()
+            self.save(output_file)
 
     def save_report(
         self,
