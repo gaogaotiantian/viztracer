@@ -742,9 +742,9 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
             node->data.fee.dur = dur;
             node->tid = info->tid;
             node->data.fee.type = PyTrace_RETURN;
-            // steal the reference when return
+            // The repr below runs Python code, which can stop the tracer and
+            // flush this stack, so keep stack_top->func until after it
             node->data.fee.code = call_code;
-            stack_top->func = NULL;
             node->data.fee.args = stack_top->args;
             stack_top->args = NULL;
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE)) {
@@ -764,9 +764,20 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
                 node->data.fee.asyncio_task = Py_XNewRef(info->curr_task);
             }
+
+            if (stack_top->func == (PyObject*)call_code) {
+                // The code reference belongs to the event node now
+                stack_top->func = NULL;
+            } else {
+                // A flush during the repr took the reference
+                Py_INCREF(call_code);
+            }
         }
-        // Finish return whether to log the data
-        info->stack_top = info->stack_top->prev;
+        // Finish return whether to log the data, unless a flush during the
+        // repr already reset the stack
+        if (info->stack_top == stack_top) {
+            info->stack_top = info->stack_top->prev;
+        }
 
         Py_CLEAR(stack_top->args);
         Py_CLEAR(stack_top->func);
