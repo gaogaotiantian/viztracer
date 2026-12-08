@@ -115,6 +115,10 @@ class TestVizTracerBasic(BaseTmpl):
         tracer.parse()
         self.assertEventNumber(tracer.data, 10)
 
+        for tracer_entries in (0, -1):
+            with self.assertRaises(ValueError):
+                VizTracer(tracer_entries=tracer_entries)
+
     def test_unfinished_function(self):
         def f():
             tracer.stop()

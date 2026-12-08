@@ -2392,13 +2392,19 @@ Tracer_New(PyTypeObject* type, PyObject* args, PyObject* kwargs)
 static int
 Tracer_Init(TracerObject* self, PyObject* args, PyObject* kwargs)
 {
-    if (!PyArg_ParseTuple(args, "l", &self->buffer_size)) {
+    long tracer_entries = 0;
+    if (!PyArg_ParseTuple(args, "l", &tracer_entries)) {
         PyErr_SetString(PyExc_TypeError, "You need to specify buffer size when initializing Tracer");
         return -1;
     }
 
+    if (tracer_entries <= 0) {
+        PyErr_SetString(PyExc_ValueError, "tracer_entries must be a positive integer");
+        return -1;
+    }
+
     // We need an extra slot for circular buffer
-    self->buffer_size += 1;
+    self->buffer_size = tracer_entries + 1;
     self->buffer = (struct EventNode*) PyMem_Calloc(self->buffer_size, sizeof(struct EventNode));
     if (!self->buffer) {
         PyErr_NoMemory();
