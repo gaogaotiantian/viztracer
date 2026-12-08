@@ -242,6 +242,26 @@ class TestLogSparse(CmdlineTmpl):
             expected_output_file=None,
         )
 
+    def test_stop_restores_print(self):
+        script = textwrap.dedent("""
+            import builtins
+            from viztracer import VizTracer, log_sparse
+            system_print = builtins.print
+            tracer = VizTracer(log_sparse=True, log_print=True)
+            @log_sparse(stack_depth=1)
+            def f():
+                print("in f")
+            tracer.start()
+            f()
+            tracer.stop()
+            assert builtins.print is system_print
+        """)
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+        )
+
     def test_multiprocess(self):
         if multiprocessing.get_start_method() == "fork":
             try:
