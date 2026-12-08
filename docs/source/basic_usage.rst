@@ -247,8 +247,9 @@ built in ``configparser``.
     max_stack_depth = 10
 
 ``[default]`` can't be omitted and all the arguments should be in a key-value pair format, where the key is the argument name(without ``--``) and the val is the
-value you need to pass in. Please notice that there are some arguments in ``viztracer`` that do not take parameters(like `--ignore_c_function``), you
-need to pass ``True`` in the config file to make the config parser happy. If you need to pass multiple parameters to an argument(like ``log_var``), just
+value you need to pass in. Please notice that there are some arguments in ``viztracer`` that do not take parameters(like ``--ignore_c_function``), you
+need to give them a boolean value in the config file: ``True``, ``yes``, ``on`` or ``1`` turns the flag on, and ``False``, ``no``, ``off`` or ``0``
+leaves it off. If you need to pass multiple parameters to an argument(like ``log_var``), just
 use space to separate the parameters like you do in cmdline interface.
 
 Combine Reports

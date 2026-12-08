@@ -397,7 +397,15 @@ class VizUI:
                             f"Invalid action type {action.type}"
                         )  # pragma: no cover
                     if action.nargs == 0:
-                        setattr(ret, action.dest, action.const)
+                        try:
+                            enabled = cfg_parser["default"].getboolean(action.dest)
+                        except ValueError:
+                            raise ValueError(
+                                f"{action.dest} in {filename} should be a boolean, "
+                                f"got {cfg_parser['default'][action.dest]!r}"
+                            ) from None
+                        if enabled:
+                            setattr(ret, action.dest, action.const)
                     elif action.nargs is None or action.nargs == "?":
                         if action.type is bool:  # pragma: no cover
                             # VizTracer does not have any option that belongs to this case
