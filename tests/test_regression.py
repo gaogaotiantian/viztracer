@@ -152,24 +152,35 @@ class TestIssue21(CmdlineTmpl):
 
 
 term_code = """
+import threading
 import time
-a = []
-a.append(1)
+
+
+def loop():
+    while True:
+        time.sleep(0.1)
+
+
+threading.Thread(target=loop).start()
 print("ready", flush=True)
-for i in range(10):
-    time.sleep(1)
+time.sleep(60)
 """
 
 
 class TestTermCaught(CmdlineTmpl):
     @unittest.skipIf(sys.platform == "win32", "windows does not have graceful term")
     def test_term(self):
-        self.template(
+        # The trace is saved, then the process dies by SIGTERM like plain
+        # python, without waiting for the non-daemon thread
+        result = self.template(
             ["viztracer", "-o", "term.json", "cmdline_test.py"],
             expected_output_file="term.json",
             script=term_code,
             send_sig=(signal.SIGTERM, "ready"),
+            success=False,
+            check_func=lambda data: self.assertIn("traceEvents", data),
         )
+        self.assertEqual(result.returncode, -signal.SIGTERM)
 
 
 class TestIssue42(BaseTmpl):

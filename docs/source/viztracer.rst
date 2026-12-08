@@ -366,6 +366,9 @@ VizTracer
 
         save the report when the process exits. On the main thread, it also replaces the ``SIGTERM``
         handler with one that exits through ``sys.exit(0)``, so the report is saved on ``SIGTERM`` too.
+        If the report is saved at exit because of ``SIGTERM``, the process then dies by ``SIGTERM``
+        like an untraced one, skipping the remaining exit cleanup, unless you had set a ``SIGTERM``
+        handler before.
         Without it, ``SIGTERM`` keeps the handler you set, or terminates the process by default.
         ``viztracer`` and the processes it traces call it for you.
         See :ref:`generic multi process support <generic_multi_process>`.

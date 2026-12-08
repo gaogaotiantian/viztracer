@@ -136,6 +136,7 @@ class VizTracer(Tracer):
         self.report_directory: str | None = None
 
         self._exiting = False
+        self._sigterm_received = False
         self._prev_sigterm_handler: Any = None
         self._exit_finalizer: multiprocessing.util.Finalize | None = None
         if register_global:
@@ -633,6 +634,7 @@ class VizTracer(Tracer):
         # and run the parent's code
         exit_funcs = (self.exit_routine, multiprocessing.util._exit_function)  # type: ignore[attr-defined]
         if not self._exiting and not frame_stack_has_func(frame, exit_funcs):
+            self._sigterm_received = True
             sys.exit(0)
 
     def register_exit(self) -> None:
@@ -667,6 +669,16 @@ class VizTracer(Tracer):
             os.chdir(self.cwd)
             self.save()
             self.terminate()
+            if (
+                self._sigterm_received
+                and not self._prev_sigterm_handler
+                and threading.current_thread() is threading.main_thread()
+            ):
+                # The trace of a SIGTERM is saved. Die by SIGTERM like the
+                # untraced program would, with the same exit status, instead of
+                # waiting for the non-daemon threads on shutdown.
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                os.kill(os.getpid(), signal.SIGTERM)
 
     def enable_thread_tracing(self) -> None:
         if sys.version_info < (3, 12):
