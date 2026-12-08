@@ -11,6 +11,7 @@ import http.server
 import io
 import json
 import os
+import pathlib
 import socket
 import socketserver
 import subprocess
@@ -89,7 +90,7 @@ class PerfettoHandler(HttpHandler):
             self.directory = os.path.dirname(self.server_thread.path)
             with chdir_temp(self.directory):
                 filename = os.path.basename(self.server_thread.path)
-                self.path = f"/{filename}"
+                self.path = f"/{urllib.parse.quote(filename, errors='surrogatepass')}"
                 return super().do_GET()
         else:
             self.directory = os.path.join(os.path.dirname(__file__), "web_dist")
@@ -106,7 +107,7 @@ class HtmlHandler(HttpHandler):
         self.directory = os.path.dirname(self.server_thread.path)
         with chdir_temp(self.directory):
             filename = os.path.basename(self.server_thread.path)
-            self.path = f"/{filename}"
+            self.path = f"/{urllib.parse.quote(filename, errors='surrogatepass')}"
             self.server.trace_served = True
             return super().do_GET()
 
@@ -119,19 +120,29 @@ class DirectoryHandler(HttpHandler):
 
     def do_GET(self):
         if self.path.endswith("json"):
-            # self.path starts with '/', we need to remove it
+            path = self.translate_path(self.path)
+            if not os.path.isfile(path) or not self.is_in_directory(path):
+                self.send_error(HTTPStatus.NOT_FOUND, "File not found")
+                return
             self.send_response(302)
-            self.send_header("Location", self.directory_viewer.get_link(self.path[1:]))
+            self.send_header("Location", self.directory_viewer.get_link(path))
             self.end_headers()
         else:
             with chdir_temp(self.directory):
                 super().do_GET()
+
+    def is_in_directory(self, path: str) -> bool:
+        # Resolve symlinks so the target is checked, not the name
+        return pathlib.Path(os.path.realpath(path)).is_relative_to(self.directory)
 
     def send_head(self):  # pragma: no cover
         """
         Return list_directory even if there's an index.html in the dir
         """
         path = self.translate_path(self.path)
+        if not self.is_in_directory(path):
+            self.send_error(HTTPStatus.NOT_FOUND, "File not found")
+            return None
         if os.path.isdir(path):
             parts = urllib.parse.urlsplit(self.path)
             if not parts.path.endswith("/"):
@@ -370,7 +381,7 @@ class DirectoryViewer:
         timeout: int,
         use_external_processor: bool,
     ) -> None:
-        self.base_path = os.path.abspath(path)
+        self.base_path = os.path.realpath(path)
         self.port = port
         self.server_only = server_only
         self.timeout = timeout
@@ -379,7 +390,6 @@ class DirectoryViewer:
         self.servers: dict[str, ServerThread] = {}
 
     def get_link(self, path: str) -> str:
-        path = os.path.join(self.base_path, path)
         if path not in self.servers:
             self.servers[path] = self.create_server(path)
 
