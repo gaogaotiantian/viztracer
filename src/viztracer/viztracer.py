@@ -639,9 +639,13 @@ class VizTracer(Tracer):
             self._prev_sigterm_handler = signal.signal(
                 signal.SIGTERM, self._sigterm_handler
             )
+        prev_finalizer = self._exit_finalizer
         self._exit_finalizer = multiprocessing.util.Finalize(
             self, self.exit_routine, exitpriority=-1
         )
+        if prev_finalizer is not None:
+            # Keep a single finalizer so terminate() can cancel it
+            prev_finalizer.cancel()
 
     def exit_routine(self) -> None:
         self.stop(stop_option="flush_as_finish")
