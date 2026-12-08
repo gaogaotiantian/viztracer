@@ -358,9 +358,14 @@ class TestLogPrint(BaseTmpl):
         print("hello")
         print("hello")
         print("hello")
+        try:
+            print("hello", sep=5)
+        except TypeError:
+            abs(1)
         tracer.stop()
         tracer.parse()
-        self.assertEventNumber(tracer.data, 4)
+        self.assertEventNumber(tracer.data, 5)
+        self.assertFunctionInEvents(tracer.data, "builtins.abs")
 
 
 class TestForkSave(BaseTmpl):
