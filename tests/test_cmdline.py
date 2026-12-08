@@ -1060,6 +1060,7 @@ class TestCommandLineBasic(CmdlineTmpl):
                 ],
                 expected_output_file=f"{tmpdir}/result.json",
                 check_func=lambda data: data == original_data,
+                cleanup=False,
             )
 
             self.template(
@@ -1090,6 +1091,21 @@ class TestCommandLineBasic(CmdlineTmpl):
             self.template(
                 ["viztracer", "--decompress", "non_exist_file.json"],
                 success=False,
+            )
+
+            # A failed decompress should leave the existing output file intact
+            self.template(
+                [
+                    "viztracer",
+                    "--decompress",
+                    multithread_file,
+                    "-o",
+                    f"{tmpdir}/result.json",
+                ],
+                expected_output_file=f"{tmpdir}/result.json",
+                success=False,
+                expected_stdout="Unable to decompress",
+                check_func=lambda data: self.assertEqual(data, original_data),
             )
 
     def test_show_version(self):
