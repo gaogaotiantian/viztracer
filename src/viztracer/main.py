@@ -40,7 +40,6 @@ class VizUI:
         self.verbose: int = 1
         self.ofile: str = "result.json"
         self.options: argparse.Namespace = argparse.Namespace()
-        self.args: list[str] = []
         self.cwd: str = os.getcwd()
 
     def create_parser(self) -> argparse.ArgumentParser:
@@ -448,12 +447,10 @@ class VizUI:
                 self.parser.parse_args(argv[1:idx], namespace=default_namespace),
                 argv[idx + 1 :],
             )
-            self.args = argv[1:idx]
         else:
             options, command = self.parser.parse_known_args(
                 argv[1:], namespace=default_namespace
             )
-            self.args = [elem for elem in argv[1:] if elem not in command]
 
         if options.quiet:
             self.verbose = 0
@@ -609,6 +606,24 @@ class VizUI:
         server.run()
         return True, None
 
+    def cli_only_args(self) -> list[str]:
+        # The options that only exist on the CLI, i.e. are not VizTracer
+        # parameters. Children spawned by the traced program need them too
+        args = []
+        for name in (
+            "log_var",
+            "log_number",
+            "log_attr",
+            "log_func_exec",
+            "log_func_entry",
+        ):
+            if values := getattr(self.options, name):
+                args += [f"--{name}", *values]
+        for name in ("log_exception", "log_exit", "magic_comment"):
+            if getattr(self.options, name):
+                args.append(f"--{name}")
+        return args
+
     def run_code(
         self, code: CodeType | str, global_dict: dict[str, Any]
     ) -> VizProcedureResult:
@@ -622,6 +637,7 @@ class VizUI:
                 self.init_kwargs["process_name"] = sys.argv[0]
 
         tracer = VizTracer(**self.init_kwargs)
+        tracer._cli_only_args = self.cli_only_args()
 
         if options.patch_only:
             from .patch import install_all_hooks
