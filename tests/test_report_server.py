@@ -5,7 +5,6 @@
 import json
 import os
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -104,21 +103,20 @@ class TestReportServer(CmdlineTmpl):
         sys.platform == "win32",
         "Windows terminate will kill the process without cleanup",
     )
-    def test_server_sigterm_cleanup(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            server_proc, endpoint = ReportServer.start_process(
-                output_file=f"{tmpdir}/result.json",
-            )
+    def test_report_server_stop_cleanup(self):
+        tracer = VizTracer(ignore_multiprocess=False, verbose=0)
+        tracer.start()
+        tracer.stop()
+        server_proc = tracer.report_server_process
+        report_directory = tracer.report_directory
+        self.assertTrue(os.path.isdir(report_directory))
 
-            # Stay connected so the server can only exit through the signal
-            host, port = endpoint.split(":")
-            with socket.create_connection((host, int(port)), timeout=10) as sock:
-                report_directory = sock.makefile("r").readline().strip()
-                self.assertTrue(os.path.isdir(report_directory))
-                server_proc.terminate()
-                server_proc.wait(timeout=10)
+        # The tracer's report socket is still open, so the server won't exit by
+        # itself and has to be stopped
+        tracer.clean_report_server_process()
 
-            self.assertFalse(os.path.exists(report_directory))
+        self.assertEqual(server_proc.returncode, 1)
+        self.assertFalse(os.path.exists(report_directory))
 
     def test_report_server_down(self):
         with tempfile.TemporaryDirectory() as tmpdir:

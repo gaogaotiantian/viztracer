@@ -272,7 +272,17 @@ class VizTracer(Tracer):
     def clean_report_server_process(self) -> None:
         if self.report_server_process is None:
             return
-        self.report_server_process.terminate()
+        # The server exits by itself once every report socket is closed, so
+        # give it some time before stopping it by force.
+        for stop in (
+            self.report_server_process.terminate,
+            self.report_server_process.kill,
+        ):
+            try:
+                self.report_server_process.wait(timeout=3)
+                break
+            except subprocess.TimeoutExpired:
+                stop()
         self.report_server_process.wait()
         if self.report_server_process.stdout is not None:
             self.report_server_process.stdout.close()
