@@ -410,6 +410,13 @@ class HookManager:
         # SystemExit from a Python-level handler would be ignored here.
         handler = signal.getsignal(signal.SIGTERM)
         if callable(handler):
+            if (
+                signal.SIGTERM in signal.sigpending()
+                and self._tracer
+                and (tracer := self._tracer())
+            ):
+                # Save the trace before SIGTERM ends the process
+                tracer.exit_routine()
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_SETMASK, self._sigmask_before_fork)
         if callable(handler):

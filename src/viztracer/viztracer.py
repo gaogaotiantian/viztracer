@@ -17,6 +17,7 @@ import time
 import warnings
 import weakref
 import zlib
+from multiprocessing.process import BaseProcess
 from typing import Any, Callable, Literal, Sequence, TextIO
 
 from viztracer.snaptrace import Tracer
@@ -624,8 +625,17 @@ class VizTracer(Tracer):
         # In a forked child, SystemExit raised then could skip os._exit()
         # and run the parent's code
         exit_funcs = (self.exit_routine, multiprocessing.util._exit_function)  # type: ignore[attr-defined]
-        if not self._exiting and not frame_stack_has_func(frame, exit_funcs):
-            sys.exit(0)
+        if self._exiting or frame_stack_has_func(frame, exit_funcs):
+            return
+        # A multiprocessing child that exits before run() starts skips its
+        # exit hooks, for example a pool worker terminated during setup
+        bootstrap = BaseProcess._bootstrap  # type: ignore[attr-defined]
+        run = type(multiprocessing.current_process()).run
+        if frame_stack_has_func(frame, (bootstrap,)) and not frame_stack_has_func(
+            frame, (run,)
+        ):
+            self.exit_routine()
+        sys.exit(0)
 
     def register_exit(self) -> None:
         # Save the trace when the process exits, including on SIGTERM.
