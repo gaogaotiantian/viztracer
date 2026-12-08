@@ -136,7 +136,9 @@ is_main_thread(void)
 
 // Clear the error from Python code called by the tracer. An error that is not
 // an Exception, like a KeyboardInterrupt or SystemExit from a signal handler,
-// can't be raised from the tracer callback, so raise it right after instead.
+// is raised again with a pending call, at the next point where the interpreter
+// handles signals. Raising it from the tracer callback would break the
+// tracer's call stack, e.g. CPython fires PY_UNWIND after a failed PY_RETURN.
 static void
 clear_tracer_error(void)
 {
@@ -150,10 +152,13 @@ clear_tracer_error(void)
     PyObject *type, *exc, *tb;
     PyErr_Fetch(&type, &exc, &tb);
     PyErr_NormalizeException(&type, &exc, &tb);
+    if (tb) {
+        PyException_SetTraceback(exc, tb);
+    }
     Py_XDECREF(type);
     Py_XDECREF(tb);
 #endif
-    // Pending calls run in the main thread, which is where signal handlers run
+    // Pending calls run in the main thread, which is also where signal handlers run
     if (!is_main_thread() || Py_AddPendingCall(raise_exception, exc) < 0) {
         Py_DECREF(exc);
     }

@@ -272,11 +272,13 @@ class TestTracerFeature(BaseTmpl):
             with self.subTest(**kwargs):
                 tracer = VizTracer(**kwargs)
                 tracer.start()
-                with self.assertRaises(KeyboardInterrupt):
-                    f(Interrupt())
-                    for _ in range(100):
-                        pass
-                tracer.stop()
+                try:
+                    with self.assertRaises(KeyboardInterrupt):
+                        f(Interrupt())
+                        for _ in range(100):
+                            pass
+                finally:
+                    tracer.stop()
 
     def test_log_func_args_c_call(self):
         # C calls don't log arguments, so they shouldn't repr the caller's
