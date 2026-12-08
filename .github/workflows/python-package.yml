@@ -40,12 +40,12 @@ jobs:
     env:
       COREDUMPY_DUMP_DIR: ${{ github.workspace }}/coredumpy_data
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         # This is necessary to get the PR head instead of base
         ref: ${{ github.event.pull_request.head.sha }}
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@v7
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install gdb
@@ -76,14 +76,14 @@ jobs:
         pip install (Get-ChildItem dist/*.whl)
         python -m pytest --junit-xml=./test-results.xml -o junit_family=legacy
     - name: Upload the test time artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: test_time_trace_${{ matrix.os }}_${{ matrix.python-version }}
         path: test_time_trace.json
         retention-days: 7
     - name: Upload test results
       if: (!cancelled()) && github.ref == 'refs/heads/master'
-      uses: codecov/codecov-action@v5
+      uses: codecov/codecov-action@v7
       with:
         report_type: 'test_results'
         files: test-results.xml
@@ -98,7 +98,7 @@ jobs:
       env:
         COVERAGE_RUN: True
     - name: Upload coverage reports to Codecov
-      uses: codecov/codecov-action@v5
+      uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         files: coverage.xml
