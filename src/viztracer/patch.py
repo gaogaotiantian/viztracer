@@ -354,24 +354,30 @@ class HookManager:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._tracer = None
-            cls._installed = False
+            cls._audit_hook_installed = False
+            cls._fork_hooks_installed = False
             cls._sigmask_before_fork = None
         return cls._instance
 
     def set_tracer(self, tracer: VizTracer | None) -> None:
         self._tracer = weakref.ref(tracer) if tracer is not None else None
-        self.install_hooks()
+        if tracer is not None:
+            self.install_hooks(fork=not tracer.ignore_multiprocess)
 
-    def install_hooks(self):
-        if not self._installed:
+    def install_hooks(self, fork: bool) -> None:
+        # Neither hook can be removed, so install each at most once and
+        # only install the fork hooks when tracing child processes.
+        if not self._audit_hook_installed:
+            sys.addaudithook(self._audit_callback)
+            self._audit_hook_installed = True
+        if fork and not self._fork_hooks_installed:
             if hasattr(os, "register_at_fork"):
                 os.register_at_fork(
                     before=self._before_fork,
                     after_in_parent=self._after_fork_in_parent,
                     after_in_child=self._after_fork,
                 )
-            sys.addaudithook(self._audit_callback)
-            self._installed = True
+            self._fork_hooks_installed = True
 
     def _before_fork(self):
         # The child inherits our Python-level SIGTERM handler, but it can't
@@ -416,12 +422,8 @@ class HookManager:
             signal.signal(signal.SIGTERM, handler)
 
     def _audit_callback(self, event: str, args: Any) -> None:  # pragma: no cover
-        if (
-            self._tracer
-            and (tracer := self._tracer())
-            and not tracer.ignore_multiprocess
-        ):
-            if event == "os.exec":
+        if self._tracer and (tracer := self._tracer()):
+            if event == "os.exec" and not tracer.ignore_multiprocess:
                 tracer.exit_routine()
 
             if tracer.log_audit is not None:

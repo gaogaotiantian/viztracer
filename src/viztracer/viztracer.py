@@ -367,8 +367,8 @@ class VizTracer(Tracer):
                 if self.report_socket_file is None:
                     self.connect_report_server()
 
-                if not self.ignore_multiprocess:
-                    install_all_hooks(self)
+            if not self.ignore_multiprocess or self.log_audit is not None:
+                install_all_hooks(self)
 
             self._plugin_manager.event("pre-start")
             if not self.log_sparse:
@@ -386,7 +386,7 @@ class VizTracer(Tracer):
                 self.torch_profile.__exit__(None, None, None)
                 self.torch_base_times.append((time.time_ns(), self.get_base_time()))
             self._plugin_manager.event("post-stop")
-            if not self.ignore_multiprocess:
+            if not self.ignore_multiprocess or self.log_audit is not None:
                 uninstall_all_hooks()
 
     def parse(self) -> int:
