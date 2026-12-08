@@ -300,3 +300,34 @@ class TestLogSparse(CmdlineTmpl):
             expected_entries=2,
             check_func=functools.partial(self.check_func, target=["g", "h"]),
         )
+
+    def test_exception_in_excluded_caller(self):
+        # After catching the exception of a log_sparse function, the excluded
+        # caller's later calls must still be excluded, and tracing must resume
+        # once the caller returns
+        script = textwrap.dedent("""
+            import os
+            from viztracer import VizTracer, log_sparse
+
+            @log_sparse(dynamic_tracer_check=True)
+            def f():
+                raise ValueError
+
+            def g():
+                pass
+
+            code = "def caller():\\n    try: f()\\n    except ValueError: pass\\n    g()\\n"
+            excluded = os.path.abspath("excluded.py")
+            namespace = {"f": f, "g": g}
+            exec(compile(code, excluded, "exec"), namespace)
+
+            with VizTracer(output_file="result.json", exclude_files=[excluded]):
+                namespace["caller"]()
+                g()
+        """)
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file="result.json",
+            check_func=functools.partial(self.check_func, target=["f", "g"]),
+        )
