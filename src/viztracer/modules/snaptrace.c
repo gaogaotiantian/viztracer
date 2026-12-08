@@ -1013,18 +1013,18 @@ _pyreturn_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
 PyObject*
 _ccall_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
 {
-    struct ThreadInfo* info = NULL;
-    int entered = callback_enter((TracerObject*)self, &info);
-    if (entered < 0) {
-        return NULL;
-    }
-    if (!entered) {
-        Py_RETURN_NONE;
-    }
     PyCodeObject* code = (PyCodeObject*)args[0];
     PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
     if (!cfunc) {
-        callback_exit(info);
+        Py_RETURN_NONE;
+    }
+    struct ThreadInfo* info = NULL;
+    int entered = callback_enter((TracerObject*)self, &info);
+    if (entered <= 0) {
+        Py_DECREF(cfunc);
+        if (entered < 0) {
+            return NULL;
+        }
         Py_RETURN_NONE;
     }
     int ret = tracer_ccall_callback((TracerObject*)self, code, cfunc);
@@ -1039,18 +1039,18 @@ _ccall_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
 PyObject*
 _creturn_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
 {
-    struct ThreadInfo* info = NULL;
-    int entered = callback_enter((TracerObject*)self, &info);
-    if (entered < 0) {
-        return NULL;
-    }
-    if (!entered) {
-        Py_RETURN_NONE;
-    }
     PyCodeObject* code = (PyCodeObject*)args[0];
     PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
     if (!cfunc) {
-        callback_exit(info);
+        Py_RETURN_NONE;
+    }
+    struct ThreadInfo* info = NULL;
+    int entered = callback_enter((TracerObject*)self, &info);
+    if (entered <= 0) {
+        Py_DECREF(cfunc);
+        if (entered < 0) {
+            return NULL;
+        }
         Py_RETURN_NONE;
     }
     int ret = tracer_creturn_callback((TracerObject*)self, code, cfunc);
