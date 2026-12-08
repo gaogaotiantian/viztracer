@@ -3,6 +3,7 @@
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include <stddef.h>
 #include <stdlib.h>
 #if !defined(_WIN32)
 #include <sched.h>
@@ -70,6 +71,18 @@ get_ts()
     prev_ts = curr_ts;
     return curr_ts;
 #endif
+}
+
+// startswith(PyUnicode_AsUTF8(s), prefix), without the calls in the common
+// case: the UTF-8 form of an ASCII string is its data
+static inline int
+unicode_startswith(PyObject* s, const char* prefix, size_t prefix_len)
+{
+    if (PyUnicode_IS_COMPACT_ASCII(s)) {
+        return (size_t)PyUnicode_GET_LENGTH(s) >= prefix_len &&
+               memcmp(PyUnicode_DATA(s), prefix, prefix_len) == 0;
+    }
+    return startswith(PyUnicode_AsUTF8(s), prefix);
 }
 
 static inline struct EventNode*
@@ -216,7 +229,8 @@ thread_name_from_bootstrap_frame(void)
     return thread_name;
 }
 
-static struct ThreadInfo*
+// Out of line, so get_thread_info() is small enough to inline
+static Py_NO_INLINE struct ThreadInfo*
 snaptrace_createthreadinfo(TracerObject* self) {
     struct ThreadInfo* info = PyMem_Calloc(1, sizeof(struct ThreadInfo));
     info->stack_top = (struct FunctionNode*) PyMem_Calloc(1, sizeof(struct FunctionNode));
@@ -310,7 +324,7 @@ cleanup:
     return info;
 }
 
-static struct ThreadInfo*
+static inline struct ThreadInfo*
 get_thread_info(TracerObject* self)
 {
     // self is non-NULL value
@@ -565,7 +579,7 @@ tracer_pycall_callback(TracerObject* self, PyCodeObject* code)
 
     if (!CHECK_FLAG(self->check_flags, SNAPTRACE_TRACE_SELF)) {
         if (self->lib_file_path && co_filename && PyUnicode_Check(co_filename) &&
-                startswith(PyUnicode_AsUTF8(co_filename), self->lib_file_path)) {
+                unicode_startswith(co_filename, self->lib_file_path, self->lib_file_path_len)) {
             goto cleanup_ignore;
         }
     }
@@ -728,9 +742,11 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
             node->data.fee.dur = dur;
             node->tid = info->tid;
             node->data.fee.type = PyTrace_RETURN;
-            node->data.fee.code = (PyCodeObject*)Py_NewRef(code);
             // steal the reference when return
-            node->data.fee.args = Py_XNewRef(stack_top->args);
+            node->data.fee.code = call_code;
+            stack_top->func = NULL;
+            node->data.fee.args = stack_top->args;
+            stack_top->args = NULL;
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE)) {
                 PyObject* repr = NULL;
                 if (self->log_func_repr) {
@@ -936,44 +952,62 @@ tracer_threadtracefunc(PyObject* obj, PyObject* args)
 
 // sys.monitoring mechanism
 
-PyObject* get_cfunc_from_callable(PyObject* callable, PyObject* self_arg)
+// CALL pushes the C function on the stack and C_RETURN/C_RAISE pops it, so
+// they must agree on which calls to trace.
+static inline int
+is_cfunc_call(PyObject* callable, PyObject* self_arg)
 {
-    // return a new reference
+    if (Py_IS_TYPE(callable, &PyFunction_Type)) {
+        // The most common case, skip the subtype check in PyCFunction_Check
+        return 0;
+    }
     if (PyCFunction_Check(callable)) {
-        Py_INCREF(callable);
-        return (PyObject*)((PyCFunctionObject*)callable);
+        return 1;
     }
-    if (Py_TYPE(callable) == &PyMethodDescr_Type) {
-        /* For backwards compatibility need to
-         * convert to builtin method */
-
-        /* If no arg, skip */
-        if (self_arg == sys_monitoring_missing) {
-            return NULL;
-        }
-        PyObject* meth = Py_TYPE(callable)->tp_descr_get(
-            callable, self_arg, (PyObject*)Py_TYPE(self_arg));
-        if (meth == NULL) {
-            return NULL;
-        }
-        if (PyCFunction_Check(meth)) {
-            return (PyObject*)((PyCFunctionObject*)meth);
-        }
-    } else if (Py_TYPE(callable) == &PyMethod_Type) {
+    if (Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
+        // Binding raises TypeError if self_arg is not an instance of the
+        // descriptor's type, and the call raises it without our callback
+        return self_arg != sys_monitoring_missing &&
+               PyObject_TypeCheck(self_arg, PyDescr_TYPE(callable));
+    }
+    if (Py_IS_TYPE(callable, &PyMethod_Type)) {
         PyObject* func = PyMethod_GET_FUNCTION(callable);
-        if (func && PyCFunction_Check(func)) {
-            Py_INCREF(func);
-            return func;
-        }
+        return func && PyCFunction_Check(func);
     }
-    return NULL;
+    return 0;
 }
 
-PyObject*
-_pystart_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
+// Return a new reference to the C function of a call accepted by is_cfunc_call()
+static inline PyObject*
+get_cfunc_from_callable(PyObject* callable, PyObject* self_arg)
 {
+    if (Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
+        /* For backwards compatibility need to
+         * convert to builtin method */
+        return Py_TYPE(callable)->tp_descr_get(
+            callable, self_arg, (PyObject*)Py_TYPE(self_arg));
+    }
+    if (Py_IS_TYPE(callable, &PyMethod_Type)) {
+        return Py_NewRef(PyMethod_GET_FUNCTION(callable));
+    }
+    return Py_NewRef(callable);
+}
+
+// sys.monitoring calls the callbacks with vectorcall. A PyCFunction would add
+// cfunction_vectorcall_FASTCALL to every event, so the callbacks are the
+// vectorcall slot of this minimal callable instead.
+typedef struct {
+    PyObject_HEAD
+    vectorcallfunc vectorcall;
+    TracerObject* tracer;
+} MonitoringCallbackObject;
+
+static PyObject*
+_pystart_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     struct ThreadInfo* info = NULL;
-    int entered = callback_enter((TracerObject*)self, &info);
+    int entered = callback_enter(self, &info);
     if (entered < 0) {
         return NULL;
     }
@@ -981,7 +1015,7 @@ _pystart_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
         Py_RETURN_NONE;
     }
     PyCodeObject* code = (PyCodeObject*)args[0];
-    int ret = tracer_pycall_callback((TracerObject*)self, code);
+    int ret = tracer_pycall_callback(self, code);
     callback_exit(info);
     if (ret != 0) {
         return NULL;
@@ -989,11 +1023,12 @@ _pystart_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
     Py_RETURN_NONE;
 }
 
-PyObject*
-_pyreturn_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
+static PyObject*
+_pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
 {
+    TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     struct ThreadInfo* info = NULL;
-    int entered = callback_enter((TracerObject*)self, &info);
+    int entered = callback_enter(self, &info);
     if (entered < 0) {
         return NULL;
     }
@@ -1002,7 +1037,7 @@ _pyreturn_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
     }
     PyCodeObject* code = (PyCodeObject*)args[0];
     PyObject* arg = args[2];
-    int ret = tracer_pyreturn_callback((TracerObject*)self, code, arg);
+    int ret = tracer_pyreturn_callback(self, code, arg);
     callback_exit(info);
     if (ret != 0) {
         return NULL;
@@ -1010,16 +1045,20 @@ _pyreturn_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
     Py_RETURN_NONE;
 }
 
-PyObject*
-_ccall_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
+static PyObject*
+_ccall_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
 {
+    TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
-    PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
-    if (!cfunc) {
+    if (!is_cfunc_call(args[2], args[3])) {
         Py_RETURN_NONE;
     }
+    PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
+    if (!cfunc) {
+        return NULL;
+    }
     struct ThreadInfo* info = NULL;
-    int entered = callback_enter((TracerObject*)self, &info);
+    int entered = callback_enter(self, &info);
     if (entered <= 0) {
         Py_DECREF(cfunc);
         if (entered < 0) {
@@ -1027,7 +1066,7 @@ _ccall_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
         }
         Py_RETURN_NONE;
     }
-    int ret = tracer_ccall_callback((TracerObject*)self, code, cfunc);
+    int ret = tracer_ccall_callback(self, code, cfunc);
     callback_exit(info);
     Py_DECREF(cfunc);
     if (ret != 0) {
@@ -1036,56 +1075,77 @@ _ccall_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
     Py_RETURN_NONE;
 }
 
-PyObject*
-_creturn_callback(PyObject* self, PyObject *const *args, Py_ssize_t nargs)
+static PyObject*
+_creturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
 {
+    TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
-    PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
-    if (!cfunc) {
+    // The function is taken from the stack, no need to bind a method descriptor
+    if (!is_cfunc_call(args[2], args[3])) {
         Py_RETURN_NONE;
     }
     struct ThreadInfo* info = NULL;
-    int entered = callback_enter((TracerObject*)self, &info);
-    if (entered <= 0) {
-        Py_DECREF(cfunc);
-        if (entered < 0) {
-            return NULL;
-        }
+    int entered = callback_enter(self, &info);
+    if (entered < 0) {
+        return NULL;
+    }
+    if (!entered) {
         Py_RETURN_NONE;
     }
-    int ret = tracer_creturn_callback((TracerObject*)self, code, cfunc);
+    int ret = tracer_creturn_callback(self, code, args[2]);
     callback_exit(info);
-    Py_DECREF(cfunc);
     if (ret != 0) {
         return NULL;
     }
     Py_RETURN_NONE;
+}
+
+static void
+MonitoringCallback_dealloc(MonitoringCallbackObject* self)
+{
+    Py_XDECREF(self->tracer);
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static PyTypeObject MonitoringCallbackType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "viztracer.snaptrace.MonitoringCallback",
+    .tp_doc = "sys.monitoring callback of a Tracer",
+    .tp_basicsize = sizeof(MonitoringCallbackObject),
+    .tp_itemsize = 0,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VECTORCALL,
+    .tp_vectorcall_offset = offsetof(MonitoringCallbackObject, vectorcall),
+    .tp_dealloc = (destructor) MonitoringCallback_dealloc,
+    // .tp_call is set in PyInit_snaptrace(), a function imported from the
+    // Python DLL is not a constant initializer for MSVC
+};
+
+static PyObject*
+monitoring_callback_new(vectorcallfunc func, TracerObject* tracer)
+{
+    MonitoringCallbackObject* callback = PyObject_New(MonitoringCallbackObject, &MonitoringCallbackType);
+    if (!callback) {
+        return NULL;
+    }
+    callback->vectorcall = func;
+    callback->tracer = (TracerObject*)Py_NewRef(tracer);
+    return (PyObject*)callback;
 }
 
 static struct {
     unsigned int event;
-    PyMethodDef callback_method;
+    vectorcallfunc callback;
 } callback_table[] = {
-    {PY_MONITORING_EVENT_PY_START,
-        {"_pystart_callback", (PyCFunction)_pystart_callback, METH_FASTCALL, NULL}},
-    {PY_MONITORING_EVENT_PY_RESUME,
-        {"_pystart_callback", (PyCFunction)_pystart_callback, METH_FASTCALL, NULL}},
-    {PY_MONITORING_EVENT_PY_THROW,
-        {"_pystart_callback", (PyCFunction)_pystart_callback, METH_FASTCALL, NULL}},
-    {PY_MONITORING_EVENT_PY_RETURN,
-        {"_pyreturn_callback", (PyCFunction)_pyreturn_callback, METH_FASTCALL, NULL}},
-    {PY_MONITORING_EVENT_PY_YIELD,
-        {"_pyreturn_callback", (PyCFunction)_pyreturn_callback, METH_FASTCALL, NULL}},
-    {PY_MONITORING_EVENT_PY_UNWIND,
-        {"_pyreturn_callback", (PyCFunction)_pyreturn_callback, METH_FASTCALL, NULL}},
-    {PY_MONITORING_EVENT_CALL,
-        {"_ccall_callback", (PyCFunction)_ccall_callback, METH_FASTCALL, NULL}},
-    {PY_MONITORING_EVENT_C_RETURN,
-        {"_creturn_callback", (PyCFunction)_creturn_callback, METH_FASTCALL, NULL}},
-    {PY_MONITORING_EVENT_C_RAISE,
-        {"_creturn_callback", (PyCFunction)_creturn_callback, METH_FASTCALL, NULL}},
-    {0,
-        {NULL, NULL, 0, NULL}}
+    {PY_MONITORING_EVENT_PY_START, _pystart_callback},
+    {PY_MONITORING_EVENT_PY_RESUME, _pystart_callback},
+    {PY_MONITORING_EVENT_PY_THROW, _pystart_callback},
+    {PY_MONITORING_EVENT_PY_RETURN, _pyreturn_callback},
+    {PY_MONITORING_EVENT_PY_YIELD, _pyreturn_callback},
+    {PY_MONITORING_EVENT_PY_UNWIND, _pyreturn_callback},
+    {PY_MONITORING_EVENT_CALL, _ccall_callback},
+    {PY_MONITORING_EVENT_C_RETURN, _creturn_callback},
+    {PY_MONITORING_EVENT_C_RAISE, _creturn_callback},
+    {0, NULL}
 };
 
 int
@@ -1111,7 +1171,7 @@ enable_monitoring(TracerObject* self)
     }
     Py_DECREF(ret);
 
-    for (int i = 0; callback_table[i].callback_method.ml_meth != 0; i++) {
+    for (int i = 0; callback_table[i].callback != NULL; i++) {
         if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) && 
                 (callback_table[i].event == PY_MONITORING_EVENT_CALL ||
                  callback_table[i].event == PY_MONITORING_EVENT_C_RETURN ||
@@ -1119,7 +1179,10 @@ enable_monitoring(TracerObject* self)
             continue;
         }
         unsigned int event = (1 << callback_table[i].event);
-        PyObject* callback = PyCFunction_New(&callback_table[i].callback_method, (PyObject*)self);
+        PyObject* callback = monitoring_callback_new(callback_table[i].callback, self);
+        if (!callback) {
+            goto cleanup;
+        }
 
         PyObject* regsiter_result = PyObject_CallMethod(monitoring, "register_callback",
                                                         "iiO", SNAPTRACE_TOOL_ID, event, callback);
@@ -1177,7 +1240,7 @@ int disable_monitoring(TracerObject* self)
     }
     Py_DECREF(event_result);
 
-    for (int i = 0; callback_table[i].callback_method.ml_meth != 0; i++) {
+    for (int i = 0; callback_table[i].callback != NULL; i++) {
         if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) && 
                 (callback_table[i].event == PY_MONITORING_EVENT_CALL ||
                  callback_table[i].event == PY_MONITORING_EVENT_C_RETURN ||
@@ -2311,6 +2374,7 @@ Tracer_New(PyTypeObject* type, PyObject* args, PyObject* kwargs)
         self->check_flags = 0;
         self->verbose = 0;
         self->lib_file_path = NULL;
+        self->lib_file_path_len = 0;
         self->max_stack_depth = 0;
         self->include_files = NULL;
         self->exclude_files = NULL;
@@ -2440,6 +2504,11 @@ PyInit_snaptrace(void)
     PyObject* m = NULL;
 
     if (PyType_Ready(&TracerType) < 0) {
+        return NULL;
+    }
+
+    MonitoringCallbackType.tp_call = PyVectorcall_Call;
+    if (PyType_Ready(&MonitoringCallbackType) < 0) {
         return NULL;
     }
 

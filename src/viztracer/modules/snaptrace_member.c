@@ -213,16 +213,18 @@ Tracer_lib_file_path_setter(TracerObject* self, PyObject* value, void* closure)
     // so we should copy it anyway. 
 
     const char* lib_file_path = PyUnicode_AsUTF8(value);
+    size_t len = strlen(lib_file_path);
 
     if (self->lib_file_path) {
         PyMem_FREE(self->lib_file_path);
     }
-    self->lib_file_path = PyMem_Calloc((strlen(lib_file_path) + 1), sizeof(char));
+    self->lib_file_path = PyMem_Calloc(len + 1, sizeof(char));
     if (!self->lib_file_path) {
         PyErr_NoMemory();
         return -1;
     }
-    strcpy(self->lib_file_path, lib_file_path);
+    memcpy(self->lib_file_path, lib_file_path, len);
+    self->lib_file_path_len = len;
 
     return 0;
 }

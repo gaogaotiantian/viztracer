@@ -804,3 +804,20 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             expected_output_file=None,
             expected_stdout="done",
         )
+
+
+class TestMethodDescriptorWrongType(BaseTmpl):
+    # Calling a method descriptor with self of the wrong type used to fail
+    # binding it in the CALL callback, which turned the TypeError of the call
+    # into a SystemError
+    def test_method_descriptor_wrong_type(self):
+        tracer = VizTracer(verbose=0)
+        tracer.start()
+        with self.assertRaises(TypeError):
+            list.append(5, 1)
+        len([])
+        tracer.stop()
+        tracer.parse()
+        names = [e["name"] for e in tracer.data["traceEvents"]]
+        self.assertIn("builtins.len", names)
+        self.assertNotIn("list.append", names)
