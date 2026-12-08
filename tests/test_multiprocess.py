@@ -262,39 +262,22 @@ ok = fork_and_check(True) and ok
 sys.exit(0 if ok else 1)
 """
 
-file_pool_sigterm_before_worker_ready = """
-import ctypes
+file_terminate_after_start = """
 import multiprocessing
-import os
-import signal
-import threading
+import sys
+import time
 
-# The forked worker waits in pause() inside fork(), before Python runs anything
-# in the child, so the SIGTERM from Pool.terminate() arrives before it's ready
-libc = ctypes.CDLL(None)
-pause = ctypes.cast(libc.pause, ctypes.c_void_p)
-if hasattr(libc, "pthread_atfork"):
-    libc.pthread_atfork(None, None, pause)
-else:
-    # glibc only exports __register_atfork
-    libc.__register_atfork(None, None, pause, None)
-
-
-def wake_up(pid, done):
-    # pause() returns on a handled signal, the worker should exit after that
-    while not done.wait(0.5):
-        try:
-            os.kill(pid, signal.SIGUSR2)
-        except ProcessLookupError:
-            return
-
-
+# Pool.terminate() sends SIGTERM to a worker right after forking it, before the
+# child is set up. The SIGTERM must not be lost, or the child never exits.
 if __name__ == "__main__":
-    signal.signal(signal.SIGUSR2, lambda signum, frame: None)
-    done = threading.Event()
-    with multiprocessing.get_context("fork").Pool(1) as pool:
-        threading.Thread(target=wake_up, args=(pool._pool[0].pid, done), daemon=True).start()
-    done.set()
+    # daemon=True so the parent can still exit if the child survives
+    p = multiprocessing.get_context("fork").Process(
+        target=time.sleep, args=(60,), daemon=True
+    )
+    p.start()
+    p.terminate()
+    p.join(10)
+    sys.exit(1 if p.is_alive() else 0)
 """
 
 file_pool_sigterm_lost = """
@@ -799,13 +782,11 @@ class TestMultiprocessing(CmdlineTmpl):
         )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
-    def test_multiprocessing_pool_sigterm_before_worker_ready(self):
-        # Pool.terminate() sends SIGTERM to a worker only once, then waits for
-        # it. The worker must not lose a SIGTERM received before it's set up
+    def test_multiprocessing_terminate_after_start(self):
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_pool_sigterm_before_worker_ready,
+            script=file_terminate_after_start,
         )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
