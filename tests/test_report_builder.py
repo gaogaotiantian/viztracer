@@ -62,6 +62,8 @@ class TestReportBuilder(BaseTmpl):
         self.assertIsNone(
             ReportBuilder.get_source_from_filename("<frozen nonexistmodule>")
         )
+        # A module without __file__
+        self.assertIsNone(ReportBuilder.get_source_from_filename("<frozen sys>"))
         self.assertIsNone(ReportBuilder.get_source_from_filename("<frozen incomplete"))
 
     def test_invalid(self):
