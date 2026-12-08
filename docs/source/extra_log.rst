@@ -132,6 +132,7 @@ Log Function Return Value
 
 VizTracer can log every function's return value as ``string``, aka it's ``__repr__``. The return value will be stored in each python function entry 
 under ``args["return_value"]``. You can overwrite the object's ``__repr__`` function to log the object as you need.
+A function that exits with an exception has no return value logged.
 
 You can enable this feature in command line or using inline. 
 

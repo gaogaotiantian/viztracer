@@ -210,6 +210,25 @@ class TestTracerFeature(BaseTmpl):
         events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
         self.assertTrue("args" in events[0] and "return_value" in events[0]["args"])
 
+    def test_log_func_retval_exception(self):
+        def raiser():
+            raise ValueError
+
+        for log_func_repr in (None, lambda obj: "deadbeef"):
+            with self.subTest(log_func_repr=log_func_repr):
+                tracer = VizTracer(log_func_retval=True, log_func_repr=log_func_repr)
+                tracer.start()
+                with self.assertRaises(ValueError):
+                    raiser()
+                tracer.stop()
+                tracer.parse()
+                [event] = [
+                    e
+                    for e in tracer.data["traceEvents"]
+                    if "<locals>.raiser" in e["name"]
+                ]
+                self.assertNotIn("return_value", event.get("args", {}))
+
     def test_log_func_args(self):
         tracer = VizTracer(log_func_args=True)
         tracer.start()

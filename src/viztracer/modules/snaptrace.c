@@ -751,7 +751,8 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
             stack_top->func = NULL;
             node->data.fee.args = stack_top->args;
             stack_top->args = NULL;
-            if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE)) {
+            // arg is NULL if the function exits with an exception
+            if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE) && arg) {
                 PyObject* repr = NULL;
                 if (self->log_func_repr) {
                     repr = PyObject_CallOneArg(self->log_func_repr, arg);
@@ -1028,7 +1029,7 @@ _pystart_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
 }
 
 static PyObject*
-_pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+pyreturn_callback(PyObject* callback, PyCodeObject* code, PyObject* arg)
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     struct ThreadInfo* info = NULL;
@@ -1039,14 +1040,26 @@ _pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyO
     if (!entered) {
         Py_RETURN_NONE;
     }
-    PyCodeObject* code = (PyCodeObject*)args[0];
-    PyObject* arg = args[2];
     int ret = tracer_pyreturn_callback(self, code, arg);
     callback_exit(info);
     if (ret != 0) {
         return NULL;
     }
     Py_RETURN_NONE;
+}
+
+static PyObject*
+_pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    return pyreturn_callback(callback, (PyCodeObject*)args[0], args[2]);
+}
+
+static PyObject*
+_pyunwind_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    // args[2] is the exception, not a return value. Match PyTrace_RETURN,
+    // which passes NULL when the function exits with an exception.
+    return pyreturn_callback(callback, (PyCodeObject*)args[0], NULL);
 }
 
 static PyObject*
@@ -1145,7 +1158,7 @@ static struct {
     {PY_MONITORING_EVENT_PY_THROW, _pystart_callback},
     {PY_MONITORING_EVENT_PY_RETURN, _pyreturn_callback},
     {PY_MONITORING_EVENT_PY_YIELD, _pyreturn_callback},
-    {PY_MONITORING_EVENT_PY_UNWIND, _pyreturn_callback},
+    {PY_MONITORING_EVENT_PY_UNWIND, _pyunwind_callback},
     {PY_MONITORING_EVENT_CALL, _ccall_callback},
     {PY_MONITORING_EVENT_C_RETURN, _creturn_callback},
     {PY_MONITORING_EVENT_C_RAISE, _creturn_callback},
