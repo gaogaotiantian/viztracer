@@ -1017,10 +1017,19 @@ class TestCommandLineBasic(CmdlineTmpl):
                 tids.add(entry["tid"])
             self.assertGreaterEqual(len(tids), 4)
 
+        def check_trio_func(data):
+            check_func(data)
+            thread_names = {
+                e["args"]["name"]
+                for e in data["traceEvents"]
+                if e["name"] == "thread_name"
+            }
+            self.assertIn("__main__.compute", thread_names)
+
         self.template(
             ["viztracer", "--log_async", "-o", "result.json", "cmdline_test.py"],
             script=file_log_trio,
-            check_func=check_func,
+            check_func=check_trio_func,
         )
         self.template(
             ["viztracer", "--log_async", "-o", "result.json", "cmdline_test.py"],

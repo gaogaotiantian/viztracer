@@ -1497,6 +1497,26 @@ tracer_resume(TracerObject* self, PyObject* Py_UNUSED(unused))
 }
 
 static PyObject*
+get_asyncio_task_name(PyObject* task)
+{
+    // Return the task's name as a str, or "Task" if it can't be retrieved.
+    // asyncio tasks have get_name(), trio tasks have name
+    PyObject* name = PyObject_CallMethod(task, "get_name", NULL);
+    if (name == NULL) {
+        PyErr_Clear();
+        name = PyObject_GetAttrString(task, "name");
+    }
+    if (name != NULL && !PyUnicode_Check(name)) {
+        Py_SETREF(name, PyObject_Str(name));
+    }
+    if (name == NULL) {
+        PyErr_Clear();
+        name = PyUnicode_FromString("Task");
+    }
+    return name;
+}
+
+static PyObject*
 tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
     PyObject* lst = PyList_New(0);
@@ -1640,16 +1660,7 @@ tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
                 PyObject* task_id = PyLong_FromUnsignedLongLong(((uintptr_t)curr->data.fee.asyncio_task) & 0xffffff);
                 PyDict_SetItem(dict, key_tid, task_id);
                 if (!PyDict_Contains(task_dict, task_id)) {
-                    PyObject* task_name = NULL;
-                    if (PyObject_HasAttrString(curr->data.fee.asyncio_task, "get_name")) {
-                        PyObject* task_name_method = PyObject_GetAttrString(curr->data.fee.asyncio_task, "get_name");
-                        task_name = PyObject_CallNoArgs(task_name_method);
-                        Py_DECREF(task_name_method);
-                    } else if (PyObject_HasAttrString(curr->data.fee.asyncio_task, "name")) {
-                        task_name = PyObject_GetAttrString(curr->data.fee.asyncio_task, "name");
-                    } else {
-                        task_name = PyUnicode_FromString("Task");
-                    }
+                    PyObject* task_name = get_asyncio_task_name(curr->data.fee.asyncio_task);
                     PyDict_SetItem(task_dict, task_id, task_name);
                     Py_DECREF(task_name);
                 }
@@ -1885,16 +1896,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
                 tid = (unsigned long)(((uintptr_t)curr->data.fee.asyncio_task) & 0xffffff);
                 PyObject* task_id = PyLong_FromLong(tid);
                 if (!PyDict_Contains(task_dict, task_id)) {
-                    PyObject* task_name = NULL;
-                    if (PyObject_HasAttrString(curr->data.fee.asyncio_task, "get_name")) {
-                        PyObject* task_name_method = PyObject_GetAttrString(curr->data.fee.asyncio_task, "get_name");
-                        task_name = PyObject_CallNoArgs(task_name_method);
-                        Py_DECREF(task_name_method);
-                    } else if (PyObject_HasAttrString(curr->data.fee.asyncio_task, "name")) {
-                        task_name = PyObject_GetAttrString(curr->data.fee.asyncio_task, "name");
-                    } else {
-                        task_name = PyUnicode_FromString("Task");
-                    }
+                    PyObject* task_name = get_asyncio_task_name(curr->data.fee.asyncio_task);
                     PyDict_SetItem(task_dict, task_id, task_name);
                     Py_DECREF(task_name);
                 }

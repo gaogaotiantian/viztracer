@@ -1,6 +1,7 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
+import asyncio
 import json
 import os
 import tempfile
@@ -353,3 +354,36 @@ class TestTracerFeature(BaseTmpl):
         tracer.stop()
         tracer.parse()
         self.assertEventNumber(tracer.data, 1)
+
+    def test_log_async_task_name(self):
+        class NoNameTask(asyncio.Task):
+            def get_name(self):
+                raise RuntimeError("no name")
+
+        class IntNameTask(asyncio.Task):
+            def get_name(self):
+                return 42
+
+        async def main():
+            await NoNameTask(asyncio.sleep(0))
+            await IntNameTask(asyncio.sleep(0))
+
+        def task_names(events):
+            return {e["args"]["name"] for e in events if e["name"] == "thread_name"}
+
+        tracer = VizTracer(log_async=True, verbose=0)
+        tracer.start()
+        asyncio.run(main())
+        tracer.parse()
+        self.assertLessEqual({"Task", "42"}, task_names(tracer.data["traceEvents"]))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, "result.json")
+            tracer = VizTracer(log_async=True, verbose=0, dump_raw=True)
+            tracer.start()
+            asyncio.run(main())
+            tracer.stop()
+            tracer.save(output_path)
+            with open(output_path) as f:
+                data = json.load(f)
+            self.assertLessEqual({"Task", "42"}, task_names(data["traceEvents"]))
