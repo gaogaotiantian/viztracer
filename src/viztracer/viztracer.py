@@ -272,9 +272,9 @@ class VizTracer(Tracer):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                 sock.connect((addr, int(port)))
                 self.report_socket_file = sock.makefile("rwb")
-            self.report_directory = self.report_socket_file.readline().decode().strip()
-            if not self.report_directory:
+            if not (greeting := self.report_socket_file.readline()):
                 raise ConnectionResetError("the report server closed the connection")
+            self.report_directory = greeting.decode().strip()
         except OSError as e:
             # Tracing should never prevent the program from running. The report
             # server could be gone, e.g. the parent process already finished.
