@@ -259,17 +259,28 @@ class VizTracer(Tracer):
 
     def connect_report_server(self) -> None:
         assert self.report_endpoint is not None
-        if self.report_socket_file is not None:
+        if (old_socket_file := self.report_socket_file) is not None:
+            self.report_socket_file = None
             try:
-                self.report_socket_file.close()
+                old_socket_file.close()
             except Exception:  # pragma: no cover
                 pass
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         addr, port = self.report_endpoint.split(":")
         sock.connect((addr, int(port)))
-        self.report_socket_file = sock.makefile("rwb")
+        sock_file = sock.makefile("rwb")
         sock.close()
-        self.report_directory = self.report_socket_file.readline().decode().strip()
+        try:
+            report_directory = sock_file.readline().decode().strip()
+        except BaseException:
+            # A signal (e.g. SIGTERM's SystemExit) can interrupt the greeting.
+            # Close the file and stay fully disconnected rather than half
+            # connected, or exit_routine would crash in save().
+            sock_file.close()
+            raise
+        # report_socket_file marks the tracer as connected, so set it last
+        self.report_directory = report_directory
+        self.report_socket_file = sock_file
 
     def clean_report_server_process(self) -> None:
         if self.report_server_process is None:
@@ -665,7 +676,10 @@ class VizTracer(Tracer):
             ):
                 same_line_print("Saving trace data, this could take a while")
             os.chdir(self.cwd)
-            self.save()
+            # If the process exits before the tracer finished connecting to the
+            # report server, nothing was traced, so save() would only warn
+            if self.report_endpoint is None or self.report_socket_file is not None:
+                self.save()
             self.terminate()
 
     def enable_thread_tracing(self) -> None:
