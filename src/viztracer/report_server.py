@@ -74,7 +74,6 @@ class ReportServer:
         if verbose == 0:
             args.append("--quiet")
 
-        # The server must not read the traced program's stdin
         proc = subprocess.Popen(
             args,
             bufsize=0,
