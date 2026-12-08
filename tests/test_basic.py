@@ -12,7 +12,13 @@ import tempfile
 import time
 import unittest
 
-from viztracer import VizTracer, get_tracer, ignore_function, trace_and_save
+from viztracer import (
+    VizTracer,
+    get_tracer,
+    ignore_function,
+    log_sparse,
+    trace_and_save,
+)
 
 from .base_tmpl import BaseTmpl
 
@@ -348,6 +354,65 @@ class TestDecorator(BaseTmpl):
                 self.assertEqual(a.returncode, 0)
 
             self.assertTrueTimeout(t2, timeout)
+
+    def test_decorated_function_raises(self):
+        # Every decorator must clean up even when the decorated function raises
+        tracer = VizTracer(verbose=0)
+
+        @ignore_function(tracer=tracer)
+        def ignored():
+            raise ValueError
+
+        tracer.start()
+        try:
+            ignored()
+        except ValueError:
+            pass
+        fib(1)
+        tracer.stop()
+        tracer.parse()
+        self.assertEventNumber(tracer.data, 1)
+
+        for stack_depth in (0, 1):
+            with self.subTest(stack_depth=stack_depth):
+                tracer = VizTracer(log_sparse=True, verbose=0)
+
+                @log_sparse(dynamic_tracer_check=True, stack_depth=stack_depth)
+                def sparse(fail):
+                    if fail:
+                        raise ValueError
+
+                tracer.start()
+                with self.assertRaises(ValueError):
+                    sparse(True)
+                self.assertEqual(tracer.max_stack_depth, -1)
+                sparse(False)
+                fib(1)
+                tracer.stop()
+                tracer.parse()
+                # Both sparse calls are logged and fib() is not
+                self.assertEqual(
+                    [
+                        "sparse" in e["name"]
+                        for e in tracer.data["traceEvents"]
+                        if e["ph"] == "X"
+                    ],
+                    [True, True],
+                )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+
+            @trace_and_save(output_dir=tmp_dir, verbose=0)
+            def saved():
+                raise ValueError
+
+            with self.assertRaises(ValueError):
+                saved()
+            self.assertFalse(get_tracer().enable)
+            self.assertTrueTimeout(
+                lambda: self.assertFalse(multiprocessing.active_children()), 20
+            )
+            self.assertEqual(len(os.listdir(tmp_dir)), 1)
 
 
 class TestLogPrint(BaseTmpl):
