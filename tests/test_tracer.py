@@ -238,6 +238,8 @@ class TestTracerFeature(BaseTmpl):
     def test_log_func_args_deleted(self):
         def gen(x):
             del x
+            # Both the C call and resuming the generator log the deleted x
+            len([])
             yield
 
         for log_func_repr in (None, lambda obj: "deadbeef"):
