@@ -7,7 +7,6 @@ import errno
 import os
 import re
 import sys
-import tempfile
 
 # Windows macros
 STILL_ACTIVE = 0x103
@@ -97,15 +96,6 @@ def unique_file_name(exec_name: str) -> str:
             f"{os.getpid()}.json",
         ]
     )
-
-
-def unique_path(directory: str, suffix=".json") -> str | None:
-    """Generate a unique file path in the specified directory."""
-    try:
-        with tempfile.NamedTemporaryFile(dir=directory, suffix=suffix) as f:
-            return f.name
-    except FileNotFoundError:
-        return None
 
 
 def compare_version(ver1: str, ver2: str) -> int:

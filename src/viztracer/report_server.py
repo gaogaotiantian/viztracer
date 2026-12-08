@@ -5,11 +5,9 @@
 import json
 import os
 import selectors
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import zlib
 
 from .report_builder import ReportBuilder
@@ -30,7 +28,6 @@ class ReportServer:
         self.output_file = output_file
         self.minimize_memory = minimize_memory
         self.verbose = verbose
-        self.report_directory: str | None = tempfile.mkdtemp(prefix="viztracer_report_")
         self._socket: socket.socket | None = socket.socket(
             socket.AF_INET, socket.SOCK_STREAM
         )
@@ -100,12 +97,6 @@ class ReportServer:
         if self._socket is not None:
             self._socket.close()
             self._socket = None
-        if self.report_directory and os.path.exists(self.report_directory):
-            try:
-                shutil.rmtree(self.report_directory)
-            except Exception:  # pragma: no cover
-                pass
-        self.report_directory = None
 
     @property
     def endpoint(self) -> str:
@@ -152,7 +143,8 @@ class ReportServer:
                     if key.fileobj is self._socket:
                         conn, _ = self._socket.accept()
                         sel.register(conn, selectors.EVENT_READ)
-                        conn.sendall((self.report_directory + "\n").encode())
+                        # One-line ack so the tracer knows the server accepted
+                        conn.sendall(b"\n")
                         if main_conn is None:
                             main_conn = conn
                     elif key.fileobj is sys.stdin:
