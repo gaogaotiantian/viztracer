@@ -120,9 +120,8 @@ def time_str_to_us(t_s: str) -> float:
     # t_s is a string representing a time
     # Should be [0-9\.]+([mun]?s)?
     #   ex. 300ns 23.5 .2ms
-    # (This is not a perfect match, but enough for us to duck parse)
     # We need to convert it to us
-    m = re.match(r"([0-9\.]+)([mun]?s)?", t_s)
+    m = re.fullmatch(r"([0-9\.]+)([mun]?s)?", t_s)
     if m:
         try:
             val = float(m.group(1))

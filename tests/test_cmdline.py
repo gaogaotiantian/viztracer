@@ -773,6 +773,14 @@ class TestCommandLineBasic(CmdlineTmpl):
             ],
             success=False,
         )
+        for args in (["-1us", "cmdline_test.py"], []):
+            result = self.template(
+                [sys.executable, "-m", "viztracer", "--min_duration", *args],
+                success=False,
+            )
+            output = (result.stdout + result.stderr).decode()
+            self.assertNotIn("Traceback", output)
+            self.assertRegex(output, "argument --min_duration:|Can't convert -1us")
 
     def test_pid_suffix(self):
         result = self.template(
