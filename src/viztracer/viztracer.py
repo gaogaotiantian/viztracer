@@ -345,44 +345,49 @@ class VizTracer(Tracer):
 
     def start(self) -> None:
         if not self._started:
-            self.parsed = False
-            if self.log_torch:
-                from torch.profiler import profile, supported_activities  # type: ignore
-
-                self.torch_profile = profile(
-                    activities=supported_activities()
-                ).__enter__()
-                self.torch_base_times = [(time.time_ns(), self.get_base_time())]
-            if self.log_print:
-                self.overload_print()
             if self.include_files is not None and self.exclude_files is not None:
                 raise Exception(
                     "include_files and exclude_files can't be both specified!"
                 )
-
-            if not self.ignore_multiprocess or self.report_endpoint is not None:
-                # Multiprocess mode, we need report endpoint and report server
-                if self.report_endpoint is None:
-                    self.report_server_process, self.report_endpoint = (
-                        ReportServer.start_process(
-                            output_file=self.output_file,
-                            minimize_memory=self.minimize_memory,
-                            verbose=self.verbose,
-                            report_endpoint="|append_newline",
-                        )
-                    )
-
-                if self.report_socket_file is None:
-                    self.connect_report_server()
-
-                if not self.ignore_multiprocess:
-                    install_all_hooks(self)
-
-            self._plugin_manager.event("pre-start")
             self._started = True
-            if not self.log_sparse:
-                self.enable = True
-                super().start()
+            try:
+                self.parsed = False
+                if self.log_torch:
+                    from torch.profiler import profile, supported_activities  # type: ignore
+
+                    self.torch_profile = profile(
+                        activities=supported_activities()
+                    ).__enter__()
+                    self.torch_base_times = [(time.time_ns(), self.get_base_time())]
+                if self.log_print:
+                    self.overload_print()
+
+                if not self.ignore_multiprocess or self.report_endpoint is not None:
+                    # Multiprocess mode, we need report endpoint and report server
+                    if self.report_endpoint is None:
+                        self.report_server_process, self.report_endpoint = (
+                            ReportServer.start_process(
+                                output_file=self.output_file,
+                                minimize_memory=self.minimize_memory,
+                                verbose=self.verbose,
+                                report_endpoint="|append_newline",
+                            )
+                        )
+
+                    if self.report_socket_file is None:
+                        self.connect_report_server()
+
+                    if not self.ignore_multiprocess:
+                        install_all_hooks(self)
+
+                self._plugin_manager.event("pre-start")
+                if not self.log_sparse:
+                    self.enable = True
+                    super().start()
+            except BaseException:
+                # Undo the partial setup, so start() can be retried
+                self.stop()
+                raise
 
     def stop(self, stop_option: str | None = None) -> None:
         if self.enable:

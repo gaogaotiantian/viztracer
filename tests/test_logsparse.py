@@ -242,24 +242,28 @@ class TestLogSparse(CmdlineTmpl):
             expected_output_file=None,
         )
 
-    def test_stop_restores_print(self):
+    def test_session(self):
         script = textwrap.dedent("""
             import builtins
             from viztracer import VizTracer, log_sparse
             system_print = builtins.print
-            tracer = VizTracer(log_sparse=True, log_print=True)
+            tracer = VizTracer(log_sparse=True, log_print=True, output_file="result.json")
             @log_sparse(stack_depth=1)
             def f():
                 print("in f")
+            f()
             tracer.start()
             f()
             tracer.stop()
             assert builtins.print is system_print
+            f()
+            tracer.save()
         """)
         self.template(
             [sys.executable, "cmdline_test.py"],
             script=script,
-            expected_output_file=None,
+            expected_output_file="result.json",
+            check_func=functools.partial(self.check_func, target=["print", "f"]),
         )
 
     def test_multiprocess(self):
