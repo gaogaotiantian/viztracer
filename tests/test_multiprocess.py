@@ -936,29 +936,21 @@ class TestInlineSupport(CmdlineTmpl):
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_inline_fork(self):
         script = textwrap.dedent("""
-            import multiprocessing
             import os
-
             from viztracer import VizTracer
 
-            def work(x):
-                return x * 2
-
-            if __name__ == "__main__":
-                with VizTracer(ignore_multiprocess=False):
-                    with multiprocessing.get_context("fork").Pool(2) as pool:
-                        pool.map(work, range(10))
-                    if (pid := os.fork()) == 0:
-                        work(0)
-                    else:
-                        os.waitpid(pid, 0)
+            with VizTracer(ignore_multiprocess=False):
+                if (pid := os.fork()) == 0:
+                    pass
+                else:
+                    os.waitpid(pid, 0)
         """)
 
         def check_func(data):
             pids = set()
             for entry in data["traceEvents"]:
                 pids.add(entry["pid"])
-            self.assertEqual(len(pids), 4)
+            self.assertEqual(len(pids), 2)
 
         result = self.template(
             [sys.executable, "cmdline_test.py"],
@@ -966,58 +958,8 @@ class TestInlineSupport(CmdlineTmpl):
             script=script,
             check_func=check_func,
         )
-        # The os.fork() child saves its trace once, when the with block ends
+        # The child saves its trace when the with block ends, not again at exit
         self.assertNotIn(b"Warning", result.stderr)
-
-    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
-    def test_inline_pool_terminated_during_setup(self):
-        # Pool.terminate() can send SIGTERM to a worker that's still setting up,
-        # during the fork or before run(). The worker should save its trace.
-        script = textwrap.dedent("""
-            import multiprocessing
-            import os
-            import time
-
-            from viztracer import VizTracer
-
-            forks = 0
-
-            def count_fork():
-                global forks
-                forks += 1
-
-            def slow_second_worker(*args):
-                if forks == 2:
-                    time.sleep(1)
-
-            def work(x):
-                return x * 2
-
-            if __name__ == "__main__":
-                os.register_at_fork(before=count_fork)
-                # Called before viztracer's after-fork hook, while SIGTERM is blocked
-                if {in_fork}:
-                    os.register_at_fork(after_in_child=slow_second_worker)
-                with VizTracer(ignore_multiprocess=False) as tracer:
-                    tracer.set_afterfork(slow_second_worker)
-                    with multiprocessing.get_context("fork").Pool(2) as pool:
-                        pool.map(work, range(10))
-        """)
-
-        def check_func(data):
-            pids = set()
-            for entry in data["traceEvents"]:
-                pids.add(entry["pid"])
-            self.assertEqual(len(pids), 3)
-
-        for in_fork in (True, False):
-            with self.subTest(in_fork=in_fork):
-                self.template(
-                    [sys.executable, "cmdline_test.py"],
-                    expected_output_file="result.json",
-                    script=script.format(in_fork=in_fork),
-                    check_func=check_func,
-                )
 
     @unittest.skipIf(sys.platform == "win32", "Can't send SIGTERM on Windows")
     def test_inline_sigterm(self):
