@@ -3,6 +3,7 @@
 
 import ast
 import copy
+import importlib.util
 import re
 from functools import reduce
 from typing import Any, Callable
@@ -327,7 +328,8 @@ class SourceProcessor:
 
     def process(self, source: Any):
         if isinstance(source, bytes):
-            source = source.decode("utf-8")
+            # Honor the coding cookie and BOM
+            source = importlib.util.decode_source(source)
         elif not isinstance(source, str):
             return source
 

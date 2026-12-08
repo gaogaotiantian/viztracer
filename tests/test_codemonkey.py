@@ -132,3 +132,21 @@ class TestMagicComment(CmdlineTmpl):
             script=file_magic_comment,
             check_func=check_func,
         )
+
+    def test_source_encoding(self):
+        script = '# !viztracer: log_instant("evt")\nassert "café" == "caf\\xe9"\n'
+
+        def check_func(data):
+            self.assertIn("evt", [e["name"] for e in data["traceEvents"]])
+
+        for content in [
+            ("# coding: latin-1\n" + script).encode("latin-1"),
+            b"\xef\xbb\xbf" + script.encode("utf-8"),
+        ]:
+            with open("cmdline_test.py", "wb") as f:
+                f.write(content)
+            self.template(
+                ["viztracer", "--magic_comment", "cmdline_test.py"],
+                script=None,
+                check_func=check_func,
+            )
