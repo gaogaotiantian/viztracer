@@ -552,8 +552,11 @@ class TestMultiprocessing(CmdlineTmpl):
     def test_os_fork_exit(self):
         script = textwrap.dedent("""
             import os
+            import socket
             import sys
 
+            # The child must still reach the report server
+            socket.setdefaulttimeout(0)
             pid = os.fork()
             if pid == 0:
                 sys.exit(0)

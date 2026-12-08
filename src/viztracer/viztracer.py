@@ -265,6 +265,8 @@ class VizTracer(Tracer):
             except Exception:  # pragma: no cover
                 pass
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # Don't inherit socket.setdefaulttimeout() from the traced program
+        sock.settimeout(None)
         addr, port = self.report_endpoint.split(":")
         sock.connect((addr, int(port)))
         self.report_socket_file = sock.makefile("rwb")
