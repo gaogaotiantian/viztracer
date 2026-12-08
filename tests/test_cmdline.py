@@ -1172,3 +1172,10 @@ class TestPossibleFailures(CmdlineTmpl):
         self.template(
             [sys.executable, "-m", "viztracer", "cmdline_test.py"], script=file_exit
         )
+
+    def test_closed_stdout(self):
+        self.template(
+            [sys.executable, "-m", "viztracer", "cmdline_test.py"],
+            script="import sys\nsys.stdout.close()\n",
+            expected_entries=3,
+        )

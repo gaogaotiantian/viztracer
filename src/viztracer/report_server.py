@@ -13,7 +13,7 @@ import tempfile
 import zlib
 
 from .report_builder import ReportBuilder
-from .util import same_line_print
+from .util import safe_print, same_line_print
 
 
 class ReportServer:
@@ -185,12 +185,12 @@ class ReportServer:
                 self.payloads.append(json.loads(data["payload"]))
         except Exception as exc:  # pragma: no cover
             if self.verbose > 0:
-                print(f"Failed to receive report data: {exc}")
+                safe_print(f"Failed to receive report data: {exc}")
 
     def save(self) -> None:
         if not self.payloads:
             if self.verbose > 0:
-                print("No reports collected, nothing to save.")
+                safe_print("No reports collected, nothing to save.")
             return
         builder = ReportBuilder(
             self.payloads, minimize_memory=self.minimize_memory, verbose=self.verbose
