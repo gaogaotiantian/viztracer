@@ -404,6 +404,20 @@ class TestForkSave(BaseTmpl):
                 self.assertEqual(data["traceEvents"][0]["pid"], pid)
 
     @unittest.skipUnless(
+        multiprocessing.get_start_method() == "fork", "Fork save only works with fork"
+    )
+    def test_default_output_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "result.json")
+            t = VizTracer(output_file=path, verbose=0)
+            t.start()
+            fib(5)
+            t.stop()
+            t.fork_save().join()
+            with open(path) as f:
+                self.assertFunctionInEvents(json.load(f), "fib")
+
+    @unittest.skipUnless(
         multiprocessing.get_start_method() != "fork", "Fork save only works with fork"
     )
     def test_non_fork_platform(self):

@@ -589,7 +589,9 @@ class VizTracer(Tracer):
         self.setpid()
 
         p = multiprocessing.Process(
-            target=self.save_report, daemon=False, kwargs={"output_file": output_file}
+            target=self.save_report,
+            daemon=False,
+            kwargs={"output_file": output_file or self.output_file},
         )
         p.start()
 
