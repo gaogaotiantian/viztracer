@@ -126,9 +126,15 @@ def patch_subprocess(viz_args: list[str]) -> None:
         if isinstance(new_args, str):
             new_args = shlex.split(new_args, posix=sys.platform != "win32")
         if isinstance(new_args, Sequence):
-            if "python" in os.path.basename(new_args[0]):
-                new_args = build_command(new_args)
-            elif is_python_entry(new_args[0]):
+            # bytes and os.PathLike are valid argv entries, normalize them to str
+            # to inspect the command. Leave anything we can't understand alone.
+            try:
+                cmd_args = [os.fsdecode(arg) for arg in new_args]
+            except (TypeError, ValueError):
+                cmd_args = []
+            if cmd_args and "python" in os.path.basename(cmd_args[0]):
+                new_args = build_command(cmd_args)
+            elif cmd_args and is_python_entry(cmd_args[0]):
                 new_args = [
                     "python",
                     "-m",
@@ -136,7 +142,7 @@ def patch_subprocess(viz_args: list[str]) -> None:
                     "--quiet",
                     *viz_args,
                     "--",
-                    *new_args,
+                    *cmd_args,
                 ]
             else:
                 new_args = None
