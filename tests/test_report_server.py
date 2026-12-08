@@ -103,6 +103,7 @@ class TestReportServer(CmdlineTmpl):
 
             report_server_proc = subprocess.Popen(
                 report_server_cmd,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 env={
@@ -116,6 +117,8 @@ class TestReportServer(CmdlineTmpl):
 
             line = report_server_proc.stdout.readline()
             self.assertIn(f"127.0.0.1:{port}", line)
+            # The server should keep collecting after stdin hits EOF
+            report_server_proc.stdin.close()
 
             script_proc = subprocess.Popen(
                 script_cmd,
