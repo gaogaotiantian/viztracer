@@ -961,6 +961,30 @@ class TestInlineSupport(CmdlineTmpl):
         # The child saves its trace when the with block ends, not again at exit
         self.assertNotIn(b"Warning", result.stderr)
 
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_fork_without_multiprocess(self):
+        # Only multiprocess tracing blocks SIGTERM across fork
+        script = textwrap.dedent("""
+            import os
+            import signal
+            import sys
+            from viztracer import VizTracer
+
+            signal.signal(signal.SIGTERM, lambda *args: None)
+            os.register_at_fork(after_in_child=lambda: os.kill(os.getpid(), signal.SIGTERM))
+            with VizTracer(log_audit=[]):
+                pass
+            if (pid := os.fork()) == 0:
+                sys.exit(0)
+            assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+        """)
+
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+        )
+
     @unittest.skipIf(sys.platform == "win32", "Can't send SIGTERM on Windows")
     def test_inline_sigterm(self):
         for ignore_multiprocess in (True, False):
