@@ -259,6 +259,25 @@ class TestTracerFeature(BaseTmpl):
             and events[0]["args"]["func_args"]["n"] == "deadbeef"
         )
 
+    def test_log_func_repr_interrupt(self):
+        # A signal handler can raise KeyboardInterrupt in a repr run by the tracer
+        class Interrupt:
+            def __repr__(self):
+                raise KeyboardInterrupt
+
+        def f(x):
+            return x
+
+        for kwargs in ({"log_func_args": True}, {"log_func_retval": True}):
+            with self.subTest(**kwargs):
+                tracer = VizTracer(**kwargs)
+                tracer.start()
+                with self.assertRaises(KeyboardInterrupt):
+                    f(Interrupt())
+                    for _ in range(100):
+                        pass
+                tracer.stop()
+
     def test_log_func_args_c_call(self):
         # C calls don't log arguments, so they shouldn't repr the caller's
         def f(x):
