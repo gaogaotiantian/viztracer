@@ -9,7 +9,7 @@ This is helpful when you don't want to restart the process to trace it. You can 
 the process once and forever, and only attach VizTracer when you want to trace it.
 The process will run normally without performance hit when you are not attaching VizTracer.
 
-**This feature does not support Windows**
+**This feature does not support Windows or macOS**
 
 To attach to the process and trace it, you have two ways:
 
@@ -28,7 +28,7 @@ arguments from ``viztracer`` command line.
 This means, you need to install ``viztracer`` in the environment(venv, pyenv etc.) of the attached process. You don't have
 to use the ``viztracer`` from the same environment to attach though.
 
-**gdb is required on Linux, and lldb is required on MacOS**
+**gdb is required**
 
 Notice that, if there is already a globally registered ``VizTracer`` object in the attached process,
 that object will be used for tracing. If it's already running, then attaching won't do anything.

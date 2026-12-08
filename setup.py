@@ -29,12 +29,6 @@ if sys.platform == "win32":
             "attach_process/run_code_on_dllmain_x86.dll",
         ]
     )
-if sys.platform == "darwin":
-    package_data["viztracer"].extend(
-        [
-            "attach_process/attach_x86_64.dylib",
-        ]
-    )
 elif sys.platform in ("linux", "linux2"):
     if platform.machine() == "i686":
         package_data["viztracer"].extend(

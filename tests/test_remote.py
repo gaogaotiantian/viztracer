@@ -5,7 +5,6 @@
 import base64
 import json
 import os
-import platform
 import re
 import signal
 import subprocess
@@ -23,10 +22,7 @@ from viztracer.util import pid_exists
 from .cmdline_tmpl import CmdlineTmpl
 from .util import cmd_with_coverage
 
-attach_unavailable = sys.platform == "win32" or (
-    sys.platform == "darwin"
-    and (sys.version_info > (3, 11) or "arm" in platform.processor())
-)
+attach_unavailable = sys.platform in ("win32", "darwin")
 
 
 @unittest.skipIf(attach_unavailable, "Does not support attach on this platform")
@@ -257,11 +253,7 @@ class TestRemote(CmdlineTmpl):
 
 
 class TestRemoteFail(CmdlineTmpl):
-    @unittest.skipUnless(
-        sys.platform == "win32"
-        or (sys.platform == "darwin" and "arm" in platform.processor()),
-        "Only test unavailable platform",
-    )
+    @unittest.skipUnless(attach_unavailable, "Only test unavailable platform")
     def test_unsupported(self):
         tracer = VizTracer(output_file="remote.json")
         with self.assertRaises(SystemExit):
@@ -342,21 +334,3 @@ class TestAttachScript(CmdlineTmpl):
         if os.path.exists("non_exist.json"):
             os.remove("non_exist.json")
             self.fail("uninstall failed to prevent tracer from saving data")
-
-
-@unittest.skipUnless(
-    sys.platform == "darwin"
-    and "arm" not in platform.processor()
-    and sys.version_info >= (3, 11),
-    "Does not support 3.11+ on Mac",
-)
-class TestMacWarning(CmdlineTmpl):
-    def test_mac_warning(self):
-        pid = 12345
-        while pid_exists(pid):
-            pid += 1
-        self.template(
-            ["viztracer", "--attach", str(pid)],
-            success=False,
-            expected_stdout=".*Warning.*",
-        )
