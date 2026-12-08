@@ -29,7 +29,13 @@ from .patch import (
 )
 from .report_builder import ReportBuilder
 from .report_server import ReportServer
-from .util import frame_stack_has_func, safe_print, same_line_print, unique_path
+from .util import (
+    atomic_write,
+    frame_stack_has_func,
+    safe_print,
+    same_line_print,
+    unique_path,
+)
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
@@ -457,7 +463,10 @@ class VizTracer(Tracer):
             and self.dump_raw
             and isinstance(output_file, str)
         ):
-            self.dump(output_file, sanitize_function_name=self.sanitize_function_name)
+            # The C tracer dumps straight to the file, so write to a temp file
+            # first to keep an interrupted dump from destroying the old report
+            with atomic_write(output_file) as tmp_file:
+                self.dump(tmp_file, sanitize_function_name=self.sanitize_function_name)
         else:
             if not self.parsed:
                 self.parse()

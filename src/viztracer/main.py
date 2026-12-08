@@ -20,6 +20,7 @@ from . import __version__
 from .code_monkey import CodeMonkey
 from .report_builder import ReportBuilder
 from .util import (
+    atomic_write,
     color_print,
     pid_exists,
     time_str_to_us,
@@ -756,8 +757,9 @@ class VizUI:
             import lzma
 
             data = json.load(f)
-            with lzma.open(output_file, "wt", encoding="utf-8") as cf:
-                json.dump(data, cf)
+            with atomic_write(output_file) as tmp_file:
+                with lzma.open(tmp_file, "wt", encoding="utf-8") as cf:
+                    json.dump(data, cf)
 
         return True, None
 
@@ -779,8 +781,9 @@ class VizUI:
         except (lzma.LZMAError, EOFError, ValueError) as e:
             return False, f"Unable to decompress {file_to_decompress}: {e}"
 
-        with open(output_file, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+        with atomic_write(output_file) as tmp_file:
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(data, f)
 
         return True, None
 
