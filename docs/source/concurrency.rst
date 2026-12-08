@@ -21,10 +21,10 @@ Multi Thread
 
 For python3.12+, VizTracer supports all Python level multi-thread. You don't need to do anything.
 
-For versions before 3.12, VizTracer supports python native ``threading`` module without the need to do any modification to your code. 
-Just start ``VizTracer`` before you create threads and it will just work.
+For versions before 3.12, VizTracer traces the threads that exist when it starts, and the threads created afterwards
+with python native ``threading`` module, without the need to do any modification to your code.
 
-If you are using multi-thread via other mechanism, for example, PyQt thread, VizTracer can't support it out of the box.
+If you create threads via other mechanism after VizTracer starts, for example, PyQt thread, VizTracer can't support it out of the box.
 However, you can inform VizTracer that you are in a separate thread and enable tracing in that thread with ``enable_thread_tracing``
 
 .. code-block:: python

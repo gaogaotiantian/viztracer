@@ -950,6 +950,40 @@ tracer_threadtracefunc(PyObject* obj, PyObject* args)
     Py_RETURN_NONE;
 }
 
+#if PY_VERSION_HEX < 0x030C0000
+// threading.setprofile() only covers threads started after it, so set the
+// profile function of every existing thread directly, which is what
+// PyEval_SetProfileAllThreads() does in 3.12+. Disabling only clears the
+// threads that are still profiled by self.
+// _PyEval_SetProfile() can run Python code (audit hooks, the old profile
+// object's finalizer) that lets other threads exit and free their thread
+// states, so find the i-th thread state from the head again every time.
+// If the list changes, a thread may be skipped or set twice, which is fine.
+static void
+set_profile_all_threads(TracerObject* self, int enable)
+{
+    for (int i = 0; ; i++) {
+        PyThreadState* tstate = PyInterpreterState_ThreadHead(PyInterpreterState_Get());
+        for (int j = 0; tstate && j < i; j++) {
+            tstate = PyThreadState_Next(tstate);
+        }
+        if (!tstate) {
+            break;
+        }
+        int ret = 0;
+        if (enable) {
+            ret = _PyEval_SetProfile(tstate, tracer_tracefunc, (PyObject*)self);
+        } else if (tstate->c_profileobj == (PyObject*)self) {
+            ret = _PyEval_SetProfile(tstate, NULL, NULL);
+        }
+        // An audit hook failed, report it like PyEval_SetProfile() does
+        if (ret < 0) {
+            PyErr_WriteUnraisable(NULL);
+        }
+    }
+}
+#endif
+
 // sys.monitoring mechanism
 
 // CALL pushes the C function on the stack and C_RETURN/C_RAISE pops it, so
@@ -1380,7 +1414,7 @@ tracer_start(TracerObject* self, PyObject* Py_UNUSED(unused))
             exit(-1);
         }
     }
-    PyEval_SetProfile(tracer_tracefunc, (PyObject*)self);
+    set_profile_all_threads(self, 1);
 #endif
 
     Py_RETURN_NONE;
@@ -1415,7 +1449,7 @@ tracer_stop(TracerObject* self, PyObject* stop_option)
         return NULL;
     }
 #else
-    PyEval_SetProfile(NULL, NULL);
+    set_profile_all_threads(self, 0);
     // threading.setprofile(None)
     PyObject* result = PyObject_CallMethod(threading_module, "setprofile", "O", Py_None);
     if (result != NULL) {

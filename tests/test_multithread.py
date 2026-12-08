@@ -168,9 +168,8 @@ class TestMultithreadCmdline(CmdlineTmpl):
     def test_trace_after_thread_start(self):
         script = """
             import queue
-            import sys
             import threading
-            from viztracer import VizTracer, get_tracer
+            from viztracer import VizTracer
             def fib(n):
                 if n <= 1:
                     return n
@@ -181,8 +180,6 @@ class TestMultithreadCmdline(CmdlineTmpl):
                     q.get()
                     q.get()
                 inner()
-                if sys.version_info < (3, 12):
-                    get_tracer().enable_thread_tracing()
                 fib(10)
 
             q1 = queue.Queue()
