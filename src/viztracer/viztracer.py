@@ -8,7 +8,6 @@ import io
 import json
 import multiprocessing
 import os
-import platform
 import signal
 import socket
 import subprocess
@@ -275,9 +274,7 @@ class VizTracer(Tracer):
         builtins.__dict__["__viz_tracer__"] = self
 
     def install(self) -> None:
-        if sys.platform == "win32" or (
-            sys.platform == "darwin" and "arm" in platform.processor()
-        ):
+        if sys.platform in ("win32", "darwin"):
             print("remote install is not supported on this platform!")
             sys.exit(1)
 

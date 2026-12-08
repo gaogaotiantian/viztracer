@@ -9,7 +9,6 @@ import io
 import json
 import multiprocessing.util  # type: ignore
 import os
-import platform
 import signal
 import sys
 import tempfile
@@ -811,14 +810,8 @@ class VizUI:
         if sys.platform == "win32":
             return False, "VizTracer does not support this feature on Windows"
 
-        if sys.platform == "darwin" and "arm" in platform.processor():
-            return False, "VizTracer does not support this feature on Apple Silicon"
-
-        if sys.platform == "darwin" and sys.version_info >= (3, 11):
-            color_print(
-                "WARNING",
-                "Warning: attach may not work on 3.11+ on Mac due to hardened runtime",
-            )
+        if sys.platform == "darwin":
+            return False, "VizTracer does not support this feature on macOS"
 
         return True, None
 
