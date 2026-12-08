@@ -332,6 +332,31 @@ from multiprocessing.util import Finalize
 Finalize(None, os.kill, args=(os.getpid(), signal.SIGTERM), exitpriority=0)
 """
 
+file_sigterm_handler_kept = """
+import multiprocessing
+import signal
+import sys
+import time
+
+
+def child(ready):
+    ready.set()
+    time.sleep(60)
+
+
+if __name__ == "__main__":
+    # A worker keeps the SIGTERM handler set before it started, like untraced
+    signal.signal(signal.SIGTERM, {handler})
+    ready = multiprocessing.Event()
+    p = multiprocessing.get_context("fork").Process(target=child, args=(ready,))
+    p.start()
+    ready.wait()
+    p.terminate()
+    p.join(1)
+    print("alive" if p.is_alive() else f"exitcode {{p.exitcode}}", flush=True)
+    p.kill()
+"""
+
 file_loky = """
 from loky import get_reusable_executor
 import time
@@ -825,6 +850,20 @@ class TestMultiprocessing(CmdlineTmpl):
             expected_output_file="result.json",
             script=file_sigterm_in_exit_function,
         )
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_sigterm_handler_kept(self):
+        for handler, expected in (
+            ("signal.SIG_IGN", "alive"),
+            ("lambda signum, frame: sys.exit(3)", "exitcode 3"),
+        ):
+            with self.subTest(handler=handler):
+                self.template(
+                    ["viztracer", "-o", "result.json", "cmdline_test.py"],
+                    expected_output_file="result.json",
+                    script=file_sigterm_handler_kept.format(handler=handler),
+                    expected_stdout=expected,
+                )
 
     def test_multiprosessing_stack_depth(self):
         def check_func(data):

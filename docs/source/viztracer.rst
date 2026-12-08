@@ -364,12 +364,11 @@ VizTracer
 
     .. py:method:: register_exit()
 
-        save the report when the process exits. On the main thread, it also replaces the ``SIGTERM``
-        handler with one that exits through ``sys.exit(0)``, so the report is saved on ``SIGTERM`` too.
-        If the report is saved at exit because of ``SIGTERM``, the process then dies by ``SIGTERM``
-        like an untraced one, skipping the remaining exit cleanup, unless you had set a ``SIGTERM``
-        handler before.
-        Without it, ``SIGTERM`` keeps the handler you set, or terminates the process by default.
+        save the report when the process exits. On the main thread, if ``SIGTERM`` has the default
+        action, it also sets a ``SIGTERM`` handler that saves the report and then terminates the
+        process by ``SIGTERM`` like an untraced one, skipping the remaining exit cleanup.
+        ``SIG_IGN`` or a ``SIGTERM`` handler you set before is kept, and a handler you set after
+        replaces it.
         ``viztracer`` and the processes it traces call it for you.
         See :ref:`generic multi process support <generic_multi_process>`.
 
