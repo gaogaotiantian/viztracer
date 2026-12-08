@@ -10,7 +10,6 @@ import json
 import os
 import signal
 import sys
-import tempfile
 import threading
 import time
 import types
@@ -42,7 +41,6 @@ class VizUI:
         self.ofile: str = "result.json"
         self.options: argparse.Namespace = argparse.Namespace()
         self.args: list[str] = []
-        self.multiprocess_output_dir: str = tempfile.mkdtemp()
         self.cwd: str = os.getcwd()
 
     def create_parser(self) -> argparse.ArgumentParser:
