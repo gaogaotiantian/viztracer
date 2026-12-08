@@ -141,12 +141,16 @@ log_func_args(struct FunctionNode* node, PyFrameObject* frame, PyObject* log_fun
     while (idx < name_length) {
         // Borrowed
         PyObject* name = PyTuple_GET_ITEM(names, idx);
+        PyObject* value = PyDict_GetItem(locals, name);
         PyObject* repr = NULL;
         // New
-        if (log_func_repr) {
-            repr = PyObject_CallOneArg(log_func_repr, PyDict_GetItem(locals, name));
+        if (!value) {
+            // The argument was deleted, like `del x` in the function body
+            repr = PyUnicode_FromString("<NULL>");
+        } else if (log_func_repr) {
+            repr = PyObject_CallOneArg(log_func_repr, value);
         } else {
-            repr = PyObject_Repr(PyDict_GetItem(locals, name));
+            repr = PyObject_Repr(value);
         }
         if (!repr) {
             repr = PyUnicode_FromString("Not Displayable");
@@ -690,9 +694,6 @@ tracer_ccall_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
     info->stack_top = info->stack_top->next;
     info->stack_top->ts = get_ts();
     info->stack_top->func = Py_NewRef(arg);
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_FUNCTION_ARGS)) {
-        log_func_args(info->stack_top, PyEval_GetFrame(), self->log_func_repr);
-    }
 
     info->curr_stack_depth += 1;
 
@@ -747,7 +748,8 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
             stack_top->func = NULL;
             node->data.fee.args = stack_top->args;
             stack_top->args = NULL;
-            if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE)) {
+            // arg is NULL if the function exits with an exception
+            if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE) && arg) {
                 PyObject* repr = NULL;
                 if (self->log_func_repr) {
                     repr = PyObject_CallOneArg(self->log_func_repr, arg);
@@ -1024,7 +1026,7 @@ _pystart_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
 }
 
 static PyObject*
-_pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+pyreturn_callback(PyObject* callback, PyCodeObject* code, PyObject* arg)
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     struct ThreadInfo* info = NULL;
@@ -1035,14 +1037,26 @@ _pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyO
     if (!entered) {
         Py_RETURN_NONE;
     }
-    PyCodeObject* code = (PyCodeObject*)args[0];
-    PyObject* arg = args[2];
     int ret = tracer_pyreturn_callback(self, code, arg);
     callback_exit(info);
     if (ret != 0) {
         return NULL;
     }
     Py_RETURN_NONE;
+}
+
+static PyObject*
+_pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    return pyreturn_callback(callback, (PyCodeObject*)args[0], args[2]);
+}
+
+static PyObject*
+_pyunwind_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    // args[2] is the exception, not a return value. Match PyTrace_RETURN,
+    // which passes NULL when the function exits with an exception.
+    return pyreturn_callback(callback, (PyCodeObject*)args[0], NULL);
 }
 
 static PyObject*
@@ -1141,7 +1155,7 @@ static struct {
     {PY_MONITORING_EVENT_PY_THROW, _pystart_callback},
     {PY_MONITORING_EVENT_PY_RETURN, _pyreturn_callback},
     {PY_MONITORING_EVENT_PY_YIELD, _pyreturn_callback},
-    {PY_MONITORING_EVENT_PY_UNWIND, _pyreturn_callback},
+    {PY_MONITORING_EVENT_PY_UNWIND, _pyunwind_callback},
     {PY_MONITORING_EVENT_CALL, _ccall_callback},
     {PY_MONITORING_EVENT_C_RETURN, _creturn_callback},
     {PY_MONITORING_EVENT_C_RAISE, _creturn_callback},

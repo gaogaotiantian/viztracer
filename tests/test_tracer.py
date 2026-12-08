@@ -210,6 +210,30 @@ class TestTracerFeature(BaseTmpl):
         events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
         self.assertTrue("args" in events[0] and "return_value" in events[0]["args"])
 
+    def test_log_func_retval_exception(self):
+        def func(fail):
+            if fail:
+                raise ValueError
+
+        for log_func_repr, retval in (
+            (None, "None"),
+            (lambda obj: "deadbeef", "deadbeef"),
+        ):
+            with self.subTest(log_func_repr=log_func_repr):
+                tracer = VizTracer(log_func_retval=True, log_func_repr=log_func_repr)
+                tracer.start()
+                func(False)
+                with self.assertRaises(ValueError):
+                    func(True)
+                tracer.stop()
+                tracer.parse()
+                args = [
+                    e.get("args")
+                    for e in tracer.data["traceEvents"]
+                    if "<locals>.func" in e["name"]
+                ]
+                self.assertEqual(args, [{"return_value": retval}, None])
+
     def test_log_func_args(self):
         tracer = VizTracer(log_func_args=True)
         tracer.start()
@@ -234,6 +258,40 @@ class TestTracerFeature(BaseTmpl):
             and "func_args" in events[0]["args"]
             and events[0]["args"]["func_args"]["n"] == "deadbeef"
         )
+
+    def test_log_func_args_c_call(self):
+        # C calls don't log arguments, so they shouldn't repr the caller's
+        def f(x):
+            len([])
+
+        arg = object()
+        reprs = []
+        tracer = VizTracer(
+            log_func_args=True, log_func_repr=lambda obj: reprs.append(obj) or ""
+        )
+        tracer.start()
+        f(arg)
+        tracer.stop()
+        self.assertEqual(reprs.count(arg), 1)
+
+    def test_log_func_args_deleted(self):
+        def gen(x):
+            del x
+            yield
+
+        for log_func_repr in (None, lambda obj: "deadbeef"):
+            with self.subTest(log_func_repr=log_func_repr):
+                tracer = VizTracer(log_func_args=True, log_func_repr=log_func_repr)
+                tracer.start()
+                list(gen(1))
+                tracer.stop()
+                tracer.parse()
+                func_args = [
+                    e["args"]["func_args"]["x"]
+                    for e in tracer.data["traceEvents"]
+                    if "<locals>.gen" in e["name"]
+                ]
+                self.assertEqual(func_args[1:], ["<NULL>"])
 
     def test_log_gc(self):
         import gc
