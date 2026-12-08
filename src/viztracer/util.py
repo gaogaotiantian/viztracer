@@ -6,6 +6,7 @@ import datetime
 import errno
 import os
 import re
+import shutil
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -105,15 +106,21 @@ def unique_path(directory: str, suffix=".json") -> str | None:
 def atomic_write(target: str) -> Iterator[str]:
     """Yield a temp path next to target and move it onto target when the
     block finishes, so an interrupted write (e.g. Ctrl+C during the dump)
-    keeps the previous report instead of leaving a truncated one."""
-    tmp_file = f"{target}.{os.getpid()}.tmp"
-    try:
+    keeps the previous report instead of leaving a truncated one. An
+    existing target that is not a regular file is yielded as is."""
+    path = os.path.realpath(target)
+    if os.path.exists(path) and not os.path.isfile(path):
+        # Not a regular file (e.g. a named pipe), write to it directly
+        yield target
+        return
+    with tempfile.TemporaryDirectory(
+        dir=os.path.dirname(path), ignore_cleanup_errors=True
+    ) as tmp_dir:
+        tmp_file = os.path.join(tmp_dir, os.path.basename(target))
         yield tmp_file
-        os.replace(tmp_file, target)
-    except BaseException:
         with suppress(FileNotFoundError):
-            os.remove(tmp_file)
-        raise
+            shutil.copymode(path, tmp_file)
+        os.replace(tmp_file, path)
 
 
 def compare_version(ver1: str, ver2: str) -> int:

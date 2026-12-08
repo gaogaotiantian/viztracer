@@ -304,27 +304,16 @@ class ReportBuilder:
                 os.makedirs(os.path.dirname(output_file), exist_ok=True)
 
             file_type = output_file.split(".")[-1]
+            if file_type not in ("html", "json", "gz"):
+                raise Exception("Only html, json and gz are supported")
 
-            # Write to a temp file first, so that an interrupted write won't
-            # leave a truncated report that destroys the previous one
+            output_format = "html" if file_type == "html" else "json"
+            opener = gzip.open if file_type == "gz" else open
             with atomic_write(output_file) as tmp_file:
-                if file_type == "html":
-                    with open(tmp_file, "w", encoding="utf-8") as f:
-                        self.generate_report(
-                            f, output_format="html", file_info=file_info
-                        )
-                elif file_type == "json":
-                    with open(tmp_file, "w", encoding="utf-8") as f:
-                        self.generate_report(
-                            f, output_format="json", file_info=file_info
-                        )
-                elif file_type == "gz":
-                    with gzip.open(tmp_file, "wt", encoding="utf-8") as f:
-                        self.generate_report(
-                            f, output_format="json", file_info=file_info
-                        )
-                else:
-                    raise Exception("Only html, json and gz are supported")
+                with opener(tmp_file, "wt", encoding="utf-8") as f:
+                    self.generate_report(
+                        f, output_format=output_format, file_info=file_info
+                    )
         else:
             self.generate_report(output_file, output_format="json", file_info=file_info)
 
