@@ -472,7 +472,11 @@ snaptrace_atfork_child(void)
 {
     // Only the forking thread survives a fork. The world is stopped before
     // fork(), but other threads can be parked inside a callback, and they
-    // would never lower in_callback in the child.
+    // would never lower in_callback in the child. Another thread may also hold
+    // snaptrace_mutex at fork time, and the child would wait on it forever.
+#ifdef Py_GIL_DISABLED
+    snaptrace_mutex = (PyMutex){0};
+#endif
     if (curr_tracer) {
         struct MetadataNode* node = curr_tracer->metadata_head;
         while (node) {
