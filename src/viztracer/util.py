@@ -8,6 +8,8 @@ import os
 import re
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 
 # Windows macros
 STILL_ACTIVE = 0x103
@@ -97,6 +99,21 @@ def unique_path(directory: str, suffix=".json") -> str | None:
             return f.name
     except FileNotFoundError:
         return None
+
+
+@contextmanager
+def atomic_write(target: str) -> Iterator[str]:
+    """Yield a temp path next to target and move it onto target when the
+    block finishes, so an interrupted write (e.g. Ctrl+C during the dump)
+    keeps the previous report instead of leaving a truncated one."""
+    tmp_file = f"{target}.{os.getpid()}.tmp"
+    try:
+        yield tmp_file
+        os.replace(tmp_file, target)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.remove(tmp_file)
+        raise
 
 
 def compare_version(ver1: str, ver2: str) -> int:
