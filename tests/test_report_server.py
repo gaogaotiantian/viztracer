@@ -5,12 +5,14 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
 import time
 import unittest
+import warnings
 
 from viztracer import VizTracer
 from viztracer.report_server import ReportServer
@@ -104,6 +106,31 @@ class TestReportServer(CmdlineTmpl):
             with self.assertRaises(RuntimeError):
                 with VizTracer(ignore_multiprocess=False) as tracer:
                     tracer.report_server_process.terminate()
+
+    def test_exit_while_connecting(self):
+        # SIGTERM's SystemExit can interrupt connect_report_server() while it
+        # waits for the greeting. The tracer is then not connected and nothing
+        # was traced, so exiting must not try to save (and warn or crash).
+        # A socket timeout interrupts the connect the same way.
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            tracer = VizTracer(
+                report_endpoint=f"127.0.0.1:{server.getsockname()[1]}", verbose=0
+            )
+            default_timeout = socket.getdefaulttimeout()
+            socket.setdefaulttimeout(0.5)
+            try:
+                with self.assertRaises(TimeoutError):
+                    tracer.start()
+            finally:
+                socket.setdefaulttimeout(default_timeout)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                tracer.exit_routine()
+            self.assertEqual(
+                [], [w for w in caught if issubclass(w.category, RuntimeWarning)]
+            )
 
     def test_report_server_env_variable(self):
         with tempfile.TemporaryDirectory() as tmpdir:
