@@ -694,9 +694,6 @@ tracer_ccall_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
     info->stack_top = info->stack_top->next;
     info->stack_top->ts = get_ts();
     info->stack_top->func = Py_NewRef(arg);
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_FUNCTION_ARGS)) {
-        log_func_args(info->stack_top, PyEval_GetFrame(), self->log_func_repr);
-    }
 
     info->curr_stack_depth += 1;
 

@@ -259,11 +259,24 @@ class TestTracerFeature(BaseTmpl):
             and events[0]["args"]["func_args"]["n"] == "deadbeef"
         )
 
+    def test_log_func_args_c_call(self):
+        # C calls don't log arguments, so they shouldn't repr the caller's
+        def f(x):
+            len([])
+
+        arg = object()
+        reprs = []
+        tracer = VizTracer(
+            log_func_args=True, log_func_repr=lambda obj: reprs.append(obj) or ""
+        )
+        tracer.start()
+        f(arg)
+        tracer.stop()
+        self.assertEqual(reprs.count(arg), 1)
+
     def test_log_func_args_deleted(self):
         def gen(x):
             del x
-            # Both the C call and resuming the generator log the deleted x
-            len([])
             yield
 
         for log_func_repr in (None, lambda obj: "deadbeef"):
