@@ -111,6 +111,70 @@ get_next_node(TracerObject* self)
     return node;
 }
 
+static int
+raise_exception(void* exc)
+{
+    PyErr_SetObject((PyObject*)Py_TYPE(exc), exc);
+    Py_DECREF(exc);
+    return -1;
+}
+
+static int
+is_main_thread(void)
+{
+    if (!threading_module) {
+        return 0;
+    }
+    PyObject* main_thread = PyObject_CallMethod(threading_module, "main_thread", NULL);
+    PyObject* current_thread = PyObject_CallMethod(threading_module, "current_thread", NULL);
+    int ret = main_thread && main_thread == current_thread;
+    Py_XDECREF(main_thread);
+    Py_XDECREF(current_thread);
+    PyErr_Clear();
+    return ret;
+}
+
+// Clear the error from Python code called by the tracer. An error that is not
+// an Exception, like a KeyboardInterrupt or SystemExit from a signal handler,
+// is raised again with a pending call, at the next point where the interpreter
+// handles signals. Raising it from the tracer callback would break the
+// tracer's call stack, e.g. CPython fires PY_UNWIND after a failed PY_RETURN.
+static void
+clear_tracer_error(void)
+{
+    if (PyErr_ExceptionMatches(PyExc_Exception)) {
+        PyErr_Clear();
+        return;
+    }
+#if PY_VERSION_HEX >= 0x030C0000
+    PyObject* exc = PyErr_GetRaisedException();
+#else
+    PyObject *type, *exc, *tb;
+    PyErr_Fetch(&type, &exc, &tb);
+    PyErr_NormalizeException(&type, &exc, &tb);
+    if (tb) {
+        PyException_SetTraceback(exc, tb);
+    }
+    Py_XDECREF(type);
+    Py_XDECREF(tb);
+#endif
+    // Pending calls run in the main thread, which is also where signal handlers run
+    if (!is_main_thread() || Py_AddPendingCall(raise_exception, exc) < 0) {
+        Py_DECREF(exc);
+    }
+}
+
+static PyObject*
+get_repr(PyObject* obj, PyObject* log_func_repr)
+{
+    PyObject* repr = log_func_repr ? PyObject_CallOneArg(log_func_repr, obj) : PyObject_Repr(obj);
+    if (!repr) {
+        clear_tracer_error();
+        repr = PyUnicode_FromString("Not Displayable");
+    }
+    return repr;
+}
+
 static void
 log_func_args(struct FunctionNode* node, PyFrameObject* frame, PyObject* log_func_repr)
 {
@@ -142,19 +206,13 @@ log_func_args(struct FunctionNode* node, PyFrameObject* frame, PyObject* log_fun
         // Borrowed
         PyObject* name = PyTuple_GET_ITEM(names, idx);
         PyObject* value = PyDict_GetItem(locals, name);
-        PyObject* repr = NULL;
         // New
-        if (!value) {
+        PyObject* repr = NULL;
+        if (value) {
+            repr = get_repr(value, log_func_repr);
+        } else {
             // The argument was deleted, like `del x` in the function body
             repr = PyUnicode_FromString("<NULL>");
-        } else if (log_func_repr) {
-            repr = PyObject_CallOneArg(log_func_repr, value);
-        } else {
-            repr = PyObject_Repr(value);
-        }
-        if (!repr) {
-            repr = PyUnicode_FromString("Not Displayable");
-            PyErr_Clear();
         }
         PyDict_SetItem(func_arg_dict, name, repr);
         Py_DECREF(repr);
@@ -631,7 +689,7 @@ tracer_pycall_callback(TracerObject* self, PyCodeObject* code)
             if (curr_task_getters[i] != NULL) {
                 curr_task = PyObject_CallNoArgs(curr_task_getters[i]);
                 if (!curr_task) {
-                    PyErr_Clear();  // RuntimeError, probably
+                    clear_tracer_error();  // RuntimeError, probably
                     curr_task = Py_None;
                 } else if (curr_task != Py_None) {
                     break;  // got a valid task
@@ -750,17 +808,7 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
             stack_top->args = NULL;
             // arg is NULL if the function exits with an exception
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE) && arg) {
-                PyObject* repr = NULL;
-                if (self->log_func_repr) {
-                    repr = PyObject_CallOneArg(self->log_func_repr, arg);
-                } else {
-                    repr = PyObject_Repr(arg);
-                }
-                if (!repr) {
-                    repr = PyUnicode_FromString("Not Displayable");
-                    PyErr_Clear();
-                }
-                node->data.fee.retval = repr;
+                node->data.fee.retval = get_repr(arg, self->log_func_repr);
             }
 
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
