@@ -39,9 +39,10 @@ def ignore_function(
                 if not t:
                     raise NameError("ignore_function only works with global tracer")
             t.pause()
-            ret = func(*args, **kwargs)
-            t.resume()
-            return ret
+            try:
+                return func(*args, **kwargs)
+            finally:
+                t.resume()
 
         return ignore_wrapper
 
@@ -72,22 +73,24 @@ def trace_and_save(
         def wrapper(*args, **kwargs) -> Any:
             tracer = VizTracer(**viztracer_kwargs)
             tracer.start()
-            ret = func(*args, **kwargs)
-            tracer.stop()
-            if not os.path.exists(output_dir):
-                os.mkdir(output_dir)
-            file_name = os.path.join(
-                output_dir, f"result_{func.__name__}_{int(100000 * time.time())}.json"
-            )
-            if (
-                multiprocessing.get_start_method() == "fork"
-                and not multiprocessing.current_process().daemon
-            ):
-                tracer.fork_save(file_name)
-            else:
-                tracer.save(file_name)
-            tracer.clear()
-            return ret
+            try:
+                return func(*args, **kwargs)
+            finally:
+                tracer.stop()
+                if not os.path.exists(output_dir):
+                    os.mkdir(output_dir)
+                file_name = os.path.join(
+                    output_dir,
+                    f"result_{func.__name__}_{int(100000 * time.time())}.json",
+                )
+                if (
+                    multiprocessing.get_start_method() == "fork"
+                    and not multiprocessing.current_process().daemon
+                ):
+                    tracer.fork_save(file_name)
+                else:
+                    tracer.save(file_name)
+                tracer.clear()
 
         return wrapper
 
@@ -117,26 +120,28 @@ def _log_sparse_wrapper(
                 orig_max_stack_depth = local_tracer.max_stack_depth
                 local_tracer.max_stack_depth = stack_depth
                 local_tracer.log_sparse = False
-                local_tracer.start()
-                ret = func(*args, **kwargs)
-                local_tracer.stop()
-                local_tracer.log_sparse = True
-                local_tracer.max_stack_depth = orig_max_stack_depth
-                return ret
+                try:
+                    local_tracer.start()
+                    return func(*args, **kwargs)
+                finally:
+                    local_tracer.stop()
+                    local_tracer.log_sparse = True
+                    local_tracer.max_stack_depth = orig_max_stack_depth
             else:
                 start = local_tracer.getts()
-                ret = func(*args, **kwargs)
-                dur = local_tracer.getts() - start
-                code = func.__code__
-                raw_data = {
-                    "ph": "X",
-                    "name": f"{code.co_name} ({code.co_filename}:{code.co_firstlineno})",
-                    "ts": start,
-                    "dur": dur,
-                    "cat": "FEE",
-                }
-                local_tracer.add_raw(raw_data)
-                return ret
+                try:
+                    return func(*args, **kwargs)
+                finally:
+                    dur = local_tracer.getts() - start
+                    code = func.__code__
+                    raw_data = {
+                        "ph": "X",
+                        "name": f"{code.co_name} ({code.co_filename}:{code.co_firstlineno})",
+                        "ts": start,
+                        "dur": dur,
+                        "cat": "FEE",
+                    }
+                    local_tracer.add_raw(raw_data)
         elif local_tracer.enable and not local_tracer.log_sparse:
             # The call is made from the module inside, so if `trace_self=False` it will be ignored.
             # To avoid this behavior, we need to reset the counter `ignore_stack_depth`` and then
