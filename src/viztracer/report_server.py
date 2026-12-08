@@ -74,8 +74,13 @@ class ReportServer:
         if verbose == 0:
             args.append("--quiet")
 
+        # The server must not read the traced program's stdin
         proc = subprocess.Popen(
-            args, bufsize=0, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            args,
+            bufsize=0,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
         )
         assert proc.stdout is not None
         line = proc.stdout.readline().strip()
@@ -152,6 +157,10 @@ class ReportServer:
                         data = key.fileobj.readline()
                         if data == "\n":
                             raise KeyboardInterrupt()
+                        elif not data:
+                            # EOF, stop watching stdin or select() never blocks
+                            sel.unregister(sys.stdin)
+                            const_count -= 1
                     else:
                         try:
                             self._recv_info(key.fileobj)

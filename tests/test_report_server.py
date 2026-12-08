@@ -173,6 +173,28 @@ class TestReportServer(CmdlineTmpl):
 
             self.assertEqual(0, report_server_proc.returncode)
 
+    def test_script_stdin(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # A blank line used to make the report server quit
+            result = subprocess.run(
+                cmd_with_coverage(
+                    [
+                        "viztracer",
+                        "-o",
+                        f"{tmpdir}/result.json",
+                        "-c",
+                        "import sys; print(repr(sys.stdin.read()))",
+                    ]
+                ),
+                input="\nhello\n",
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(repr("\nhello\n"), result.stdout)
+            self.assertTrue(os.path.exists(f"{tmpdir}/result.json"))
+
     def test_invalid_report_server_argument(self):
         for arg in ["invalid_endpoint", "|invalid_config", "127.0.0.1"]:
             cmd = cmd_with_coverage(
