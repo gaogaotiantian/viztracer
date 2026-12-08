@@ -1464,10 +1464,11 @@ tracer_pause(TracerObject* self, PyObject* Py_UNUSED(unused))
 #else
             PyEval_SetProfile(NULL, NULL);
 #endif
+            Py_RETURN_TRUE;
         }
     }
 
-    Py_RETURN_NONE;
+    Py_RETURN_FALSE;
 }
 
 static PyObject*

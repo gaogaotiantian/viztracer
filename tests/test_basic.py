@@ -281,6 +281,29 @@ class TestDecorator(BaseTmpl):
         tracer.parse()
         self.assertEventNumber(tracer.data, 1)
 
+    def test_nested_ignore_function(self):
+        tracer = VizTracer(log_print=True, verbose=0)
+
+        @ignore_function(tracer=tracer)
+        def inner():
+            pass
+
+        @ignore_function(tracer=tracer)
+        def outer():
+            inner()
+            fib(1)
+            print("ignored")
+            fib(1)
+
+        tracer.start()
+        outer()
+        fib(1)
+        tracer.stop()
+        tracer.parse()
+        # Only the print instant and the fib(1) after outer()
+        events = [e["ph"] for e in tracer.data["traceEvents"] if e["ph"] != "M"]
+        self.assertEqual(sorted(events), ["X", "i"])
+
     def test_ignore_function_without_global_tracer(self):
         @ignore_function
         def f():
