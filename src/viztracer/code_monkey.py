@@ -403,8 +403,7 @@ class CodeMonkey:
         flags=0,
         dont_inherit=False,
         optimize=-1,
-        *,
-        _feature_version=-1,
+        **kwargs,
     ):
         if self.source_processor is not None:
             source = self.source_processor.process(source)
@@ -416,7 +415,7 @@ class CodeMonkey:
                 flags | ast.PyCF_ONLY_AST,
                 dont_inherit,
                 optimize,
-                _feature_version=_feature_version,
+                **kwargs,
             )
             for trans in self.ast_transformers:
                 trans.visit(tree)
@@ -428,7 +427,7 @@ class CodeMonkey:
                 flags,
                 dont_inherit,
                 optimize,
-                _feature_version=_feature_version,
+                **kwargs,
             )
 
         return self._compile(
@@ -438,5 +437,5 @@ class CodeMonkey:
             flags,
             dont_inherit,
             optimize,
-            _feature_version=_feature_version,
+            **kwargs,
         )

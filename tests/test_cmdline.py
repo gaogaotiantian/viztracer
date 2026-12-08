@@ -196,7 +196,7 @@ async def print_sum(x, y):
     await t1
     await t2
 
-loop = asyncio.get_event_loop()
+loop = asyncio.new_event_loop()
 loop.run_until_complete(print_sum(1, 2))
 loop.close()
 """
@@ -1008,10 +1008,7 @@ class TestCommandLineBasic(CmdlineTmpl):
             check_func=check_func,
         )
 
-    @skipIf(
-        sys.platform == "win32" or sys.version_info >= (3, 11),
-        "jaxlib does not support Windows",
-    )
+    @skipIf(sys.platform == "win32", "jaxlib fails to load on Windows")
     def test_sanitize_function_name(self):
         self.template(
             ["viztracer", "--sanitize_function_name", "cmdline_test.py"],

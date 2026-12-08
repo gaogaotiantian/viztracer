@@ -1,7 +1,7 @@
 Installation
 ============
 
-VizTracer works with python 3.9+ on Linux/MacOs/Windows. No other dependency. For now, VizTracer only supports CPython.
+VizTracer works with python 3.11+ on Linux/MacOs/Windows. No other dependency. For now, VizTracer only supports CPython.
 
 The preferred way to install VizTracer is via pip
 

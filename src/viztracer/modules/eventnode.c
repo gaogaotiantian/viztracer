@@ -74,13 +74,8 @@ get_name_from_fee_node(struct EventNode* node, PyObject* name_dict)
     if (node->data.fee.type == PyTrace_CALL || node->data.fee.type == PyTrace_RETURN) {
         name = PyUnicode_FromFormat(
             "%s (%s:%d)",
-#if PY_VERSION_HEX >= 0x030B0000
             PyUnicode_Check(node->data.fee.code->co_qualname) ?
                 PyUnicode_AsUTF8(node->data.fee.code->co_qualname): "<unknown>",
-#else
-            PyUnicode_Check(node->data.fee.code->co_name) ?
-                PyUnicode_AsUTF8(node->data.fee.code->co_name): "<unknown>",
-#endif
             PyUnicode_Check(node->data.fee.code->co_filename) ?
                 PyUnicode_AsUTF8(node->data.fee.code->co_filename): "<unknown>",
             node->data.fee.code->co_firstlineno);
@@ -135,19 +130,11 @@ void
 fprintfeename(FILE* fptr, struct EventNode* node, uint8_t sanitize_function_name)
 {
     if (node->data.fee.type == PyTrace_CALL || node->data.fee.type == PyTrace_RETURN) {
-#if PY_VERSION_HEX >= 0x030B0000
     if (PyUnicode_Check(node->data.fee.code->co_qualname)) {
         fputs(PyUnicode_AsUTF8(node->data.fee.code->co_qualname), fptr);
     } else {
         fputs("<unknown>", fptr);
     }
-#else
-    if (PyUnicode_Check(node->data.fee.code->co_name)) {
-        fputs(PyUnicode_AsUTF8(node->data.fee.code->co_name), fptr);
-    } else {
-        fputs("<unknown>", fptr);
-    }
-#endif
         fputs(" (", fptr);
         if (PyUnicode_Check(node->data.fee.code->co_filename)) {
             fputs_escape(PyUnicode_AsUTF8(node->data.fee.code->co_filename), fptr);

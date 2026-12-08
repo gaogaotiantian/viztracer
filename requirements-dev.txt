@@ -19,4 +19,5 @@ psutil
 # 3rd party packages for test
 ipywidgets>8.0.5
 loky>3.5.0
-jaxlib; sys_platform != 'win32' and python_version < '3.11'
+# jaxlib fails to load on Windows
+jaxlib; sys_platform != 'win32'
