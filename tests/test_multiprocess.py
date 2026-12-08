@@ -1083,17 +1083,20 @@ class TestInlineSupport(CmdlineTmpl):
                 # Only register_exit() replaces the SIGTERM handler
                 assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
                 tracer.register_exit()
+                tracer.register_exit()
                 assert signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
             assert subprocess.Popen.__init__ == original_init
             assert multiprocessing.Process.terminate == original_terminate
             assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
         """)
 
-        self.template(
+        result = self.template(
             [sys.executable, "cmdline_test.py"],
             expected_output_file="result.json",
             script=script,
         )
+        # The with block saves the trace, not again at exit
+        self.assertNotIn(b"Saving trace data", result.stdout)
 
 
 @unittest.skipIf(
