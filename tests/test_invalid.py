@@ -1,7 +1,9 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
+import gc
 import io
+from unittest.mock import patch
 
 from viztracer import VizTracer
 from viztracer.event_base import _EventBase
@@ -50,6 +52,15 @@ class TestInvalidOperation(BaseTmpl):
     def test_log_func_conflict(self):
         with self.assertRaises(ValueError):
             _ = VizTracer(log_func_repr=repr, log_func_with_objprint=True, verbose=0)
+
+    def test_failed_init(self):
+        unraisable = []
+        with patch("sys.unraisablehook", unraisable.append):
+            for kwargs in ({"tracer_entries": "yes"}, {"pid_suffix": "yes"}):
+                with self.assertRaises((TypeError, ValueError)):
+                    VizTracer(verbose=0, **kwargs)
+            gc.collect()
+        self.assertEqual(unraisable, [])
 
     def test_add_invalid_variable(self):
         tracer = VizTracer(verbose=0)

@@ -167,14 +167,16 @@ class VizTracer(Tracer):
             import torch  # type: ignore  # noqa: F401
 
     def __del__(self):
+        # __init__ may have raised before setting these attributes
         if (
             report_socket_file := getattr(self, "report_socket_file", None)
         ) is not None:
             report_socket_file.close()
 
-        self.clean_report_server_process()
+        if hasattr(self, "report_server_process"):
+            self.clean_report_server_process()
 
-        if not self.ignore_multiprocess:
+        if not getattr(self, "ignore_multiprocess", True):
             uninstall_all_hooks()
 
     def get_args(self) -> list[str]:
