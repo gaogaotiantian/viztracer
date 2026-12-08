@@ -361,6 +361,20 @@ VizTracer
         stop tracing. The only valid value for ``stop_option`` is ``"flush_as_finish"``. When
         defined, VizTracer will log all the unfinished functions.
 
+    .. py:method:: register_exit()
+
+        save the report when the process exits. On the main thread, it also replaces the ``SIGTERM``
+        handler with one that exits through ``sys.exit(0)``, so the report is saved on ``SIGTERM`` too.
+        Without it, ``SIGTERM`` keeps the handler you set, or terminates the process by default.
+        ``viztracer`` and the processes it traces call it for you.
+        See :ref:`generic multi process support <generic_multi_process>`.
+
+    .. py:method:: terminate()
+
+        terminate the plugins, and undo :py:meth:`register_exit`: restore the previous ``SIGTERM``
+        handler and don't save the report at exit. Call it after :py:meth:`save`. ``with VizTracer()``
+        calls it for you, even if :py:meth:`save` raises.
+
     .. py:method:: clear()
 
         clear all the collected data

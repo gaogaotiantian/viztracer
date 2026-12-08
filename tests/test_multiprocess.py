@@ -933,6 +933,56 @@ class TestInlineSupport(CmdlineTmpl):
             check_func=check_func,
         )
 
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_inline_fork(self):
+        script = textwrap.dedent("""
+            import os
+            from viztracer import VizTracer
+
+            with VizTracer(ignore_multiprocess=False):
+                if (pid := os.fork()) == 0:
+                    pass
+                else:
+                    os.waitpid(pid, 0)
+        """)
+
+        def check_func(data):
+            pids = set()
+            for entry in data["traceEvents"]:
+                pids.add(entry["pid"])
+            self.assertEqual(len(pids), 2)
+
+        result = self.template(
+            [sys.executable, "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
+        )
+        # The child saves its trace when the with block ends, not again at exit
+        self.assertNotIn(b"Warning", result.stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "Can't send SIGTERM on Windows")
+    def test_inline_sigterm(self):
+        for ignore_multiprocess in (True, False):
+            with self.subTest(ignore_multiprocess=ignore_multiprocess):
+                script = f"""
+                    import time
+                    from viztracer import VizTracer
+
+                    with VizTracer(ignore_multiprocess={ignore_multiprocess}) as tracer:
+                        tracer.register_exit()
+                        print("ready", flush=True)
+                        while True:
+                            time.sleep(0.5)
+                """
+
+                self.template(
+                    [sys.executable, "cmdline_test.py"],
+                    expected_output_file="result.json",
+                    script=script,
+                    send_sig=(signal.SIGTERM, "ready"),
+                )
+
     def test_inline_hook_uninstall(self):
         script = textwrap.dedent("""
             import subprocess
@@ -1022,12 +1072,21 @@ class TestInlineSupport(CmdlineTmpl):
 
     def test_uninstall(self):
         script = textwrap.dedent("""
+            import multiprocessing
+            import signal
             import subprocess
             from viztracer import VizTracer
             original_init = subprocess.Popen.__init__
+            original_terminate = multiprocessing.Process.terminate
             with VizTracer(ignore_multiprocess=False) as tracer:
                 assert subprocess.Popen.__init__ != original_init
+                # Only register_exit() replaces the SIGTERM handler
+                assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+                tracer.register_exit()
+                assert signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
             assert subprocess.Popen.__init__ == original_init
+            assert multiprocessing.Process.terminate == original_terminate
+            assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
         """)
 
         self.template(

@@ -7,7 +7,6 @@ import base64
 import builtins
 import io
 import json
-import multiprocessing.util  # type: ignore
 import os
 import signal
 import sys
@@ -23,9 +22,7 @@ from .code_monkey import CodeMonkey
 from .report_builder import ReportBuilder
 from .util import (
     color_print,
-    frame_stack_has_func,
     pid_exists,
-    same_line_print,
     time_str_to_us,
     unique_file_name,
 )
@@ -45,7 +42,6 @@ class VizUI:
         self.ofile: str = "result.json"
         self.options: argparse.Namespace = argparse.Namespace()
         self.args: list[str] = []
-        self._exiting: bool = False
         self.multiprocess_output_dir: str = tempfile.mkdtemp()
         self.cwd: str = os.getcwd()
 
@@ -628,7 +624,6 @@ class VizUI:
                 self.init_kwargs["process_name"] = sys.argv[0]
 
         tracer = VizTracer(**self.init_kwargs)
-        self.tracer = tracer
 
         if options.patch_only:
             from .patch import install_all_hooks
@@ -637,22 +632,8 @@ class VizUI:
             exec(code, global_dict)
             return True, None
 
-        def term_handler(signalnum, frame):
-            # Exit if we are not already doing exit routine
-            if not frame_stack_has_func(
-                frame,
-                (
-                    self.exit_routine,
-                    tracer.exit_routine,
-                    multiprocessing.util._exit_function,
-                ),
-            ):
-                sys.exit(0)
-
-        signal.signal(signal.SIGTERM, term_handler)
-
-        multiprocessing.util.Finalize(self, self.exit_routine, exitpriority=-1)
-
+        self.tracer = tracer
+        tracer.register_exit()
         tracer.start()
 
         exec(code, global_dict)
@@ -928,26 +909,6 @@ class VizUI:
         except KeyboardInterrupt:
             pass
 
-    def exit_routine(self) -> None:
-        if self.tracer is not None:
-            if not self._exiting:
-                self._exiting = True
-                if self.verbose > 0:
-                    same_line_print("Saving trace data, this could take a while")
-                self.tracer.exit_routine()
-                if self.options.open:  # pragma: no cover
-                    import subprocess
-
-                    subprocess.run(
-                        [
-                            sys.executable,
-                            "-m",
-                            "viztracer.viewer",
-                            "--once",
-                            os.path.abspath(self.ofile),
-                        ]
-                    )
-
 
 def main():
     ui = VizUI()
@@ -961,4 +922,22 @@ def main():
             print(err_msg)
             sys.exit(1)
     finally:
+        # The tracer saves the trace in an atexit callback, see register_exit().
+        # Run them here because the tracer ignores calls under viztracer's own
+        # functions, and --log_exit should trace the atexit callbacks.
         atexit._run_exitfuncs()
+        # An os.fork() child of the script returns here too
+        if (
+            ui.tracer is not None and ui.options.open and os.getpid() == ui.parent_pid
+        ):  # pragma: no cover
+            import subprocess
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "viztracer.viewer",
+                    "--once",
+                    os.path.abspath(ui.ofile),
+                ]
+            )

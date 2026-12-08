@@ -6,12 +6,13 @@ import gc
 import inspect
 import io
 import json
-import multiprocessing
+import multiprocessing.util
 import os
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import warnings
 import weakref
@@ -21,10 +22,14 @@ from typing import Any, Callable, Literal, Sequence, TextIO
 from viztracer.snaptrace import Tracer
 
 from . import __version__
-from .patch import install_all_hooks, uninstall_all_hooks
+from .patch import (
+    install_all_hooks,
+    uninstall_all_hooks,
+    unpatch_multiprocessing_pool,
+)
 from .report_builder import ReportBuilder
 from .report_server import ReportServer
-from .util import frame_stack_has_func, unique_path
+from .util import frame_stack_has_func, same_line_print, unique_path
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
@@ -131,6 +136,8 @@ class VizTracer(Tracer):
         self.report_directory: str | None = None
 
         self._exiting = False
+        self._prev_sigterm_handler: Any = None
+        self._exit_finalizer: multiprocessing.util.Finalize | None = None
         if register_global:
             self.register_global()
 
@@ -241,10 +248,12 @@ class VizTracer(Tracer):
         return self
 
     def __exit__(self, type, value, trace) -> None:
-        self.stop()
-        self.save()
-        self.terminate()
-        builtins.__dict__.pop("__viz_tracer__", None)
+        try:
+            self.stop()
+            self.save()
+        finally:
+            self.terminate()
+            builtins.__dict__.pop("__viz_tracer__", None)
 
     def connect_report_server(self) -> None:
         assert self.report_endpoint is not None
@@ -590,33 +599,59 @@ class VizTracer(Tracer):
         return p
 
     def terminate(self) -> None:
+        # Undo what start() and register_exit() set up in the process
         self._plugin_manager.terminate()
+        unpatch_multiprocessing_pool()
+        if self._exit_finalizer is not None:
+            # The trace is saved, don't save it again at exit
+            self._exit_finalizer.cancel()
+        # The process is exiting after exit_routine(), keep the handler so it
+        # ignores the SIGTERM that a pool keeps sending to its workers
+        if (
+            not self._exiting
+            and threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGTERM) == self._sigterm_handler
+        ):
+            # The previous handler is None if it was not set from Python
+            signal.signal(signal.SIGTERM, self._prev_sigterm_handler or signal.SIG_DFL)
+
+    def _sigterm_handler(self, signum, frame) -> None:
+        # Exit through SystemExit so the trace can be saved.
+        # For multiprocessing.pool, it's possible we receive SIGTERM
+        # in util._exit_function(), but before tracer.exit_routine()
+        # executes. In this case, we can just let the exit finish
+        # Pool re-sends SIGTERM, so it can also arrive after exit_routine().
+        # In a forked child, SystemExit raised then could skip os._exit()
+        # and run the parent's code
+        exit_funcs = (self.exit_routine, multiprocessing.util._exit_function)  # type: ignore[attr-defined]
+        if not self._exiting and not frame_stack_has_func(frame, exit_funcs):
+            sys.exit(0)
 
     def register_exit(self) -> None:
+        # Save the trace when the process exits, including on SIGTERM.
+        # The CLI and the child processes we trace call this.
         self.cwd = os.getcwd()
-
-        def term_handler(sig, frame):
-            # For multiprocessing.pool, it's possible we receive SIGTERM
-            # in util._exit_function(), but before tracer.exit_routine()
-            # executes. In this case, we can just let the exit finish
-            # Pool re-sends SIGTERM, so it can also arrive after exit_routine().
-            # In a forked child, SystemExit raised then could skip os._exit()
-            # and run the parent's code
-            if not self._exiting and not frame_stack_has_func(
-                frame, (self.exit_routine, multiprocessing.util._exit_function)
-            ):
-                sys.exit(0)
-
-        signal.signal(signal.SIGTERM, term_handler)
-
-        from multiprocessing.util import Finalize  # type: ignore
-
-        Finalize(self, self.exit_routine, exitpriority=-1)
+        # signal.signal() only works on the main thread
+        if (
+            threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGTERM) != self._sigterm_handler
+        ):
+            self._prev_sigterm_handler = signal.signal(
+                signal.SIGTERM, self._sigterm_handler
+            )
+        self._exit_finalizer = multiprocessing.util.Finalize(
+            self, self.exit_routine, exitpriority=-1
+        )
 
     def exit_routine(self) -> None:
         self.stop(stop_option="flush_as_finish")
         if not self._exiting:
             self._exiting = True
+            # Only the process that writes the report, not the traced children
+            if self.verbose > 0 and (
+                self.report_server_process is not None or self.report_endpoint is None
+            ):
+                same_line_print("Saving trace data, this could take a while")
             os.chdir(self.cwd)
             self.save()
             self.terminate()
