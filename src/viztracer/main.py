@@ -602,13 +602,24 @@ class VizUI:
     def run_report_server(self) -> VizProcedureResult:
         from .report_server import ReportServer
 
+        # The tracer process may SIGTERM us before we see the socket EOF, so
+        # exit through SystemExit to clean up the report directory. Exit with
+        # an error because no report is saved.
+        def sigterm_handler(signum, frame):
+            sys.exit(1)
+
+        signal.signal(signal.SIGTERM, sigterm_handler)
+
         server = ReportServer(
             output_file=self.ofile,
             minimize_memory=self.options.minimize_memory,
             verbose=self.verbose,
             endpoint=self.options.report_server,
         )
-        server.run()
+        try:
+            server.run()
+        finally:
+            server.clear()
         return True, None
 
     def run_code(
