@@ -1,21 +1,43 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
-try:
-    import orjson as json  # type: ignore
-except ImportError:
-    import json  # type: ignore
-
 import gzip
 import importlib
+import json as stdlib_json
 import os
 import re
 import tokenize
 from string import Template
 from typing import Any, Sequence, TextIO
 
+try:
+    import orjson as json  # type: ignore
+except ImportError:
+    json = stdlib_json  # type: ignore
+
 from . import __version__
 from .util import color_print, safe_print, same_line_print
+
+
+def _json_loads(json_str: str) -> dict[str, Any]:
+    try:
+        return json.loads(json_str)
+    except json.JSONDecodeError:
+        # orjson rejects lone surrogates in \uXXXX escapes, the stdlib
+        # accepts them. A genuinely invalid file fails in both.
+        return stdlib_json.loads(json_str)
+
+
+def _json_dumps(obj: Any) -> str:
+    try:
+        ret = json.dumps(obj)
+    except TypeError:
+        # orjson rejects strings with lone surrogates, the stdlib escapes
+        # them like json.dumps() does
+        ret = stdlib_json.dumps(obj)
+    if isinstance(ret, bytes):
+        return ret.decode("utf-8")
+    return ret
 
 
 def get_json(data: dict[str, Any] | str | tuple[str, dict]) -> dict[str, Any]:
@@ -32,7 +54,7 @@ def get_json(data: dict[str, Any] | str | tuple[str, dict]) -> dict[str, Any]:
         if args["type"] == "torch":
             with open(path, encoding="utf-8") as f:
                 json_str = f.read()
-            ret = json.loads(json_str)
+            ret = _json_loads(json_str)
             # base_offset is a list of (epoch_ns, base_time_ns) samples. The base
             # time drifts slowly on some platforms, so we interpolate between the
             # first and the last sample, like torch does for its own clock.
@@ -66,7 +88,7 @@ def get_json(data: dict[str, Any] | str | tuple[str, dict]) -> dict[str, Any]:
 
             return ret
 
-    return json.loads(json_str)
+    return _json_loads(json_str)
 
 
 class ReportBuilder:
@@ -119,7 +141,7 @@ class ReportBuilder:
                         )
                     try:
                         self.jsons.append(get_json(j))
-                    except json.JSONDecodeError:
+                    except (json.JSONDecodeError, stdlib_json.JSONDecodeError):
                         assert isinstance(j, str)
                         self.invalid_json_paths.append(j)
                 if len(self.invalid_json_paths) > 0:
@@ -274,26 +296,17 @@ class ReportBuilder:
                 encoding="utf-8",
             ) as f:
                 sub["trace_viewer_full"] = f.read()
-            if json.__name__ == "orjson":
-                sub["json_data"] = (
-                    json.dumps(self.combined_json)
-                    .decode("utf-8")
-                    .replace("</script>", "<\\/script>")
-                )
-            else:
-                sub["json_data"] = json.dumps(self.combined_json).replace(
-                    "</script>", "<\\/script>"
-                )  # type: ignore
+            sub["json_data"] = _json_dumps(self.combined_json).replace(
+                "</script>", "<\\/script>"
+            )
             output_file.write(Template(tmpl).substitute(sub))
         elif output_format == "json":
             self.prepare_json(file_info=file_info)
-            if json.__name__ == "orjson":
-                output_file.write(json.dumps(self.combined_json).decode("utf-8"))
+            if json.__name__ == "orjson" or not self.minimize_memory:
+                output_file.write(_json_dumps(self.combined_json))
             else:
-                if self.minimize_memory:
-                    json.dump(self.combined_json, output_file)  # type: ignore
-                else:
-                    output_file.write(json.dumps(self.combined_json))  # type: ignore
+                # stdlib json can stream the dump to the file to save memory
+                json.dump(self.combined_json, output_file)  # type: ignore
 
     def save(
         self, output_file: str | TextIO = "result.html", file_info: bool = True

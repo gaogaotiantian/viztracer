@@ -10,7 +10,7 @@
 
 void Print_Py(PyObject* o);
 void fprintjson(FILE* fptr, PyObject* obj);
-void fprint_escape(FILE *fptr, const char *s);
+void fprintjsonstr(FILE* fptr, PyObject* obj);
 
 // target and prefix has to be NULL-terminated
 inline int startswith(const char* target, const char* prefix)

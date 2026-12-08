@@ -6,6 +6,7 @@
 
 #include "pythoncapi_compat.h"
 #include "eventnode.h"
+#include "util.h"
 
 void
 clear_node(struct EventNode* node) {
@@ -72,21 +73,32 @@ get_name_from_fee_node(struct EventNode* node, PyObject* name_dict)
     // This way, for entries that has the same name, we won't create multiple
     // string instances
     if (node->data.fee.type == PyTrace_CALL || node->data.fee.type == PyTrace_RETURN) {
-        name = PyUnicode_FromFormat(
-            "%s (%s:%d)",
-            PyUnicode_Check(node->data.fee.code->co_qualname) ?
-                PyUnicode_AsUTF8(node->data.fee.code->co_qualname): "<unknown>",
-            PyUnicode_Check(node->data.fee.code->co_filename) ?
-                PyUnicode_AsUTF8(node->data.fee.code->co_filename): "<unknown>",
-            node->data.fee.code->co_firstlineno);
+        // Use %U so that lone surrogates in the name survive untouched
+        if (PyUnicode_Check(node->data.fee.code->co_qualname) &&
+                PyUnicode_Check(node->data.fee.code->co_filename)) {
+            name = PyUnicode_FromFormat(
+                "%U (%U:%d)",
+                node->data.fee.code->co_qualname,
+                node->data.fee.code->co_filename,
+                node->data.fee.code->co_firstlineno);
+        } else {
+            name = PyUnicode_FromFormat(
+                "<unknown> (<unknown>:%d)",
+                node->data.fee.code->co_firstlineno);
+        }
     } else {
         if (node->data.fee.m_module) {
             // The function belongs to a module
-            name = PyUnicode_FromFormat(
-                "%s.%s",
-                PyUnicode_Check(node->data.fee.m_module) ?
-                    PyUnicode_AsUTF8(node->data.fee.m_module) : "<unknown>",
-                node->data.fee.ml_name);
+            if (PyUnicode_Check(node->data.fee.m_module)) {
+                name = PyUnicode_FromFormat(
+                    "%U.%s",
+                    node->data.fee.m_module,
+                    node->data.fee.ml_name);
+            } else {
+                name = PyUnicode_FromFormat(
+                    "<unknown>.%s",
+                    node->data.fee.ml_name);
+            }
         } else {
             // The function is a class method
             if (node->data.fee.tp_name) {
@@ -102,6 +114,11 @@ get_name_from_fee_node(struct EventNode* node, PyObject* name_dict)
         }
     }
 
+    if (name == NULL) {
+        PyErr_Clear();
+        name = PyUnicode_FromString("<unknown>");
+    }
+
     if (PyDict_Contains(name_dict, name)) {
         ret = Py_NewRef(PyDict_GetItem(name_dict, name));
         Py_DECREF(name);
@@ -114,33 +131,13 @@ get_name_from_fee_node(struct EventNode* node, PyObject* name_dict)
     return ret;
 }
 
-static void
-fputs_escape(const char* s, FILE* fptr)
-{
-    while (*s != 0) {
-        if (*s == '\\' || *s == '\"') {
-            fputc('\\', fptr);
-        }
-        fputc(*s, fptr);
-        s++;
-    }
-}
-
 void
 fprintfeename(FILE* fptr, struct EventNode* node, uint8_t sanitize_function_name)
 {
     if (node->data.fee.type == PyTrace_CALL || node->data.fee.type == PyTrace_RETURN) {
-    if (PyUnicode_Check(node->data.fee.code->co_qualname)) {
-        fputs(PyUnicode_AsUTF8(node->data.fee.code->co_qualname), fptr);
-    } else {
-        fputs("<unknown>", fptr);
-    }
+        fprintjsonstr(fptr, node->data.fee.code->co_qualname);
         fputs(" (", fptr);
-        if (PyUnicode_Check(node->data.fee.code->co_filename)) {
-            fputs_escape(PyUnicode_AsUTF8(node->data.fee.code->co_filename), fptr);
-        } else {
-            fputs("<unknown>", fptr);
-        }
+        fprintjsonstr(fptr, node->data.fee.code->co_filename);
         fprintf(fptr, ":%d)", node->data.fee.code->co_firstlineno);
     } else {
         const char* ml_name = node->data.fee.ml_name;
@@ -157,11 +154,7 @@ fprintfeename(FILE* fptr, struct EventNode* node, uint8_t sanitize_function_name
         }
         if (node->data.fee.m_module) {
             // The function belongs to a module
-            if (PyUnicode_Check(node->data.fee.m_module)) {
-                fputs(PyUnicode_AsUTF8(node->data.fee.m_module), fptr);
-            } else {
-                fputs("<unknown>", fptr);
-            }
+            fprintjsonstr(fptr, node->data.fee.m_module);
             fputc('.', fptr);
         } else {
             // The function is a class method
