@@ -121,6 +121,9 @@ class VizTracer(Tracer):
 
         # Members for the collected data
         self.enable = False
+        # start() was called without a matching stop(), the tracer itself is
+        # only enabled outside of log_sparse
+        self._started = False
         self.parsed = False
         self.tracer_entries = tracer_entries
         self.data: dict[str, Any] = {}
@@ -341,7 +344,7 @@ class VizTracer(Tracer):
         self._afterfork_kwargs = kwargs
 
     def start(self) -> None:
-        if not self.enable:
+        if not self._started:
             self.parsed = False
             if self.log_torch:
                 from torch.profiler import profile, supported_activities  # type: ignore
@@ -376,17 +379,19 @@ class VizTracer(Tracer):
                     install_all_hooks(self)
 
             self._plugin_manager.event("pre-start")
+            self._started = True
             if not self.log_sparse:
                 self.enable = True
                 super().start()
 
     def stop(self, stop_option: str | None = None) -> None:
         if self.enable:
+            self.enable = False
+            super().stop(stop_option)
+        if self._started:
+            self._started = False
             if self.log_print:
                 self.restore_print()
-            if not self.log_sparse:
-                self.enable = False
-                super().stop(stop_option)
             if self.torch_profile is not None:
                 self.torch_profile.__exit__(None, None, None)
                 self.torch_base_times.append((time.time_ns(), self.get_base_time()))
@@ -522,7 +527,7 @@ class VizTracer(Tracer):
 
         enabled = False
 
-        if self.enable:
+        if self._started:
             enabled = True
             self.stop()
 
