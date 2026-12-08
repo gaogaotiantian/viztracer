@@ -6,7 +6,7 @@ import threading
 import time
 import unittest
 
-from viztracer import VizTracer, get_tracer
+from viztracer import VizTracer, get_tracer, ignore_function
 
 from .base_tmpl import BaseTmpl
 from .cmdline_tmpl import CmdlineTmpl
@@ -61,6 +61,64 @@ class TestMultithread(BaseTmpl):
             e["args"]["name"] for e in metadata if e["name"] == "thread_name"
         ]
         self.assertIn("named-thread", thread_names)
+
+    def test_pause_per_thread(self):
+        for options in ({}, {"ignore_c_function": True}):
+            with self.subTest(options=options):
+                tracer = VizTracer(verbose=0, **options)
+                paused = threading.Event()
+
+                def worker_call():
+                    pass
+
+                def worker():
+                    paused.wait()
+                    worker_call()
+
+                def call_while_paused():
+                    pass
+
+                def call_after_resume():
+                    pass
+
+                def main():
+                    thread = threading.Thread(target=worker)
+                    thread.start()
+                    tracer.pause()
+                    paused.set()
+                    call_while_paused()
+                    thread.join()
+                    tracer.resume()
+                    call_after_resume()
+
+                tracer.start()
+                main()
+                tracer.stop()
+                tracer.parse()
+                self.assertFunctionInEvents(tracer.data, "worker_call")
+                self.assertFunctionInEvents(tracer.data, "call_after_resume")
+                self.assertFunctionNotInEvents(tracer.data, "call_while_paused")
+
+    def test_pause_preserves_stack_depth(self):
+        tracer = VizTracer(max_stack_depth=2, verbose=0)
+
+        def visible():
+            pass
+
+        @ignore_function(tracer=tracer)
+        def ignored():
+            pass
+
+        def outer():
+            visible()
+            ignored()
+            visible()
+
+        tracer.start()
+        outer()
+        tracer.stop()
+        tracer.parse()
+        self.assertEventNumber(tracer.data, 3)
 
     def test_with_small_buffer(self):
         tracer = VizTracer(tracer_entries=300, verbose=0)
