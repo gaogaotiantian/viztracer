@@ -1008,6 +1008,7 @@ class TestCommandLineBasic(CmdlineTmpl):
         self.template(
             [
                 "viztracer",
+                "--ignore_multiprocess",
                 "--log_audit",
                 "builtins.id",
                 "-o",

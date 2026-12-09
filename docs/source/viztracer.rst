@@ -18,7 +18,7 @@ VizTracer
                  log_sparse=False,\
                  log_async=False,\
                  log_torch=False,\
-                 log_audit=False,\
+                 log_audit=None,\
                  pid_suffix=False,\
                  file_info=True,\
                  register_global=True,\
