@@ -658,6 +658,17 @@ class VizUI:
 
         return True, None
 
+    def _set_sys_path(self, path: str) -> None:
+        # Replace the entry python added for viztracer itself, so call this before
+        # __main__ is replaced. With safe_path, python only adds an entry when
+        # viztracer runs from an archive, like pip's Windows launcher.
+        if not sys.flags.safe_path:
+            sys.path[0] = path
+        elif getattr(sys.modules["__main__"], "__file__", None) == os.path.join(
+            sys.path[0], "__main__.py"
+        ):
+            del sys.path[0]
+
     def run_module(self) -> VizProcedureResult:
         import runpy
 
@@ -666,14 +677,14 @@ class VizUI:
             "run_module": runpy.run_module,
             "modname": self.options.module,
         }
+        self._set_sys_path(os.getcwd())
         sys.argv = [self.options.module] + self.command[:]
-        sys.path.insert(0, os.getcwd())
         return self.run_code(code, global_dict)
 
     def run_string(self) -> VizProcedureResult:
         cmd_string = self.options.cmd_string
+        self._set_sys_path("")
         main_mod = types.ModuleType("__main__")
-        setattr(main_mod, "__file__", "<string>")
         setattr(main_mod, "__builtins__", globals()["__builtins__"])
 
         # __mp_main__ should be a duplicate of __main__ for pickle
@@ -728,6 +739,14 @@ class VizUI:
                 monkey.add_instrument("log_exception", {})
             builtins.compile = monkey.compile  # type: ignore
 
+        # CPython resolves script symlinks on Unix, but not on Windows.
+        script_path = (
+            os.path.abspath(file_name)
+            if sys.platform == "win32"
+            else os.path.realpath(file_name)
+        )
+        self._set_sys_path(os.path.dirname(script_path))
+
         main_mod = types.ModuleType("__main__")
         setattr(main_mod, "__file__", os.path.abspath(file_name))
         setattr(main_mod, "__builtins__", globals()["__builtins__"])
@@ -735,7 +754,6 @@ class VizUI:
         # __mp_main__ should be a duplicate of __main__ for pickle
         sys.modules["__main__"] = sys.modules["__mp_main__"] = main_mod
         code = compile(code_string, os.path.abspath(file_name), "exec")
-        sys.path.insert(0, os.path.dirname(file_name))
         sys.argv = command[:]
         return self.run_code(code, main_mod.__dict__)
 
