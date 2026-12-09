@@ -29,7 +29,7 @@ from .patch import (
 )
 from .report_builder import ReportBuilder
 from .report_server import ReportServer
-from .util import frame_stack_has_func, safe_print, same_line_print, unique_path
+from .util import frame_stack_has_func, safe_print, same_line_print
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
@@ -133,7 +133,6 @@ class VizTracer(Tracer):
         if self.report_endpoint is None:
             if (endpoint := os.getenv("VIZTRACER_REPORT_SERVER_ENDPOINT")) is not None:
                 self.report_endpoint = endpoint
-        self.report_directory: str | None = None
 
         self._exiting = False
         self._prev_sigterm_handler: Any = None
@@ -271,7 +270,8 @@ class VizTracer(Tracer):
         sock.connect((addr, int(port)))
         self.report_socket_file = sock.makefile("rwb")
         sock.close()
-        self.report_directory = self.report_socket_file.readline().decode().strip()
+        # Read and discard the server's ack, which confirms the server accepted us
+        self.report_socket_file.readline()
 
     def clean_report_server_process(self) -> None:
         if self.report_server_process is None:
@@ -526,17 +526,6 @@ class VizTracer(Tracer):
             enabled = True
             self.stop()
 
-        assert self.report_directory is not None
-        tmp_output_file = unique_path(self.report_directory)
-
-        if tmp_output_file is None:
-            warnings.warn(
-                "Report server has ended before saving report. No data will be saved.",
-                RuntimeWarning,
-                2,
-            )
-            return
-
         payload = io.StringIO()
         self.save_report(output_file=payload, file_info=file_info, verbose=verbose)
 
@@ -549,7 +538,7 @@ class VizTracer(Tracer):
                 output_file = ".".join(output_file_parts)
 
         try:
-            data = {"path": tmp_output_file, "payload": payload.getvalue()}
+            data = {"payload": payload.getvalue()}
             if self.report_server_process is not None:
                 data["output_file"] = output_file
             self.report_socket_file.write(
