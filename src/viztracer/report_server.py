@@ -6,6 +6,7 @@ import json
 import os
 import selectors
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -35,6 +36,7 @@ class ReportServer:
             socket.AF_INET, socket.SOCK_STREAM
         )
         self._finish = False
+        self._parent_pid: int | None = None
         configs = []
         if endpoint is not None:
             if "|" in endpoint:
@@ -50,12 +52,18 @@ class ReportServer:
         else:
             self._host, self._port = "127.0.0.1", 0
 
-        if "append_newline" in configs:
-            # If ReportServer is started in a subprocess, make sure the parent process
-            # can read each same_line_print in real time.
-            from .util import set_same_line_print_end
+        for config in configs:
+            if config == "append_newline":
+                # If ReportServer is started in a subprocess, make sure the parent process
+                # can read each same_line_print in real time.
+                from .util import set_same_line_print_end
 
-            set_same_line_print_end("\n")
+                set_same_line_print_end("\n")
+            elif config.startswith("parent_pid="):
+                # The pid of the tracer process that started this server, passed
+                # by start_process callers so that collect() can detect that the
+                # server was orphaned before any report arrived.
+                self._parent_pid = int(config.split("=", 1)[1])
 
     @classmethod
     def start_process(
@@ -78,11 +86,22 @@ class ReportServer:
             args.append("--quiet")
 
         proc = subprocess.Popen(
-            args, bufsize=0, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+            args,
+            bufsize=0,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=sys.platform != "win32",
         )
         assert proc.stdout is not None
-        line = proc.stdout.readline().strip()
-        endpoint = line.decode().split()[-1]
+        try:
+            line = proc.stdout.readline().strip()
+            endpoint = line.decode().split()[-1]
+        except BaseException:  # pragma: no cover
+            # A signal like SIGTERM can arrive while we wait for the endpoint.
+            # Kill the server instead of leaving it orphaned.
+            proc.kill()
+            proc.wait()
+            raise
         return proc, endpoint
 
     def __del__(self) -> None:
@@ -147,7 +166,15 @@ class ReportServer:
                                 f"Waiting for {unfinished_children} connections to send reports. "
                                 "Ctrl+C to ignore and dump now."
                             )
-                events = sel.select()
+                    events = sel.select()
+                elif main_conn is None and self._parent_pid is not None:
+                    if os.getppid() != self._parent_pid:
+                        # The tracer that started this server died before it
+                        # connected. Don't wait forever as an orphan.
+                        break
+                    events = sel.select(timeout=1)
+                else:
+                    events = sel.select()
                 for key, _ in events:
                     if key.fileobj is self._socket:
                         conn, _ = self._socket.accept()
@@ -161,23 +188,44 @@ class ReportServer:
                         if data == "\n":
                             raise KeyboardInterrupt()
                     else:
+                        # The tracer that started us forwards Ctrl+C as SIGINT,
+                        # and kills us on a second one. That SIGINT must not
+                        # abort a payload that is already arriving, so block it
+                        # while we receive, it gets raised when we're done.
+                        defer_sigint = (
+                            self._parent_pid is not None and sys.platform != "win32"
+                        )
+                        if defer_sigint:
+                            sigmask = signal.pthread_sigmask(
+                                signal.SIG_BLOCK, {signal.SIGINT}
+                            )
                         try:
-                            self._recv_info(key.fileobj)
-                        except KeyboardInterrupt:  # pragma: no cover
-                            raise
-                        except Exception:
-                            pass
+                            self._recv_and_close(sel, key.fileobj)
                         finally:
-                            sel.unregister(key.fileobj)
-                            key.fileobj.close()
                             if key.fileobj is main_conn:
                                 main_reported = True
+                            if defer_sigint:
+                                signal.pthread_sigmask(signal.SIG_SETMASK, sigmask)
         except KeyboardInterrupt:
-            pass
+            # Before giving up, pick up the reports that are already readable,
+            # e.g. one that finished sending while we were interrupted.
+            for key, _ in sel.select(timeout=0):
+                if key.fileobj is not self._socket and key.fileobj is not sys.stdin:
+                    self._recv_and_close(sel, key.fileobj)
         finally:
             if self.verbose > 0:
                 same_line_print("")
             sel.close()
+
+    def _recv_and_close(self, sel: selectors.BaseSelector, conn) -> None:
+        try:
+            self._recv_info(conn)
+        except Exception:  # pragma: no cover
+            # The client went away mid-send, e.g. it was killed
+            pass
+        finally:
+            sel.unregister(conn)
+            conn.close()
 
     def _recv_info(self, conn: socket.socket) -> None:
         buffer = bytearray()
