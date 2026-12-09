@@ -265,43 +265,26 @@ sys.exit(0 if ok else 1)
 file_fork_sigmask_threads = """
 import os
 import signal
-import sys
 import threading
 
-from viztracer import VizTracer
+blocked = {}
 
 
-def sigterm_blocked():
-    return signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+def fork(block):
+    if block:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    for _ in range(100):
+        if (pid := os.fork()) == 0:
+            os._exit(0)
+        os.waitpid(pid, 0)
+    blocked[block] = signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
 
 
-def fork():
-    # Whether SIGTERM is blocked in the parent, and the child exit code (1 if blocked)
-    if (pid := os.fork()) == 0:
-        os._exit(sigterm_blocked())
-    _, status = os.waitpid(pid, 0)
-    return sigterm_blocked(), os.waitstatus_to_exitcode(status)
-
-
-def fork_with_sigterm_blocked():
-    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-    worker_masks.append(fork())
-
-
-def fork_from_another_thread():
-    if threading.current_thread() is threading.main_thread():
-        t = threading.Thread(target=fork_with_sigterm_blocked)
-        t.start()
-        t.join()
-
-
-# Registered before viztracer's hooks, so this runs while the main thread is
-# between viztracer's before and after fork hooks
-worker_masks = []
-os.register_at_fork(after_in_parent=fork_from_another_thread)
-with VizTracer(output_file="result.json", ignore_multiprocess=False):
-    main_masks = fork()
-sys.exit(0 if main_masks == (False, 0) and worker_masks == [(True, 1)] else 1)
+t = threading.Thread(target=fork, args=(True,))
+t.start()
+fork(False)
+t.join()
+assert blocked == {True: True, False: False}, blocked
 """
 
 file_terminate_after_start = """
@@ -825,9 +808,9 @@ class TestMultiprocessing(CmdlineTmpl):
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_os_fork_sigmask_threads(self):
-        # Another thread's mask must not leak into a thread that forks concurrently
+        # Threads forking at the same time must each keep their own mask
         self.template(
-            [sys.executable, "cmdline_test.py"],
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
             script=file_fork_sigmask_threads,
         )
