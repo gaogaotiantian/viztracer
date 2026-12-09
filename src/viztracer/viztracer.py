@@ -382,8 +382,7 @@ class VizTracer(Tracer):
 
                 self._plugin_manager.event("pre-start")
                 if not self.log_sparse:
-                    self.enable = True
-                    super().start()
+                    self._start()
             except BaseException:
                 # Undo the partial setup, so start() can be retried
                 self.stop()
@@ -391,8 +390,7 @@ class VizTracer(Tracer):
 
     def stop(self, stop_option: str | None = None) -> None:
         if self.enable:
-            self.enable = False
-            super().stop(stop_option)
+            self._stop(stop_option)
         if self._started:
             self._started = False
             if self.log_print:
@@ -403,6 +401,15 @@ class VizTracer(Tracer):
             self._plugin_manager.event("post-stop")
             if not self.ignore_multiprocess:
                 uninstall_all_hooks()
+
+    def _start(self) -> None:
+        # Only start the tracer, start() also sets up the tracing session
+        self.enable = True
+        super().start()
+
+    def _stop(self, stop_option: str | None = None) -> None:
+        self.enable = False
+        super().stop(stop_option)
 
     def parse(self) -> int:
         # parse() is also performance sensitive. We could have a lot of entries

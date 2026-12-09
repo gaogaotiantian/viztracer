@@ -7,7 +7,6 @@ import os
 import time
 from typing import Any, Callable, TypeVar, overload
 
-from .snaptrace import Tracer
 from .viztracer import VizTracer, get_tracer
 
 R = TypeVar("R")
@@ -125,15 +124,12 @@ def _log_sparse_wrapper(
             if stack_depth > 0:
                 orig_max_stack_depth = local_tracer.max_stack_depth
                 local_tracer.max_stack_depth = stack_depth
-                # Only trace this call, start() and stop() would also
-                # set up and tear down the whole tracing session
-                local_tracer.enable = True
-                Tracer.start(local_tracer)
+                # Only trace this call, not the whole tracing session
+                local_tracer._start()
                 try:
                     return func(*args, **kwargs)
                 finally:
-                    Tracer.stop(local_tracer, None)
-                    local_tracer.enable = False
+                    local_tracer._stop()
                     local_tracer.max_stack_depth = orig_max_stack_depth
             else:
                 start = local_tracer.getts()
