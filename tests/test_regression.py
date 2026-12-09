@@ -811,23 +811,29 @@ class TestStopDuringRetvalRepr(CmdlineTmpl):
     # the tracer's stack. The repr runs Python code, which can stop the tracer
     # and flush the unfinished calls. The callback used to clear
     # stack_top->func before the repr, so the flush crashed on the NULL func.
+    # A return flushed this way is logged as unfinished, without a retval.
     def test_stop_during_retval_repr(self):
         script = """
             from viztracer import VizTracer
 
             class Restart:
+                def __init__(self, stop):
+                    self.stop = stop
+
                 def __repr__(self):
-                    tracer.stop()
-                    tracer.start()
+                    if self.stop:
+                        tracer.stop()
+                        tracer.start()
                     return "Restart()"
 
-            def f():
-                return Restart()
+            def f(stop):
+                return Restart(stop)
 
             tracer = VizTracer(log_func_retval=True, verbose=0)
             tracer.start()
-            f()
-            f()
+            f(True)
+            f(True)
+            f(False)
             tracer.stop()
             tracer.parse()
             retvals = [
