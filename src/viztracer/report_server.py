@@ -5,15 +5,13 @@
 import json
 import os
 import selectors
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import zlib
 
 from .report_builder import ReportBuilder
-from .util import same_line_print
+from .util import safe_print, same_line_print
 
 
 class ReportServer:
@@ -30,7 +28,6 @@ class ReportServer:
         self.output_file = output_file
         self.minimize_memory = minimize_memory
         self.verbose = verbose
-        self.report_directory: str | None = tempfile.mkdtemp(prefix="viztracer_report_")
         self._socket: socket.socket | None = socket.socket(
             socket.AF_INET, socket.SOCK_STREAM
         )
@@ -100,12 +97,6 @@ class ReportServer:
         if self._socket is not None:
             self._socket.close()
             self._socket = None
-        if self.report_directory and os.path.exists(self.report_directory):
-            try:
-                shutil.rmtree(self.report_directory)
-            except Exception:  # pragma: no cover
-                pass
-        self.report_directory = None
 
     @property
     def endpoint(self) -> str:
@@ -124,12 +115,16 @@ class ReportServer:
                 pass
         const_count = len(sel.get_map())
 
-        started = False
+        # The first connection is the main process. Don't print progress until
+        # it has reported: start_process() callers only read our stdout pipe
+        # after that, and a full pipe would block us from accepting children.
+        main_conn = None
+        main_reported = False
         unfinished_children = 0
 
         try:
             while True:
-                if started:
+                if main_reported:
                     if len(sel.get_map()) == const_count:
                         # No active connections
                         break
@@ -148,8 +143,10 @@ class ReportServer:
                     if key.fileobj is self._socket:
                         conn, _ = self._socket.accept()
                         sel.register(conn, selectors.EVENT_READ)
-                        conn.sendall((self.report_directory + "\n").encode())
-                        started = True
+                        # One-line ack so the tracer knows the server accepted
+                        conn.sendall(b"\n")
+                        if main_conn is None:
+                            main_conn = conn
                     elif key.fileobj is sys.stdin:
                         # On Unix, we can use stdin to break the loop
                         data = key.fileobj.readline()
@@ -165,6 +162,8 @@ class ReportServer:
                         finally:
                             sel.unregister(key.fileobj)
                             key.fileobj.close()
+                            if key.fileobj is main_conn:
+                                main_reported = True
         except KeyboardInterrupt:
             pass
         finally:
@@ -177,6 +176,10 @@ class ReportServer:
         conn.settimeout(10)
         while d := conn.recv(1 << 20):
             buffer += d
+        if not buffer:
+            # The client closed without a report, e.g. a forked child that
+            # reconnected
+            return
         try:
             data = json.loads(zlib.decompress(buffer).decode().strip())
             if "output_file" in data:
@@ -185,12 +188,12 @@ class ReportServer:
                 self.payloads.append(json.loads(data["payload"]))
         except Exception as exc:  # pragma: no cover
             if self.verbose > 0:
-                print(f"Failed to receive report data: {exc}")
+                safe_print(f"Failed to receive report data: {exc}")
 
     def save(self) -> None:
         if not self.payloads:
             if self.verbose > 0:
-                print("No reports collected, nothing to save.")
+                safe_print("No reports collected, nothing to save.")
             return
         builder = ReportBuilder(
             self.payloads, minimize_memory=self.minimize_memory, verbose=self.verbose

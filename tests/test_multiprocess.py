@@ -446,6 +446,34 @@ class TestSubprocess(CmdlineTmpl):
                 check_func=lambda data: self.assertSubprocessName("python -c", data),
             )
 
+    def test_bytes_args(self):
+        script = textwrap.dedent("""
+            import os
+            import pathlib
+            import subprocess
+            import sys
+            subprocess.run([pathlib.Path(sys.executable), "-c", "pass"], check=True)
+            subprocess.run([os.fsencode(sys.executable), b"-c", b"pass"], check=True)
+            subprocess.run([sys.executable, b"-c", "pass"], check=True)
+            try:
+                subprocess.run([object()])
+            except TypeError:
+                pass
+        """)
+
+        def check_func(data):
+            pids = {entry["pid"] for entry in data["traceEvents"]}
+            self.assertEqual(len(pids), 4)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, "result.json")
+            self.template(
+                ["viztracer", "-o", output_path, "cmdline_test.py"],
+                expected_output_file=output_path,
+                script=script,
+                check_func=check_func,
+            )
+
     def test_python_entries(self):
         script = textwrap.dedent("""
             import subprocess
@@ -547,6 +575,35 @@ class TestMultiprocessing(CmdlineTmpl):
             )
 
     @unittest.skipIf(sys.platform not in ["linux", "linux2"], "Only works on Linux")
+    def test_many_sequential_children(self):
+        # The report server used to fill its stdout pipe with progress messages
+        # before the main process read it, then stop accepting connections
+        script = textwrap.dedent("""
+            import multiprocessing
+
+            def work():
+                pass
+
+            if __name__ == "__main__":
+                ctx = multiprocessing.get_context("fork")
+                for _ in range(300):
+                    p = ctx.Process(target=work)
+                    p.start()
+                    p.join()
+        """)
+
+        def check_func(data):
+            pids = {entry["pid"] for entry in data["traceEvents"]}
+            self.assertEqual(len(pids), 301)
+
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
+        )
+
+    @unittest.skipIf(sys.platform not in ["linux", "linux2"], "Only works on Linux")
     def test_os_fork_term(self):
         def check_func_wrapper(process_num):
             def check_func(data):
@@ -577,8 +634,11 @@ class TestMultiprocessing(CmdlineTmpl):
     def test_os_fork_exit(self):
         script = textwrap.dedent("""
             import os
+            import socket
             import sys
 
+            # The child must still reach the report server
+            socket.setdefaulttimeout(0)
             pid = os.fork()
             if pid == 0:
                 sys.exit(0)
@@ -796,6 +856,29 @@ class TestMultiprocessing(CmdlineTmpl):
             check_func=check_func,
             concurrency="multiprocessing",
         )
+
+    def test_process_pool_abnormal_exit(self):
+        # A ProcessPoolExecutor that is never shut down must not hang the exit
+        # when the script ends with an exception
+        script = """
+            from concurrent.futures import ProcessPoolExecutor
+            import sys
+
+            def work():
+                return 42
+
+            if __name__ == "__main__":
+                pool = ProcessPoolExecutor(1)
+                pool.submit(work).result()
+                sys.exit(23)
+        """
+        result = self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            script=script,
+            success=False,
+            check_func=lambda data: self.assertFunctionInEvents(data, "work ("),
+        )
+        self.assertEqual(result.returncode, 23)
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_os_fork_sigmask(self):
