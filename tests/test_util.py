@@ -38,6 +38,7 @@ class TestUtil(BaseTmpl):
         self.assertAlmostEqual(time_str_to_us("600ns"), 0.6)
         self.assertRaises(ValueError, time_str_to_us, "0.0.0")
         self.assertRaises(ValueError, time_str_to_us, "invalid")
+        self.assertRaises(ValueError, time_str_to_us, "1fortnight")
 
     def test_pid_exists(self):
         pid_exists = viztracer.util.pid_exists

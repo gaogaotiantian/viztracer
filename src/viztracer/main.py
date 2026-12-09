@@ -113,7 +113,6 @@ class VizUI:
         )
         parser.add_argument(
             "--min_duration",
-            nargs="?",
             default="0",
             help="minimum duration of function to log",
         )
