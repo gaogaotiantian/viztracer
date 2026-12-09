@@ -124,12 +124,16 @@ class ReportServer:
                 pass
         const_count = len(sel.get_map())
 
-        started = False
+        # The first connection is the main process. Don't print progress until
+        # it has reported: start_process() callers only read our stdout pipe
+        # after that, and a full pipe would block us from accepting children.
+        main_conn = None
+        main_reported = False
         unfinished_children = 0
 
         try:
             while True:
-                if started:
+                if main_reported:
                     if len(sel.get_map()) == const_count:
                         # No active connections
                         break
@@ -149,7 +153,8 @@ class ReportServer:
                         conn, _ = self._socket.accept()
                         sel.register(conn, selectors.EVENT_READ)
                         conn.sendall((self.report_directory + "\n").encode())
-                        started = True
+                        if main_conn is None:
+                            main_conn = conn
                     elif key.fileobj is sys.stdin:
                         # On Unix, we can use stdin to break the loop
                         data = key.fileobj.readline()
@@ -165,6 +170,8 @@ class ReportServer:
                         finally:
                             sel.unregister(key.fileobj)
                             key.fileobj.close()
+                            if key.fileobj is main_conn:
+                                main_reported = True
         except KeyboardInterrupt:
             pass
         finally:
@@ -177,6 +184,10 @@ class ReportServer:
         conn.settimeout(10)
         while d := conn.recv(1 << 20):
             buffer += d
+        if not buffer:
+            # The client closed without a report, e.g. a forked child that
+            # reconnected
+            return
         try:
             data = json.loads(zlib.decompress(buffer).decode().strip())
             if "output_file" in data:
