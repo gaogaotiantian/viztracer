@@ -34,20 +34,6 @@ from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
 
-def _normalize_paths(paths: list[str] | None) -> list[str] | None:
-    # The tracer matches code filenames by prefix. Directories get a trailing
-    # separator so "pkg" does not match "pkgextra/". Both the given and the
-    # absolute path are kept because code filenames can be either.
-    if paths is None:
-        return None
-    ret = []
-    for path in paths:
-        is_dir = path.endswith(("/", os.sep))
-        for p in (path, os.path.abspath(path)):
-            ret.append(os.path.join(p, "") if is_dir or os.path.isdir(p) else p)
-    return list(dict.fromkeys(ret))
-
-
 # This is the interface of the package. Almost all user should use this
 # class for the functions
 class VizTracer(Tracer):
@@ -102,8 +88,8 @@ class VizTracer(Tracer):
         self.process_name = process_name
         self.min_duration = min_duration
 
-        self.include_files = _normalize_paths(include_files)
-        self.exclude_files = _normalize_paths(exclude_files)
+        self.include_files = self._normalize_paths(include_files)
+        self.exclude_files = self._normalize_paths(exclude_files)
 
         # Members of VizTracer object
         self.pid_suffix = pid_suffix
@@ -219,6 +205,21 @@ class VizTracer(Tracer):
             self.__pid_suffix = pid_suffix
         else:
             raise ValueError(f"pid_suffix needs to be a boolean, not {pid_suffix}")
+
+    @staticmethod
+    def _normalize_paths(paths: list[str] | None) -> list[str] | None:
+        # The tracer matches code filenames, which are absolute paths, by
+        # string prefix. Directories get a trailing separator so "pkg" does
+        # not match "pkgextra/".
+        if paths is None:
+            return None
+        ret = []
+        for path in paths:
+            abspath = os.path.abspath(path)
+            if path.endswith(("/", os.sep)) or os.path.isdir(abspath):
+                abspath = os.path.join(abspath, "")
+            ret.append(abspath)
+        return ret
 
     @property
     def init_kwargs(self) -> dict:
