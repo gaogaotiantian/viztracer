@@ -200,12 +200,8 @@ class ReportServer:
                                 signal.SIG_BLOCK, {signal.SIGINT}
                             )
                         try:
-                            self._recv_info(key.fileobj)
-                        except Exception:
-                            pass
+                            self._recv_and_close(sel, key.fileobj)
                         finally:
-                            sel.unregister(key.fileobj)
-                            key.fileobj.close()
                             if key.fileobj is main_conn:
                                 main_reported = True
                             if defer_sigint:
@@ -214,19 +210,22 @@ class ReportServer:
             # Before giving up, pick up the reports that are already readable,
             # e.g. one that finished sending while we were interrupted.
             for key, _ in sel.select(timeout=0):
-                if key.fileobj is self._socket or key.fileobj is sys.stdin:
-                    continue
-                try:
-                    self._recv_info(key.fileobj)
-                except Exception:
-                    pass
-                finally:
-                    sel.unregister(key.fileobj)
-                    key.fileobj.close()
+                if key.fileobj is not self._socket and key.fileobj is not sys.stdin:
+                    self._recv_and_close(sel, key.fileobj)
         finally:
             if self.verbose > 0:
                 same_line_print("")
             sel.close()
+
+    def _recv_and_close(self, sel: selectors.BaseSelector, conn) -> None:
+        try:
+            self._recv_info(conn)
+        except Exception:  # pragma: no cover
+            # The client went away mid-send, e.g. it was killed
+            pass
+        finally:
+            sel.unregister(conn)
+            conn.close()
 
     def _recv_info(self, conn: socket.socket) -> None:
         buffer = bytearray()
