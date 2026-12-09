@@ -646,15 +646,6 @@ class VizUI:
         if not options.log_exit:
             tracer.stop(stop_option="flush_as_finish")
 
-        # issue141 - concurrent.future requires a proper release by executing
-        # threading._threading_atexits or it will deadlock if not explicitly
-        # release the resource in the code
-        # Python 3.9+ has this issue
-        if threading._threading_atexits:  # type: ignore
-            for atexit_call in reversed(threading._threading_atexits):  # type: ignore
-                atexit_call()
-            threading._threading_atexits = []  # type: ignore
-
         return True, None
 
     def _set_sys_path(self, path: str) -> None:
@@ -949,6 +940,12 @@ def main():
             print(err_msg)
             sys.exit(1)
     finally:
+        # Like Python's shutdown, run threading atexits before regular atexits.
+        # Otherwise multiprocessing can join ProcessPoolExecutor workers
+        # before concurrent.futures tells them to stop (issue #141).
+        for atexit_call in reversed(threading._threading_atexits):  # type: ignore
+            atexit_call()
+        threading._threading_atexits = []  # type: ignore
         # The tracer saves the trace in an atexit callback, see register_exit().
         # Run them here because the tracer ignores calls under viztracer's own
         # functions, and --log_exit should trace the atexit callbacks.

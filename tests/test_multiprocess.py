@@ -832,6 +832,29 @@ class TestMultiprocessing(CmdlineTmpl):
             concurrency="multiprocessing",
         )
 
+    def test_process_pool_abnormal_exit(self):
+        # A ProcessPoolExecutor that is never shut down must not hang the exit
+        # when the script ends with an exception
+        script = """
+            from concurrent.futures import ProcessPoolExecutor
+            import sys
+
+            def work():
+                return 42
+
+            if __name__ == "__main__":
+                pool = ProcessPoolExecutor(1)
+                pool.submit(work).result()
+                sys.exit(23)
+        """
+        result = self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            script=script,
+            success=False,
+            check_func=lambda data: self.assertFunctionInEvents(data, "work ("),
+        )
+        self.assertEqual(result.returncode, 23)
+
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_os_fork_sigmask(self):
         # viztracer blocks SIGTERM during fork and must restore the mask after
