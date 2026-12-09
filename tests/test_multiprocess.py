@@ -262,6 +262,31 @@ ok = fork_and_check(True) and ok
 sys.exit(0 if ok else 1)
 """
 
+file_fork_sigmask_threads = """
+import os
+import signal
+import threading
+
+blocked = {}
+
+
+def fork(block):
+    if block:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    for _ in range(100):
+        if (pid := os.fork()) == 0:
+            os._exit(0)
+        os.waitpid(pid, 0)
+    blocked[block] = signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+
+
+t = threading.Thread(target=fork, args=(True,))
+t.start()
+fork(False)
+t.join()
+assert blocked == {True: True, False: False}, blocked
+"""
+
 file_terminate_after_start = """
 import multiprocessing
 import sys
@@ -862,6 +887,15 @@ class TestMultiprocessing(CmdlineTmpl):
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
             script=file_fork_sigmask,
+        )
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_os_fork_sigmask_threads(self):
+        # Threads forking at the same time must each keep their own mask
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=file_fork_sigmask_threads,
         )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
