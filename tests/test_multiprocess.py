@@ -421,6 +421,34 @@ class TestSubprocess(CmdlineTmpl):
                 check_func=lambda data: self.assertSubprocessName("python -c", data),
             )
 
+    def test_bytes_args(self):
+        script = textwrap.dedent("""
+            import os
+            import pathlib
+            import subprocess
+            import sys
+            subprocess.run([pathlib.Path(sys.executable), "-c", "pass"], check=True)
+            subprocess.run([os.fsencode(sys.executable), b"-c", b"pass"], check=True)
+            subprocess.run([sys.executable, b"-c", "pass"], check=True)
+            try:
+                subprocess.run([object()])
+            except TypeError:
+                pass
+        """)
+
+        def check_func(data):
+            pids = {entry["pid"] for entry in data["traceEvents"]}
+            self.assertEqual(len(pids), 4)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, "result.json")
+            self.template(
+                ["viztracer", "-o", output_path, "cmdline_test.py"],
+                expected_output_file=output_path,
+                script=script,
+                check_func=check_func,
+            )
+
     def test_python_entries(self):
         script = textwrap.dedent("""
             import subprocess
