@@ -206,15 +206,12 @@ def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
         # This is the callback specifically for multiprocessing
         # We have to re-register exit handler here because multiprocessing clears it
         # We also want to reset the stack so it believes the current frame is the root
-        if tracer._report_connect_failed:
-            # The os-level after-fork hook already gave up on tracing
-            return
-
         tracer.register_exit()
         tracer.clear()
         tracer.reset_stack()
 
-        if not tracer.connect_report_server():
+        # Don't retry (and warn again) if the os-level after-fork hook failed
+        if tracer._report_connect_failed or not tracer.connect_report_server():
             # The report server is unreachable. Run this process untraced
             tracer.stop()
             return

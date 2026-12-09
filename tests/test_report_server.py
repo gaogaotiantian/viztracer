@@ -5,10 +5,12 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 import warnings
@@ -109,19 +111,59 @@ class TestReportServer(CmdlineTmpl):
     def test_unreachable_report_server(self):
         # If the report server is unreachable, the program should run untraced
         # instead of raising, and stop()/save() should not warn or crash
-        port = get_free_port()
-        tracer = VizTracer(
-            report_endpoint=f"127.0.0.1:{port}", ignore_multiprocess=False, verbose=0
+        with socket.create_server(("127.0.0.1", 0)) as closing_server:
+            # Accepts the connection but closes it before the greeting
+            threading.Thread(target=lambda: closing_server.accept()[0].close()).start()
+            for port in (get_free_port(), closing_server.getsockname()[1]):
+                with self.subTest(port=port):
+                    tracer = VizTracer(
+                        report_endpoint=f"127.0.0.1:{port}",
+                        ignore_multiprocess=False,
+                        verbose=0,
+                    )
+                    with warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter("always")
+                        tracer.start()
+                        tracer.stop()
+                        tracer.save()
+                    self.assertFalse(tracer.enable)
+                    self.assertEqual(caught, [])
+
+    @unittest.skipIf(sys.platform == "win32", "fork is not available on Windows")
+    def test_report_server_down_before_fork(self):
+        # A forked child should still run if it can't reconnect to the report server
+        script = textwrap.dedent(f"""
+            import multiprocessing
+            import os
+            import sys
+            from viztracer import get_tracer
+
+            def child():
+                print("child ran", flush=True)
+
+            # Forked children reconnect to this endpoint, but nothing listens on it
+            get_tracer().report_endpoint = "127.0.0.1:{get_free_port()}"
+
+            if (pid := os.fork()) == 0:
+                child()
+                sys.exit(3)
+            print("os child exit", os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+
+            p = multiprocessing.get_context("fork").Process(target=child)
+            p.start()
+            p.join()
+            print("mp child exit", p.exitcode)
+        """)
+        result = self.template(
+            ["viztracer", "cmdline_test.py"],
+            script=script,
+            expected_stderr="failed to connect to the report server",
+            concurrency="multiprocessing",
         )
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            tracer.start()
-            tracer.stop()
-            tracer.save()
-        self.assertFalse(
-            any(issubclass(w.category, RuntimeWarning) for w in caught),
-            [str(w.message) for w in caught],
-        )
+        stdout = result.stdout.decode()
+        self.assertEqual(stdout.count("child ran"), 2)
+        self.assertIn("os child exit 3", stdout)
+        self.assertIn("mp child exit 0", stdout)
 
     def test_report_server_env_variable(self):
         with tempfile.TemporaryDirectory() as tmpdir:
