@@ -208,9 +208,17 @@ class VizTracer(Tracer):
 
     @staticmethod
     def _normalize_paths(paths: list[str] | None) -> list[str] | None:
-        # The tracer matches code filenames, which are absolute paths, by
-        # string prefix. Directories get a trailing separator so "pkg" does
-        # not match "pkgextra/".
+        """
+        Convert include_files/exclude_files entries to absolute paths that the
+        tracer can match against code filenames by string prefix. Directories
+        get a trailing separator so "pkg" does not match "pkgextra/mod.py".
+
+        With cwd /proj, where /proj/src is a directory:
+            "./src"        -> "/proj/src/"     (existing directory)
+            "build/"       -> "/proj/build/"   (trailing separator, may not exist)
+            "main.py"      -> "/proj/main.py"  (file)
+            "/abs/pkg.py"  -> "/abs/pkg.py"    (already absolute)
+        """
         if paths is None:
             return None
         ret = []
