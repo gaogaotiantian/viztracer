@@ -38,11 +38,12 @@ def ignore_function(
                 t = get_tracer()
                 if not t:
                     raise NameError("ignore_function only works with global tracer")
-            t.pause()
+            paused = t.pause()
             try:
                 return func(*args, **kwargs)
             finally:
-                t.resume()
+                if paused:
+                    t.resume()
 
         return ignore_wrapper
 

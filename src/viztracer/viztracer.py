@@ -680,14 +680,15 @@ class VizTracer(Tracer):
         self.system_print = builtins.print
 
         def new_print(*args, **kwargs):
-            self.pause()
+            paused = self.pause()
             try:
                 file = io.StringIO()
                 kwargs["file"] = file
                 self.system_print(*args, **kwargs)
                 self.add_instant(f"print - {file.getvalue()}")
             finally:
-                self.resume()
+                if paused:
+                    self.resume()
 
         builtins.print = new_print
 
