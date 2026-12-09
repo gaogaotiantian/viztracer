@@ -74,15 +74,17 @@ fprint_escape_char(FILE* fptr, Py_UCS4 ch)
 static void
 fprint_escape(FILE* fptr, const char* s, Py_ssize_t size)
 {
+    // Write the runs that need no escaping in one go, fputc() per byte is slow
+    const char* start = s;
     for (Py_ssize_t i = 0; i < size; i++) {
         unsigned char c = (unsigned char)s[i];
         if (c < 0x20 || c == '"' || c == '\\') {
+            fwrite(start, 1, s + i - start, fptr);
             fprint_escape_char(fptr, c);
-        } else {
-            // ASCII characters and UTF-8 bytes >= 0x80 can be copied
-            fputc(c, fptr);
+            start = s + i + 1;
         }
     }
+    fwrite(start, 1, s + size - start, fptr);
 }
 
 // Write the content of a Python string as JSON, without the surrounding
