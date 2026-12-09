@@ -918,19 +918,17 @@ def main():
         print(err_msg)
         sys.exit(1)
     try:
-        try:
-            success, err_msg = ui.run()
-            if not success:
-                print(err_msg)
-                sys.exit(1)
-        finally:
-            # Like Python's shutdown, run threading atexits before regular atexits.
-            # Otherwise multiprocessing can join ProcessPoolExecutor workers
-            # before concurrent.futures tells them to stop (issue #141).
-            for atexit_call in reversed(threading._threading_atexits):  # type: ignore
-                atexit_call()
-            threading._threading_atexits = []  # type: ignore
+        success, err_msg = ui.run()
+        if not success:
+            print(err_msg)
+            sys.exit(1)
     finally:
+        # Like Python's shutdown, run threading atexits before regular atexits.
+        # Otherwise multiprocessing can join ProcessPoolExecutor workers
+        # before concurrent.futures tells them to stop (issue #141).
+        for atexit_call in reversed(threading._threading_atexits):  # type: ignore
+            atexit_call()
+        threading._threading_atexits = []  # type: ignore
         # The tracer saves the trace in an atexit callback, see register_exit().
         # Run them here because the tracer ignores calls under viztracer's own
         # functions, and --log_exit should trace the atexit callbacks.
