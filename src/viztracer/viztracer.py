@@ -330,9 +330,10 @@ class VizTracer(Tracer):
 
     def shield_ignore(self, func: Callable, *args, **kwargs):
         prev_ignore_stack = self.setignorestackcounter(0)
-        res = func(*args, **kwargs)
-        self.setignorestackcounter(prev_ignore_stack)
-        return res
+        try:
+            return func(*args, **kwargs)
+        finally:
+            self.setignorestackcounter(prev_ignore_stack)
 
     def set_afterfork(self, callback: Callable, *args, **kwargs) -> None:
         self._afterfork_cb = callback
