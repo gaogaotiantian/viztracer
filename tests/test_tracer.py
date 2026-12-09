@@ -152,6 +152,28 @@ class TestTracerFilter(BaseTmpl):
         entries = tracer.parse()
         self.assertEqual(entries, 177)
 
+    def test_include_exclude_dir_prefix(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ns = {}
+            for name in ("pkg", "pkgextra"):
+                os.mkdir(os.path.join(tmpdir, name))
+                filename = os.path.join(tmpdir, name, "f.py")
+                exec(compile(f"def {name}(): pass", filename, "exec"), ns)
+            pkg = os.path.join(tmpdir, "pkg")
+            for kwargs, expected in (
+                ({"include_files": [pkg]}, {"pkg"}),
+                ({"exclude_files": [pkg]}, {"pkgextra"}),
+            ):
+                tracer = VizTracer(verbose=0, **kwargs)
+                tracer.start()
+                ns["pkg"]()
+                ns["pkgextra"]()
+                tracer.stop()
+                tracer.parse()
+                events = tracer.data["traceEvents"]
+                names = {e["name"].split()[0] for e in events if e["ph"] == "X"}
+                self.assertEqual(names, expected)
+
     def test_include_exclude_exception(self):
         tracer = VizTracer(exclude_files=["./src/"], include_files=["./"])
         with self.assertRaises(Exception):

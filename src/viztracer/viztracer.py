@@ -88,19 +88,8 @@ class VizTracer(Tracer):
         self.process_name = process_name
         self.min_duration = min_duration
 
-        if include_files is None:
-            self.include_files = include_files
-        else:
-            self.include_files = include_files[:] + [
-                os.path.abspath(f) for f in include_files if not f.startswith("/")
-            ]
-
-        if exclude_files is None:
-            self.exclude_files = exclude_files
-        else:
-            self.exclude_files = exclude_files[:] + [
-                os.path.abspath(f) for f in exclude_files if not f.startswith("/")
-            ]
+        self.include_files = self._normalize_paths(include_files)
+        self.exclude_files = self._normalize_paths(exclude_files)
 
         # Members of VizTracer object
         self.pid_suffix = pid_suffix
@@ -216,6 +205,29 @@ class VizTracer(Tracer):
             self.__pid_suffix = pid_suffix
         else:
             raise ValueError(f"pid_suffix needs to be a boolean, not {pid_suffix}")
+
+    @staticmethod
+    def _normalize_paths(paths: list[str] | None) -> list[str] | None:
+        """
+        Convert include_files/exclude_files entries to absolute paths that the
+        tracer can match against code filenames by string prefix. Directories
+        get a trailing separator so "pkg" does not match "pkgextra/mod.py".
+
+        With cwd /proj, where /proj/src is a directory:
+            "./src"        -> "/proj/src/"     (existing directory)
+            "build/"       -> "/proj/build/"   (trailing separator, may not exist)
+            "main.py"      -> "/proj/main.py"  (file)
+            "/abs/pkg.py"  -> "/abs/pkg.py"    (already absolute)
+        """
+        if paths is None:
+            return None
+        ret = []
+        for path in paths:
+            abspath = os.path.abspath(path)
+            if path.endswith(("/", os.sep)) or os.path.isdir(abspath):
+                abspath = os.path.join(abspath, "")
+            ret.append(abspath)
+        return ret
 
     @property
     def init_kwargs(self) -> dict:
