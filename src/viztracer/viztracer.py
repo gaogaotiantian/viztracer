@@ -121,6 +121,9 @@ class VizTracer(Tracer):
 
         # Members for the collected data
         self.enable = False
+        # start() was called without a matching stop(), the tracer itself is
+        # only enabled outside of log_sparse
+        self._started = False
         self.parsed = False
         self.tracer_entries = tracer_entries
         self.data: dict[str, Any] = {}
@@ -341,58 +344,72 @@ class VizTracer(Tracer):
         self._afterfork_kwargs = kwargs
 
     def start(self) -> None:
-        if not self.enable:
-            self.parsed = False
-            if self.log_torch:
-                from torch.profiler import profile, supported_activities  # type: ignore
-
-                self.torch_profile = profile(
-                    activities=supported_activities()
-                ).__enter__()
-                self.torch_base_times = [(time.time_ns(), self.get_base_time())]
-            if self.log_print:
-                self.overload_print()
+        if not self._started:
             if self.include_files is not None and self.exclude_files is not None:
                 raise Exception(
                     "include_files and exclude_files can't be both specified!"
                 )
+            self._started = True
+            try:
+                self.parsed = False
+                if self.log_torch:
+                    from torch.profiler import profile, supported_activities  # type: ignore
 
-            if not self.ignore_multiprocess or self.report_endpoint is not None:
-                # Multiprocess mode, we need report endpoint and report server
-                if self.report_endpoint is None:
-                    self.report_server_process, self.report_endpoint = (
-                        ReportServer.start_process(
-                            output_file=self.output_file,
-                            minimize_memory=self.minimize_memory,
-                            verbose=self.verbose,
-                            report_endpoint="|append_newline",
+                    self.torch_profile = profile(
+                        activities=supported_activities()
+                    ).__enter__()
+                    self.torch_base_times = [(time.time_ns(), self.get_base_time())]
+                if self.log_print:
+                    self.overload_print()
+
+                if not self.ignore_multiprocess or self.report_endpoint is not None:
+                    # Multiprocess mode, we need report endpoint and report server
+                    if self.report_endpoint is None:
+                        self.report_server_process, self.report_endpoint = (
+                            ReportServer.start_process(
+                                output_file=self.output_file,
+                                minimize_memory=self.minimize_memory,
+                                verbose=self.verbose,
+                                report_endpoint="|append_newline",
+                            )
                         )
-                    )
 
-                if self.report_socket_file is None:
-                    self.connect_report_server()
+                    if self.report_socket_file is None:
+                        self.connect_report_server()
 
-                if not self.ignore_multiprocess:
-                    install_all_hooks(self)
+                    if not self.ignore_multiprocess:
+                        install_all_hooks(self)
 
-            self._plugin_manager.event("pre-start")
-            if not self.log_sparse:
-                self.enable = True
-                super().start()
+                self._plugin_manager.event("pre-start")
+                if not self.log_sparse:
+                    self._start()
+            except BaseException:
+                # Undo the partial setup, so start() can be retried
+                self.stop()
+                raise
 
     def stop(self, stop_option: str | None = None) -> None:
         if self.enable:
+            self._stop(stop_option)
+        if self._started:
+            self._started = False
             if self.log_print:
                 self.restore_print()
-            if not self.log_sparse:
-                self.enable = False
-                super().stop(stop_option)
             if self.torch_profile is not None:
                 self.torch_profile.__exit__(None, None, None)
                 self.torch_base_times.append((time.time_ns(), self.get_base_time()))
             self._plugin_manager.event("post-stop")
             if not self.ignore_multiprocess:
                 uninstall_all_hooks()
+
+    def _start(self) -> None:
+        # Only start the tracer, start() also sets up the tracing session
+        self.enable = True
+        super().start()
+
+    def _stop(self, stop_option: str | None = None) -> None:
+        self.enable = False
+        super().stop(stop_option)
 
     def parse(self) -> int:
         # parse() is also performance sensitive. We could have a lot of entries
@@ -522,7 +539,7 @@ class VizTracer(Tracer):
 
         enabled = False
 
-        if self.enable:
+        if self._started:
             enabled = True
             self.stop()
 

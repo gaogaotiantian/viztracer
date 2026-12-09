@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
+import builtins
 import io
 from contextlib import redirect_stdout
 
@@ -72,6 +73,22 @@ class TestVizPlugin(CmdlineTmpl):
         with self.assertRaises(VizPluginError):
             with VizTracer(plugins=[pl], verbose=0):
                 _ = []
+
+    def test_pre_start_error(self):
+        class BrokenPlugin(MyPlugin):
+            def message(self, m_type, payload):
+                if m_type == "event" and payload["when"] == "pre-start":
+                    raise RuntimeError("pre-start failed")
+                return super().message(m_type, payload)
+
+        system_print = builtins.print
+        tracer = VizTracer(plugins=[BrokenPlugin()], log_print=True, verbose=0)
+        # A failed start() is undone, so print is restored and a retry runs again
+        for _ in range(2):
+            with self.assertRaises(RuntimeError):
+                with tracer:
+                    pass
+            self.assertIs(builtins.print, system_print)
 
     def test_version(self):
         pl = MyPluginFuture()

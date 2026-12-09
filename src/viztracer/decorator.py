@@ -116,17 +116,20 @@ def _log_sparse_wrapper(
             return func(*args, **kwargs)
         assert isinstance(local_tracer, VizTracer)
 
-        if local_tracer.log_sparse and not local_tracer.enable:
+        if (
+            local_tracer.log_sparse
+            and local_tracer._started
+            and not local_tracer.enable
+        ):
             if stack_depth > 0:
                 orig_max_stack_depth = local_tracer.max_stack_depth
                 local_tracer.max_stack_depth = stack_depth
-                local_tracer.log_sparse = False
+                # Only trace this call, not the whole tracing session
+                local_tracer._start()
                 try:
-                    local_tracer.start()
                     return func(*args, **kwargs)
                 finally:
-                    local_tracer.stop()
-                    local_tracer.log_sparse = True
+                    local_tracer._stop()
                     local_tracer.max_stack_depth = orig_max_stack_depth
             else:
                 start = local_tracer.getts()
