@@ -173,6 +173,63 @@ class TestReportServer(CmdlineTmpl):
 
             self.assertEqual(0, report_server_proc.returncode)
 
+    def test_script_stdin(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # A blank line used to make the report server quit
+            result = subprocess.run(
+                cmd_with_coverage(
+                    [
+                        "viztracer",
+                        "-o",
+                        f"{tmpdir}/result.json",
+                        "-c",
+                        "import sys; print(repr(sys.stdin.read()))",
+                    ]
+                ),
+                input="\nhello\n",
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(repr("\nhello\n"), result.stdout)
+            self.assertTrue(os.path.exists(f"{tmpdir}/result.json"))
+
+    def test_report_server_stdin_eof(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            endpoint = f"127.0.0.1:{get_free_port()}"
+            server_proc = subprocess.Popen(
+                cmd_with_coverage(
+                    [
+                        "viztracer",
+                        "--report_server",
+                        endpoint,
+                        "-o",
+                        f"{tmpdir}/result.json",
+                    ]
+                ),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            server_proc.stdout.readline()  # Read the starting line
+            # The server should ignore stdin at EOF and keep collecting
+            server_proc.stdin.close()
+
+            subprocess.run(
+                cmd_with_coverage(
+                    ["viztracer", "--report_endpoint", endpoint, "-c", "pass"]
+                ),
+                capture_output=True,
+                timeout=60,
+            )
+            server_proc.wait(timeout=60)
+            server_proc.stdout.close()
+
+            self.assertEqual(server_proc.returncode, 0)
+            self.assertFileExists(f"{tmpdir}/result.json")
+
     def test_invalid_report_server_argument(self):
         for arg in ["invalid_endpoint", "|invalid_config", "127.0.0.1"]:
             cmd = cmd_with_coverage(
