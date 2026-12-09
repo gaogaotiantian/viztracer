@@ -112,6 +112,7 @@ Log Function Arguments
 
 You can log every function's arguments as ``string``, aka their ``__repr__``. The arguments will be stored in each python function entry 
 under ``args["func_args"]``. You can overwrite the object's ``__repr__`` function to log the object as you need.
+An argument that was deleted from the function, like with ``del x``, is logged as ``<NULL>``.
 
 You can enable this feature in command line or using inline. 
 
@@ -132,6 +133,7 @@ Log Function Return Value
 
 VizTracer can log every function's return value as ``string``, aka it's ``__repr__``. The return value will be stored in each python function entry 
 under ``args["return_value"]``. You can overwrite the object's ``__repr__`` function to log the object as you need.
+A function that exits with an exception has no return value logged.
 
 You can enable this feature in command line or using inline. 
 

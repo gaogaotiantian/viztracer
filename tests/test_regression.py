@@ -2,6 +2,8 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
+import asyncio
+import gc
 import multiprocessing
 import os
 import signal
@@ -9,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import weakref
 
 import viztracer
 from viztracer import VizTracer, ignore_function
@@ -77,6 +80,45 @@ class TestSegFaultRegression(BaseTmpl):
             pass
         tracer.stop()
         tracer.clear()
+
+
+class TestAsyncTaskLifetime(BaseTmpl):
+    def test_finished_task_is_collectable(self):
+        class TaskName(str):
+            pass
+
+        class Task(asyncio.Task):
+            def get_name(self):
+                # A task name can hold a reference back to its task.
+                name = TaskName("task")
+                name.task = self
+                return name
+
+        for stop_in_task in (False, True):
+            for load in (False, True):
+                with self.subTest(stop_in_task=stop_in_task, load=load):
+                    tracer = VizTracer(log_async=True, verbose=0)
+
+                    async def task():
+                        await asyncio.sleep(0)
+                        if stop_in_task:
+                            tracer.stop()
+
+                    async def main():
+                        t = Task(task())
+                        ref = weakref.ref(t)
+                        await t
+                        return ref
+
+                    tracer.start()
+                    ref = asyncio.run(main())
+                    tracer.stop()
+                    if load:
+                        tracer.load()
+                    else:
+                        tracer.clear()
+                    gc.collect()
+                    self.assertIsNone(ref())
 
 
 class TestFunctionArg(BaseTmpl):

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest.mock
+import urllib.error
 import urllib.request
 import webbrowser
 
@@ -428,6 +429,29 @@ class TestViewer(CmdlineTmpl):
             self.assertEqual(resp.url, f"{v.url(1)}/")
             resp = urllib.request.urlopen(f"{v.url()}/old.json")
             self.assertEqual(resp.url, f"{v.url(2)}/")
+
+    @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
+    def test_directory_paths(self):
+        trace = {"traceEvents": []}
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            served_dir = os.path.join(tmp_dir, "served")
+            os.mkdir(served_dir)
+            for path in ("outside.json", "served/a%20b.json"):
+                with open(os.path.join(tmp_dir, path), "w") as f:
+                    json.dump(trace, f)
+            os.symlink(tmp_dir, os.path.join(served_dir, "up"))
+            os.symlink(
+                os.path.join(tmp_dir, "outside.json"),
+                os.path.join(served_dir, "link.json"),
+            )
+            with Viewer(served_dir) as v:
+                for path in ("/../outside.json", "/link.json", "/up/", "/nope.json"):
+                    with self.assertRaises(urllib.error.HTTPError) as cm:
+                        urllib.request.urlopen(f"{v.url()}{path}")
+                    self.assertEqual(cm.exception.code, 404)
+                resp = urllib.request.urlopen(f"{v.url()}/a%2520b.json")
+                resp = urllib.request.urlopen(f"{resp.url}localtrace")
+                self.assertEqual(json.loads(resp.read()), trace)
 
     @unittest.skipIf(
         sys.platform in ("darwin", "win32"),

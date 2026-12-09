@@ -141,12 +141,16 @@ log_func_args(struct FunctionNode* node, PyFrameObject* frame, PyObject* log_fun
     while (idx < name_length) {
         // Borrowed
         PyObject* name = PyTuple_GET_ITEM(names, idx);
+        PyObject* value = PyDict_GetItem(locals, name);
         PyObject* repr = NULL;
         // New
-        if (log_func_repr) {
-            repr = PyObject_CallOneArg(log_func_repr, PyDict_GetItem(locals, name));
+        if (!value) {
+            // The argument was deleted, like `del x` in the function body
+            repr = PyUnicode_FromString("<NULL>");
+        } else if (log_func_repr) {
+            repr = PyObject_CallOneArg(log_func_repr, value);
         } else {
-            repr = PyObject_Repr(PyDict_GetItem(locals, name));
+            repr = PyObject_Repr(value);
         }
         if (!repr) {
             repr = PyUnicode_FromString("Not Displayable");
@@ -472,7 +476,11 @@ snaptrace_atfork_child(void)
 {
     // Only the forking thread survives a fork. The world is stopped before
     // fork(), but other threads can be parked inside a callback, and they
-    // would never lower in_callback in the child.
+    // would never lower in_callback in the child. Another thread may also hold
+    // snaptrace_mutex at fork time, and the child would wait on it forever.
+#ifdef Py_GIL_DISABLED
+    snaptrace_mutex = (PyMutex){0};
+#endif
     if (curr_tracer) {
         struct MetadataNode* node = curr_tracer->metadata_head;
         while (node) {
@@ -621,21 +629,27 @@ tracer_pycall_callback(TracerObject* self, PyCodeObject* code)
     if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC) &&
             info->curr_task == NULL &&
             (code->co_flags & CO_COROUTINE) != 0) {
-        PyObject* curr_task = Py_None;
+        PyObject* curr_task = NULL;
         info->paused = 1;
         for (size_t i = 0; i < sizeof(curr_task_getters)/sizeof(curr_task_getters[0]); i++) {
             if (curr_task_getters[i] != NULL) {
                 curr_task = PyObject_CallNoArgs(curr_task_getters[i]);
                 if (!curr_task) {
                     PyErr_Clear();  // RuntimeError, probably
-                    curr_task = Py_None;
                 } else if (curr_task != Py_None) {
                     break;  // got a valid task
+                } else {
+                    Py_CLEAR(curr_task);
                 }
             }
         }
         info->paused = 0;
-        info->curr_task = Py_NewRef(curr_task);
+        // The task getter can release the GIL while another thread stops us.
+        if (!is_collecting(self)) {
+            Py_XDECREF(curr_task);
+            return 0;
+        }
+        info->curr_task = curr_task ? curr_task : Py_NewRef(Py_None);
         info->curr_task_frame = (PyFrameObject*)Py_NewRef(PyEval_GetFrame());
     }
 
@@ -690,9 +704,6 @@ tracer_ccall_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
     info->stack_top = info->stack_top->next;
     info->stack_top->ts = get_ts();
     info->stack_top->func = Py_NewRef(arg);
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_FUNCTION_ARGS)) {
-        log_func_args(info->stack_top, PyEval_GetFrame(), self->log_func_repr);
-    }
 
     info->curr_stack_depth += 1;
 
@@ -736,7 +747,8 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
             }
 
             PyObject* retval = NULL;
-            if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE)) {
+            // arg is NULL if the function exits with an exception
+            if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE) && arg) {
                 // The repr can run Python code that calls stop(), which flushes
                 // this stack
                 if (self->log_func_repr) {
@@ -1033,7 +1045,7 @@ _pystart_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
 }
 
 static PyObject*
-_pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+pyreturn_callback(PyObject* callback, PyCodeObject* code, PyObject* arg)
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     struct ThreadInfo* info = NULL;
@@ -1044,14 +1056,26 @@ _pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyO
     if (!entered) {
         Py_RETURN_NONE;
     }
-    PyCodeObject* code = (PyCodeObject*)args[0];
-    PyObject* arg = args[2];
     int ret = tracer_pyreturn_callback(self, code, arg);
     callback_exit(info);
     if (ret != 0) {
         return NULL;
     }
     Py_RETURN_NONE;
+}
+
+static PyObject*
+_pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    return pyreturn_callback(callback, (PyCodeObject*)args[0], args[2]);
+}
+
+static PyObject*
+_pyunwind_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    // args[2] is the exception, not a return value. Match PyTrace_RETURN,
+    // which passes NULL when the function exits with an exception.
+    return pyreturn_callback(callback, (PyCodeObject*)args[0], NULL);
 }
 
 static PyObject*
@@ -1150,7 +1174,7 @@ static struct {
     {PY_MONITORING_EVENT_PY_THROW, _pystart_callback},
     {PY_MONITORING_EVENT_PY_RETURN, _pyreturn_callback},
     {PY_MONITORING_EVENT_PY_YIELD, _pyreturn_callback},
-    {PY_MONITORING_EVENT_PY_UNWIND, _pyreturn_callback},
+    {PY_MONITORING_EVENT_PY_UNWIND, _pyunwind_callback},
     {PY_MONITORING_EVENT_CALL, _ccall_callback},
     {PY_MONITORING_EVENT_C_RETURN, _creturn_callback},
     {PY_MONITORING_EVENT_C_RAISE, _creturn_callback},
@@ -1302,6 +1326,12 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
             continue;
         }
 
+        // Detach both references while the thread info is protected. A
+        // finalizer can suspend the critical section and allow it to be freed.
+        PyObject* curr_task = info->curr_task;
+        PyFrameObject* curr_task_frame = info->curr_task_frame;
+        info->curr_task = NULL;
+        info->curr_task_frame = NULL;
         struct FunctionNode* func_node = info->stack_top;
 
         while (func_node->prev && info->curr_stack_depth > 0) {
@@ -1359,6 +1389,8 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
         }
         info->stack_top = func_node;
         meta_node = meta_node->next;
+        Py_XDECREF(curr_task);
+        Py_XDECREF(curr_task_frame);
     }
 
     SNAPTRACE_THREAD_PROTECT_END();
@@ -1459,10 +1491,11 @@ tracer_pause(TracerObject* self, PyObject* Py_UNUSED(unused))
 #else
             PyEval_SetProfile(NULL, NULL);
 #endif
+            Py_RETURN_TRUE;
         }
     }
 
-    Py_RETURN_NONE;
+    Py_RETURN_FALSE;
 }
 
 static PyObject*
@@ -1489,6 +1522,26 @@ tracer_resume(TracerObject* self, PyObject* Py_UNUSED(unused))
     }
 
     Py_RETURN_NONE;
+}
+
+static PyObject*
+get_asyncio_task_name(PyObject* task)
+{
+    // Return the task's name as a str, or "Task" if it can't be retrieved.
+    // asyncio tasks have get_name(), trio tasks have name
+    PyObject* name = PyObject_CallMethod(task, "get_name", NULL);
+    if (name == NULL) {
+        PyErr_Clear();
+        name = PyObject_GetAttrString(task, "name");
+    }
+    if (name != NULL && !PyUnicode_Check(name)) {
+        Py_SETREF(name, PyObject_Str(name));
+    }
+    if (name == NULL) {
+        PyErr_Clear();
+        name = PyUnicode_FromString("Task");
+    }
+    return name;
 }
 
 static PyObject*
@@ -1635,16 +1688,7 @@ tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
                 PyObject* task_id = PyLong_FromUnsignedLongLong(((uintptr_t)curr->data.fee.asyncio_task) & 0xffffff);
                 PyDict_SetItem(dict, key_tid, task_id);
                 if (!PyDict_Contains(task_dict, task_id)) {
-                    PyObject* task_name = NULL;
-                    if (PyObject_HasAttrString(curr->data.fee.asyncio_task, "get_name")) {
-                        PyObject* task_name_method = PyObject_GetAttrString(curr->data.fee.asyncio_task, "get_name");
-                        task_name = PyObject_CallNoArgs(task_name_method);
-                        Py_DECREF(task_name_method);
-                    } else if (PyObject_HasAttrString(curr->data.fee.asyncio_task, "name")) {
-                        task_name = PyObject_GetAttrString(curr->data.fee.asyncio_task, "name");
-                    } else {
-                        task_name = PyUnicode_FromString("Task");
-                    }
+                    PyObject* task_name = get_asyncio_task_name(curr->data.fee.asyncio_task);
                     PyDict_SetItem(task_dict, task_id, task_name);
                     Py_DECREF(task_name);
                 }
@@ -1738,7 +1782,7 @@ tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
         }
     }
 
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
+    if (task_dict) {
         Py_ssize_t pos = 0;
         PyObject* key = NULL;
         PyObject* value = NULL;
@@ -1757,7 +1801,9 @@ tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
             PyDict_SetItem(dict, key_args, args);
             Py_DECREF(args);
             PyList_Append(lst, dict);
+            Py_DECREF(dict);
         }
+        Py_DECREF(task_dict);
     }
 
     verbose_printf(self, 1, "Loading finish                                        \n");
@@ -1880,16 +1926,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
                 tid = (unsigned long)(((uintptr_t)curr->data.fee.asyncio_task) & 0xffffff);
                 PyObject* task_id = PyLong_FromLong(tid);
                 if (!PyDict_Contains(task_dict, task_id)) {
-                    PyObject* task_name = NULL;
-                    if (PyObject_HasAttrString(curr->data.fee.asyncio_task, "get_name")) {
-                        PyObject* task_name_method = PyObject_GetAttrString(curr->data.fee.asyncio_task, "get_name");
-                        task_name = PyObject_CallNoArgs(task_name_method);
-                        Py_DECREF(task_name_method);
-                    } else if (PyObject_HasAttrString(curr->data.fee.asyncio_task, "name")) {
-                        task_name = PyObject_GetAttrString(curr->data.fee.asyncio_task, "name");
-                    } else {
-                        task_name = PyUnicode_FromString("Task");
-                    }
+                    PyObject* task_name = get_asyncio_task_name(curr->data.fee.asyncio_task);
                     PyDict_SetItem(task_dict, task_id, task_name);
                     Py_DECREF(task_name);
                 }
@@ -1984,7 +2021,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
         }
     }
 
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
+    if (task_dict) {
         Py_ssize_t pos = 0;
         PyObject* key = NULL;
         PyObject* value = NULL;

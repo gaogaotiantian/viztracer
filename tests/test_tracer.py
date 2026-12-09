@@ -1,6 +1,7 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
+import asyncio
 import json
 import os
 import tempfile
@@ -210,6 +211,30 @@ class TestTracerFeature(BaseTmpl):
         events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
         self.assertTrue("args" in events[0] and "return_value" in events[0]["args"])
 
+    def test_log_func_retval_exception(self):
+        def func(fail):
+            if fail:
+                raise ValueError
+
+        for log_func_repr, retval in (
+            (None, "None"),
+            (lambda obj: "deadbeef", "deadbeef"),
+        ):
+            with self.subTest(log_func_repr=log_func_repr):
+                tracer = VizTracer(log_func_retval=True, log_func_repr=log_func_repr)
+                tracer.start()
+                func(False)
+                with self.assertRaises(ValueError):
+                    func(True)
+                tracer.stop()
+                tracer.parse()
+                args = [
+                    e.get("args")
+                    for e in tracer.data["traceEvents"]
+                    if "<locals>.func" in e["name"]
+                ]
+                self.assertEqual(args, [{"return_value": retval}, None])
+
     def test_log_func_args(self):
         tracer = VizTracer(log_func_args=True)
         tracer.start()
@@ -234,6 +259,40 @@ class TestTracerFeature(BaseTmpl):
             and "func_args" in events[0]["args"]
             and events[0]["args"]["func_args"]["n"] == "deadbeef"
         )
+
+    def test_log_func_args_c_call(self):
+        # C calls don't log arguments, so they shouldn't repr the caller's
+        def f(x):
+            len([])
+
+        arg = object()
+        reprs = []
+        tracer = VizTracer(
+            log_func_args=True, log_func_repr=lambda obj: reprs.append(obj) or ""
+        )
+        tracer.start()
+        f(arg)
+        tracer.stop()
+        self.assertEqual(reprs.count(arg), 1)
+
+    def test_log_func_args_deleted(self):
+        def gen(x):
+            del x
+            yield
+
+        for log_func_repr in (None, lambda obj: "deadbeef"):
+            with self.subTest(log_func_repr=log_func_repr):
+                tracer = VizTracer(log_func_args=True, log_func_repr=log_func_repr)
+                tracer.start()
+                list(gen(1))
+                tracer.stop()
+                tracer.parse()
+                func_args = [
+                    e["args"]["func_args"]["x"]
+                    for e in tracer.data["traceEvents"]
+                    if "<locals>.gen" in e["name"]
+                ]
+                self.assertEqual(func_args[1:], ["<NULL>"])
 
     def test_log_gc(self):
         import gc
@@ -295,3 +354,36 @@ class TestTracerFeature(BaseTmpl):
         tracer.stop()
         tracer.parse()
         self.assertEventNumber(tracer.data, 1)
+
+    def test_log_async_task_name(self):
+        class NoNameTask(asyncio.Task):
+            def get_name(self):
+                raise RuntimeError("no name")
+
+        class IntNameTask(asyncio.Task):
+            def get_name(self):
+                return 42
+
+        async def main():
+            await NoNameTask(asyncio.sleep(0))
+            await IntNameTask(asyncio.sleep(0))
+
+        def task_names(events):
+            return {e["args"]["name"] for e in events if e["name"] == "thread_name"}
+
+        tracer = VizTracer(log_async=True, verbose=0)
+        tracer.start()
+        asyncio.run(main())
+        tracer.parse()
+        self.assertLessEqual({"Task", "42"}, task_names(tracer.data["traceEvents"]))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, "result.json")
+            tracer = VizTracer(log_async=True, verbose=0, dump_raw=True)
+            tracer.start()
+            asyncio.run(main())
+            tracer.stop()
+            tracer.save(output_path)
+            with open(output_path) as f:
+                data = json.load(f)
+            self.assertLessEqual({"Task", "42"}, task_names(data["traceEvents"]))

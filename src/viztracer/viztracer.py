@@ -29,7 +29,7 @@ from .patch import (
 )
 from .report_builder import ReportBuilder
 from .report_server import ReportServer
-from .util import frame_stack_has_func, same_line_print, unique_path
+from .util import frame_stack_has_func, safe_print, same_line_print
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
@@ -133,7 +133,6 @@ class VizTracer(Tracer):
         if self.report_endpoint is None:
             if (endpoint := os.getenv("VIZTRACER_REPORT_SERVER_ENDPOINT")) is not None:
                 self.report_endpoint = endpoint
-        self.report_directory: str | None = None
 
         self._exiting = False
         self._prev_sigterm_handler: Any = None
@@ -265,11 +264,14 @@ class VizTracer(Tracer):
             except Exception:  # pragma: no cover
                 pass
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # Don't inherit socket.setdefaulttimeout() from the traced program
+        sock.settimeout(None)
         addr, port = self.report_endpoint.split(":")
         sock.connect((addr, int(port)))
         self.report_socket_file = sock.makefile("rwb")
         sock.close()
-        self.report_directory = self.report_socket_file.readline().decode().strip()
+        # Read and discard the server's ack, which confirms the server accepted us
+        self.report_socket_file.readline()
 
     def clean_report_server_process(self) -> None:
         if self.report_server_process is None:
@@ -328,9 +330,10 @@ class VizTracer(Tracer):
 
     def shield_ignore(self, func: Callable, *args, **kwargs):
         prev_ignore_stack = self.setignorestackcounter(0)
-        res = func(*args, **kwargs)
-        self.setignorestackcounter(prev_ignore_stack)
-        return res
+        try:
+            return func(*args, **kwargs)
+        finally:
+            self.setignorestackcounter(prev_ignore_stack)
 
     def set_afterfork(self, callback: Callable, *args, **kwargs) -> None:
         self._afterfork_cb = callback
@@ -523,17 +526,6 @@ class VizTracer(Tracer):
             enabled = True
             self.stop()
 
-        assert self.report_directory is not None
-        tmp_output_file = unique_path(self.report_directory)
-
-        if tmp_output_file is None:
-            warnings.warn(
-                "Report server has ended before saving report. No data will be saved.",
-                RuntimeWarning,
-                2,
-            )
-            return
-
         payload = io.StringIO()
         self.save_report(output_file=payload, file_info=file_info, verbose=verbose)
 
@@ -546,7 +538,7 @@ class VizTracer(Tracer):
                 output_file = ".".join(output_file_parts)
 
         try:
-            data = {"path": tmp_output_file, "payload": payload.getvalue()}
+            data = {"payload": payload.getvalue()}
             if self.report_server_process is not None:
                 data["output_file"] = output_file
             self.report_socket_file.write(
@@ -569,7 +561,7 @@ class VizTracer(Tracer):
                     while line := self.report_server_process.stdout.readline():
                         if line.startswith(b"\r"):
                             line = line.strip(b"\n")
-                        print(line.decode(), end="")
+                        safe_print(line.decode(), end="")
                 self.report_server_process.wait()
                 if self.report_server_process.returncode != 0:
                     raise RuntimeError(
@@ -688,14 +680,15 @@ class VizTracer(Tracer):
         self.system_print = builtins.print
 
         def new_print(*args, **kwargs):
-            self.pause()
+            paused = self.pause()
             try:
                 file = io.StringIO()
                 kwargs["file"] = file
                 self.system_print(*args, **kwargs)
                 self.add_instant(f"print - {file.getvalue()}")
             finally:
-                self.resume()
+                if paused:
+                    self.resume()
 
         builtins.print = new_print
 

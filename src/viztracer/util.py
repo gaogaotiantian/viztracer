@@ -7,7 +7,6 @@ import errno
 import os
 import re
 import sys
-import tempfile
 
 # Windows macros
 STILL_ACTIVE = 0x103
@@ -52,11 +51,20 @@ if sys.platform == "win32":
         color_support = False
 
 
+def safe_print(*args, **kwargs) -> None:
+    # A status message should never stop us from saving the trace,
+    # even if the traced program closed or broke stdout
+    try:
+        print(*args, **kwargs)
+    except (OSError, ValueError):
+        pass
+
+
 def color_print(color, s: str, **kwargs) -> None:
     if color_support:
-        print(bcolors.__getattribute__(color) + s + bcolors.ENDC, **kwargs)
+        safe_print(bcolors.__getattribute__(color) + s + bcolors.ENDC, **kwargs)
     else:  # pragma: no cover
-        print(s)
+        safe_print(s)
 
 
 _same_line_print_end = ""
@@ -68,8 +76,8 @@ def set_same_line_print_end(end: str) -> None:
 
 
 def same_line_print(s: str, width: int = 80, **kwargs) -> None:
-    print(f"\r{'':<{width}}", end="")  # clear the line
-    print(f"\r{s}", end=_same_line_print_end, flush=True, **kwargs)
+    safe_print(f"\r{'':<{width}}", end="")  # clear the line
+    safe_print(f"\r{s}", end=_same_line_print_end, flush=True, **kwargs)
 
 
 def unique_file_name(exec_name: str) -> str:
@@ -88,15 +96,6 @@ def unique_file_name(exec_name: str) -> str:
             f"{os.getpid()}.json",
         ]
     )
-
-
-def unique_path(directory: str, suffix=".json") -> str | None:
-    """Generate a unique file path in the specified directory."""
-    try:
-        with tempfile.NamedTemporaryFile(dir=directory, suffix=suffix) as f:
-            return f.name
-    except FileNotFoundError:
-        return None
 
 
 def compare_version(ver1: str, ver2: str) -> int:
@@ -120,9 +119,8 @@ def time_str_to_us(t_s: str) -> float:
     # t_s is a string representing a time
     # Should be [0-9\.]+([mun]?s)?
     #   ex. 300ns 23.5 .2ms
-    # (This is not a perfect match, but enough for us to duck parse)
     # We need to convert it to us
-    m = re.match(r"([0-9\.]+)([mun]?s)?", t_s)
+    m = re.fullmatch(r"([0-9\.]+)([mun]?s)?", t_s)
     if m:
         try:
             val = float(m.group(1))
