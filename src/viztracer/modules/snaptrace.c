@@ -82,7 +82,26 @@ unicode_startswith(PyObject* s, const char* prefix, size_t prefix_len)
         return (size_t)PyUnicode_GET_LENGTH(s) >= prefix_len &&
                memcmp(PyUnicode_DATA(s), prefix, prefix_len) == 0;
     }
-    return startswith(PyUnicode_AsUTF8(s), prefix);
+    const char* utf8 = PyUnicode_AsUTF8(s);
+    if (utf8 != NULL) {
+        return startswith(utf8, prefix);
+    }
+
+    // The string contains lone surrogates, which can't be encoded to
+    // UTF-8. It may still start with the prefix, compare code points.
+    PyErr_Clear();
+    PyObject* prefix_obj = PyUnicode_DecodeUTF8(prefix, (Py_ssize_t)prefix_len, NULL);
+    if (prefix_obj == NULL) {
+        PyErr_Clear();
+        return 0;
+    }
+    Py_ssize_t ret = PyUnicode_Tailmatch(s, prefix_obj, 0, PyUnicode_GET_LENGTH(s), -1);
+    Py_DECREF(prefix_obj);
+    if (ret < 0) {
+        PyErr_Clear();
+        return 0;
+    }
+    return ret > 0;
 }
 
 static inline struct EventNode*
@@ -222,10 +241,16 @@ thread_name_from_bootstrap_frame(void)
     }
 
     PyObject* thread_name = NULL;
-    // Only trust a real Thread, whose name is always a string
+    // Only trust a real Thread. A subclass may override "name" with
+    // something that is not a string, but current_thread() would still give
+    // a _DummyThread here, so use a placeholder for it
     PyObject* thread_type = PyObject_GetAttrString(threading_module, "Thread");
     if (thread_type && PyObject_IsInstance(thread, thread_type) == 1) {
         thread_name = PyObject_GetAttrString(thread, "name");
+        if (!thread_name || !PyUnicode_Check(thread_name)) {
+            Py_XDECREF(thread_name);
+            thread_name = PyUnicode_FromString("Unknown");
+        }
     }
     Py_XDECREF(thread_type);
     Py_DECREF(thread);
@@ -277,9 +302,10 @@ snaptrace_createthreadinfo(TracerObject* self) {
             goto cleanup;
         }
         thread_name = PyObject_GetAttrString(current_thread, "name");
-        if (!thread_name) {
-            // It's okay not having a name
+        if (!thread_name || !PyUnicode_Check(thread_name)) {
+            // It's okay not having a proper name
             PyErr_Clear();
+            Py_XDECREF(thread_name);
             thread_name = PyUnicode_FromString("Unknown");
         }
 
@@ -607,7 +633,7 @@ tracer_pycall_callback(TracerObject* self, PyCodeObject* code)
             Py_ssize_t length = PyList_GET_SIZE(files);
             for (int i = 0; i < length; i++) {
                 PyObject* f = PyList_GET_ITEM(files, i);
-                if (startswith(PyUnicode_AsUTF8(co_filename), PyUnicode_AsUTF8(f))) {
+                if (PyUnicode_Tailmatch(co_filename, f, 0, PyUnicode_GET_LENGTH(co_filename), -1) > 0) {
                     record = 1 - record;
                     break;
                 }
@@ -621,7 +647,7 @@ tracer_pycall_callback(TracerObject* self, PyCodeObject* code)
     }
 
     if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_FROZEN)) {
-        if (startswith(PyUnicode_AsUTF8(co_filename), "<frozen")) {
+        if (unicode_startswith(co_filename, "<frozen", 7)) {
             goto cleanup_ignore;
         }
     }
@@ -1886,7 +1912,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
 
         fprintf(fptr, "{\"ph\":\"M\",\"pid\":%lu,\"tid\":%lu,\"name\":\"process_name\",\"args\":{\"name\":\"",
                 pid, pid);
-        fprint_escape(fptr, PyUnicode_AsUTF8(process_name));
+        fprintjsonstr(fptr, process_name);
         fprintf(fptr, "\"}},");
         Py_DECREF(process_name);
     }
@@ -1896,7 +1922,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     while (metadata_node) {
         fprintf(fptr, "{\"ph\":\"M\",\"pid\":%lu,\"tid\":%lu,\"name\":\"thread_name\",\"args\":{\"name\":\"",
                 pid, metadata_node->tid);
-        fprint_escape(fptr, PyUnicode_AsUTF8(metadata_node->name));
+        fprintjsonstr(fptr, metadata_node->name);
         fprintf(fptr, "\"}},");
         metadata_node = metadata_node->next;
     }
@@ -1960,7 +1986,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
             break;
         case INSTANT_NODE:
             fprintf(fptr, "\"ph\":\"i\",\"cat\":\"instant\",\"name\":\"");
-            fprint_escape(fptr, PyUnicode_AsUTF8(node->data.instant.name));
+            fprintjsonstr(fptr, node->data.instant.name);
             if (node->data.instant.args == Py_None) {
                 fprintf(fptr, "\",\"s\":\"%s\"", PyUnicode_AsUTF8(node->data.instant.scope));
             } else {
@@ -1970,14 +1996,17 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
             break;
         case COUNTER_NODE:
             fprintf(fptr, "\"ph\":\"C\",\"name\":\"");
-            fprint_escape(fptr, PyUnicode_AsUTF8(node->data.counter.name));
+            fprintjsonstr(fptr, node->data.counter.name);
             fprintf(fptr, "\",\"args\":");
             fprintjson(fptr, node->data.counter.args);
             break;
         case OBJECT_NODE:
-            fprintf(fptr, "\"ph\":\"%s\",\"id\":\"%s\",\"name\":\"",
-                    PyUnicode_AsUTF8(node->data.object.ph), PyUnicode_AsUTF8(node->data.object.id));
-            fprint_escape(fptr, PyUnicode_AsUTF8(node->data.object.name));
+            fprintf(fptr, "\"ph\":\"");
+            fprintjsonstr(fptr, node->data.object.ph);
+            fprintf(fptr, "\",\"id\":\"");
+            fprintjsonstr(fptr, node->data.object.id);
+            fprintf(fptr, "\",\"name\":\"");
+            fprintjsonstr(fptr, node->data.object.name);
             fputc('\"', fptr);
             if (!(node->data.object.args == Py_None)) {
                 fprintf(fptr, ",\"args\":");
@@ -2018,8 +2047,10 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
         PyObject* value = NULL;
         while (PyDict_Next(task_dict, &pos, &key, &value)) {
             PyObject* tid_repr = PyObject_Repr(key);
-            fprintf(fptr, "{\"ph\":\"M\",\"pid\":%lu,\"tid\":%s,\"name\":\"thread_name\",\"args\":{\"name\":\"%s\"}},",
-                    pid, PyUnicode_AsUTF8(tid_repr), PyUnicode_AsUTF8(value));
+            fprintf(fptr, "{\"ph\":\"M\",\"pid\":%lu,\"tid\":%s,\"name\":\"thread_name\",\"args\":{\"name\":\"",
+                    pid, PyUnicode_AsUTF8(tid_repr));
+            fprintjsonstr(fptr, value);
+            fprintf(fptr, "\"}},");
             Py_DECREF(tid_repr);
         }
         Py_DECREF(task_dict);
@@ -2150,7 +2181,7 @@ tracer_addinstant(TracerObject* self, PyObject* args, PyObject* kw)
             return NULL;
         }
         for (int i = 0; i < 3; i++) {
-            if (strcmp(PyUnicode_AsUTF8(scope), allowed_scope[i]) == 0) {
+            if (PyUnicode_CompareWithASCIIString(scope, allowed_scope[i]) == 0) {
                 break;
             }
             if (i == 2) {

@@ -213,6 +213,9 @@ Tracer_lib_file_path_setter(TracerObject* self, PyObject* value, void* closure)
     // so we should copy it anyway. 
 
     const char* lib_file_path = PyUnicode_AsUTF8(value);
+    if (lib_file_path == NULL) {
+        return -1;
+    }
     size_t len = strlen(lib_file_path);
 
     if (self->lib_file_path) {

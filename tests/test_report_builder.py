@@ -185,6 +185,7 @@ class TestReportBuilderCmdline(CmdlineTmpl):
             invalid_json_file = shutil.copy(
                 invalid_json_path, os.path.join(tmpdir, "invalid.json")
             )
+            surrogate_json_file = os.path.join(tmpdir, "surrogate.json")
 
             script = textwrap.dedent(f"""
                 import io
@@ -197,6 +198,14 @@ class TestReportBuilderCmdline(CmdlineTmpl):
                     assert str(e) == "No valid json files found"
                 else:
                     assert False
+
+                # orjson rejects lone surrogates, they need the json fallback
+                with open({repr(surrogate_json_file)}, "w") as f:
+                    f.write('{{"traceEvents": [{{"ph": "i", "ts": 0, "name": "\\\\udcff"}}]}}')
+                rb = ReportBuilder([{repr(surrogate_json_file)}], verbose=0)
+                with io.StringIO() as s:
+                    rb.save(s, file_info=False)
+                    assert "\\\\udcff" in s.getvalue()
             """)
 
             self.template(

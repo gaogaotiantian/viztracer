@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -119,6 +120,48 @@ class TestVizTracerBasic(BaseTmpl):
             "TestVizTracerBasic.test_name_with_class.<locals>.A.f",
             [e["name"].split()[0] for e in tracer.data["traceEvents"]],
         )
+
+    def test_bad_names(self):
+        # Lone surrogates come from a non-UTF-8 file path on Linux. They should
+        # be escaped like json.dumps() does and round-trip through the JSON.
+        # A Thread whose name is not a str should not crash either.
+        def f():
+            pass
+
+        def frozen():
+            pass
+
+        f.__code__ = f.__code__.replace(co_qualname="f\udcff", co_filename="f\udcff.py")
+        frozen.__code__ = frozen.__code__.replace(co_filename="<frozen \udcff>")
+
+        class BadNameThread(threading.Thread):
+            @property
+            def name(self):
+                return 42
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_file = os.path.join(tmpdir, "result.json")
+            for dump_raw in [True, False]:
+                tracer = VizTracer(verbose=0, dump_raw=dump_raw, ignore_frozen=True)
+                tracer.start()
+                f()
+                frozen()
+                thread = BadNameThread(target=lambda: None)
+                thread.start()
+                thread.join()
+                tracer.stop()
+                tracer.save(output_file)
+                with open(output_file) as rf:
+                    events = json.load(rf)["traceEvents"]
+                names = [e["name"] for e in events]
+                self.assertIn(
+                    f"f\udcff (f\udcff.py:{f.__code__.co_firstlineno})", names
+                )
+                self.assertFalse(any(name.startswith("frozen") for name in names))
+                thread_names = [
+                    e["args"]["name"] for e in events if e["name"] == "thread_name"
+                ]
+                self.assertIn("Unknown", thread_names)
 
     def test_tracer_entries(self):
         tracer = VizTracer(tracer_entries=10)
