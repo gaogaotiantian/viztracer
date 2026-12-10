@@ -124,7 +124,7 @@ class VizTracer(Tracer):
                 self.report_endpoint = endpoint
 
         self._exiting = False
-        self._prev_sigterm_handler: Any = None
+        self._sigterm_received = False
         self._exit_finalizer: multiprocessing.util.Finalize | None = None
         if register_global:
             self.register_global()
@@ -624,8 +624,8 @@ class VizTracer(Tracer):
             and threading.current_thread() is threading.main_thread()
             and signal.getsignal(signal.SIGTERM) == self._sigterm_handler
         ):
-            # The previous handler is None if it was not set from Python
-            signal.signal(signal.SIGTERM, self._prev_sigterm_handler or signal.SIG_DFL)
+            # register_exit() only replaces the default action
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
     def _sigterm_handler(self, signum, frame) -> None:
         # Exit through SystemExit so the trace can be saved.
@@ -637,20 +637,28 @@ class VizTracer(Tracer):
         # and run the parent's code
         exit_funcs = (self.exit_routine, multiprocessing.util._exit_function)  # type: ignore[attr-defined]
         if not self._exiting and not frame_stack_has_func(frame, exit_funcs):
+            self._sigterm_received = True
+            # Save the trace before the interpreter waits for the non-daemon
+            # threads. Not every exit path runs the exit finalizer before that,
+            # e.g. multiprocessing children on 3.14+
+            try:
+                threading._register_atexit(self._exit_finalizer)  # type: ignore[attr-defined]
+            except RuntimeError:
+                # The interpreter is shutting down, the finalizer runs at exit
+                pass
             sys.exit(0)
 
     def register_exit(self) -> None:
         # Save the trace when the process exits, including on SIGTERM.
         # The CLI and the child processes we trace call this.
         self.cwd = os.getcwd()
-        # signal.signal() only works on the main thread
+        # signal.signal() only works on the main thread. Keep SIG_IGN or a
+        # handler that is already set, so SIGTERM works like it does untraced
         if (
             threading.current_thread() is threading.main_thread()
-            and signal.getsignal(signal.SIGTERM) != self._sigterm_handler
+            and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
         ):
-            self._prev_sigterm_handler = signal.signal(
-                signal.SIGTERM, self._sigterm_handler
-            )
+            signal.signal(signal.SIGTERM, self._sigterm_handler)
         prev_finalizer = self._exit_finalizer
         self._exit_finalizer = multiprocessing.util.Finalize(
             self, self.exit_routine, exitpriority=-1
@@ -671,6 +679,15 @@ class VizTracer(Tracer):
             os.chdir(self.cwd)
             self.save()
             self.terminate()
+            if (
+                self._sigterm_received
+                and threading.current_thread() is threading.main_thread()
+            ):
+                # The trace of a SIGTERM is saved. Die by SIGTERM like the
+                # untraced program would, with the same exit status, instead of
+                # waiting for the non-daemon threads on shutdown.
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                os.kill(os.getpid(), signal.SIGTERM)
 
     def enable_thread_tracing(self) -> None:
         if sys.version_info < (3, 12):

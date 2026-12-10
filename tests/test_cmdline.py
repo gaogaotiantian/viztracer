@@ -808,6 +808,7 @@ class TestCommandLineBasic(CmdlineTmpl):
                 ],
                 send_sig=(signal.SIGTERM, "Ctrl+C"),
                 expected_output_file="result.json",
+                success=False,
                 check_func=check_func,
             )
 
