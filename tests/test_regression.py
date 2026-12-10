@@ -848,6 +848,51 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
         )
 
 
+class TestStopDuringRetvalRepr(CmdlineTmpl):
+    # The return callback reprs the return value while the frame is still on
+    # the tracer's stack. The repr runs Python code, which can stop the tracer
+    # and flush the unfinished calls. The callback used to clear
+    # stack_top->func before the repr, so the flush crashed on the NULL func.
+    # A return flushed this way is logged as unfinished, without a retval.
+    def test_stop_during_retval_repr(self):
+        script = """
+            from viztracer import VizTracer
+
+            class Restart:
+                def __init__(self, stop):
+                    self.stop = stop
+
+                def __repr__(self):
+                    if self.stop:
+                        tracer.stop()
+                        tracer.start()
+                    return "Restart()"
+
+            def f(stop):
+                return Restart(stop)
+
+            tracer = VizTracer(log_func_retval=True, verbose=0)
+            tracer.start()
+            f(True)
+            f(True)
+            f(False)
+            tracer.stop()
+            tracer.parse()
+            retvals = [
+                e["args"]["return_value"]
+                for e in tracer.data["traceEvents"]
+                if e.get("args") and "return_value" in e["args"]
+            ]
+            print(" ".join(retvals))
+            """
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout=r"Restart\(\)",
+        )
+
+
 class TestMethodDescriptorWrongType(BaseTmpl):
     # Calling a method descriptor with self of the wrong type used to fail
     # binding it in the CALL callback, which turned the TypeError of the call

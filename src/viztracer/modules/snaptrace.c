@@ -772,6 +772,28 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
                 return 0;
             }
 
+            PyObject* retval = NULL;
+            // arg is NULL if the function exits with an exception
+            if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE) && arg) {
+                // The repr can run Python code that calls stop(), which flushes
+                // this stack
+                if (self->log_func_repr) {
+                    retval = PyObject_CallOneArg(self->log_func_repr, arg);
+                } else {
+                    retval = PyObject_Repr(arg);
+                }
+                if (!retval) {
+                    retval = PyUnicode_FromString("Not Displayable");
+                    PyErr_Clear();
+                }
+                if (info->stack_top != stack_top) {
+                    // The flush already logged this call as unfinished, and
+                    // took the stack node
+                    Py_DECREF(retval);
+                    return 0;
+                }
+            }
+
             struct EventNode* node = get_next_node(self);
 
             node->ntype = FEE_NODE;
@@ -784,20 +806,7 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
             stack_top->func = NULL;
             node->data.fee.args = stack_top->args;
             stack_top->args = NULL;
-            // arg is NULL if the function exits with an exception
-            if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE) && arg) {
-                PyObject* repr = NULL;
-                if (self->log_func_repr) {
-                    repr = PyObject_CallOneArg(self->log_func_repr, arg);
-                } else {
-                    repr = PyObject_Repr(arg);
-                }
-                if (!repr) {
-                    repr = PyUnicode_FromString("Not Displayable");
-                    PyErr_Clear();
-                }
-                node->data.fee.retval = repr;
-            }
+            node->data.fee.retval = retval;
 
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
                 node->data.fee.asyncio_task = Py_XNewRef(info->curr_task);
