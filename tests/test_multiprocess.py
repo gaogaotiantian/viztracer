@@ -532,6 +532,76 @@ class TestSubprocess(CmdlineTmpl):
         )
         os.remove("parent.py")
 
+    def test_child_cmdline_options(self):
+        # The user's command line options need to reach traced subprocesses,
+        # including the ones get_args() can't rebuild: --min_duration (float),
+        # a bare --log_audit (all events) and CLI-only options like --log_var
+        child_script = textwrap.dedent("""
+            import sys
+            import time
+
+            def fast_marker():
+                pass
+
+            def slow_marker():
+                time.sleep(0.2)
+
+            marker = 456
+            fast_marker()
+            slow_marker()
+            sys.audit("viztracer.test")
+        """)
+        script = textwrap.dedent("""
+            import subprocess
+            import sys
+
+            subprocess.run([sys.executable, "child_opts.py"], check=True)
+        """)
+
+        def check_func(data):
+            events = data["traceEvents"]
+            children = {
+                entry["pid"]
+                for entry in events
+                if entry["name"] == "Variable Assign - marker = 456"
+            }
+            # --log_var is a CLI-only option
+            self.assertEqual(len(children), 1)
+            pid = children.pop()
+            # a bare --log_audit means "all audit events"
+            self.assertIn(
+                pid, {e["pid"] for e in events if e["name"] == "viztracer.test"}
+            )
+            # the child filters at the same --min_duration threshold as the
+            # parent: short calls are dropped, long calls are kept
+            self.assertIn(
+                pid, {e["pid"] for e in events if e["name"].startswith("slow_marker")}
+            )
+            self.assertFalse([e for e in events if e["name"].startswith("fast_marker")])
+
+        with open("child_opts.py", "w") as f:
+            f.write(child_script)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_file = os.path.join(tmpdir, "result.json")
+            self.template(
+                [
+                    "viztracer",
+                    "-o",
+                    output_file,
+                    "--min_duration",
+                    "50000",
+                    "--log_audit",
+                    "--log_var",
+                    "marker",
+                    "--",
+                    "cmdline_test.py",
+                ],
+                expected_output_file=output_file,
+                script=script,
+                check_func=check_func,
+            )
+        os.remove("child_opts.py")
+
 
 class TestMultiprocessing(CmdlineTmpl):
     def test_os_fork(self):
@@ -647,6 +717,51 @@ class TestMultiprocessing(CmdlineTmpl):
             script=file_multiprocessing,
             check_func=check_func,
             concurrency="multiprocessing",
+        )
+
+    def test_multiprocessing_min_duration(self):
+        # The command line options are forwarded to spawned children too
+        script = textwrap.dedent("""
+            import time
+            from multiprocessing import get_context
+
+            def fast_marker():
+                pass
+
+            def slow_marker():
+                time.sleep(0.2)
+
+            def child():
+                fast_marker()
+                slow_marker()
+
+            if __name__ == "__main__":
+                p = get_context("spawn").Process(target=child)
+                p.start()
+                p.join()
+        """)
+
+        def check_func(data):
+            events = data["traceEvents"]
+            pids = {entry["pid"] for entry in events}
+            self.assertGreater(len(pids), 1)
+            # the child filters at the same --min_duration threshold as the
+            # parent: short calls are dropped, long calls are kept
+            self.assertTrue([e for e in events if e["name"].startswith("slow_marker")])
+            self.assertFalse([e for e in events if e["name"].startswith("fast_marker")])
+
+        self.template(
+            [
+                "viztracer",
+                "-o",
+                "result.json",
+                "--min_duration",
+                "50000",
+                "cmdline_test.py",
+            ],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
         )
 
     @unittest.skipIf(
@@ -1015,6 +1130,66 @@ class TestInlineSupport(CmdlineTmpl):
             script=script,
             check_func=check_func,
         )
+
+    def test_inline_child_cmdline_options(self):
+        # Children of the inline API get their options from get_args():
+        # min_duration, log_audit=[] (all events) and the tracer's other
+        # parameters
+        child_script = textwrap.dedent("""
+            import sys
+            import time
+
+            def fast_marker():
+                pass
+
+            def slow_marker():
+                time.sleep(0.2)
+
+            fast_marker()
+            slow_marker()
+            sys.audit("viztracer.test")
+        """)
+        script = textwrap.dedent("""
+            import subprocess
+            import sys
+
+            from viztracer import VizTracer
+
+            if __name__ == "__main__":
+                with VizTracer(
+                    min_duration=50000,
+                    log_audit=[],
+                    ignore_multiprocess=False,
+                    verbose=0,
+                ):
+                    sys.audit("viztracer.test")
+                    subprocess.run([sys.executable, "child_opts.py"], check=True)
+        """)
+
+        def check_func(data):
+            events = data["traceEvents"]
+            pids = {entry["pid"] for entry in events}
+            self.assertEqual(len(pids), 2)
+            audits = {
+                entry["pid"] for entry in events if entry["name"] == "viztracer.test"
+            }
+            self.assertEqual(audits, pids)
+            # the child filters at the same threshold as the parent
+            self.assertEqual(
+                len({e["pid"] for e in events if e["name"].startswith("slow_marker")}),
+                1,
+            )
+            self.assertFalse([e for e in events if e["name"].startswith("fast_marker")])
+
+        with open("child_opts.py", "w") as f:
+            f.write(child_script)
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
+        )
+        os.remove("child_opts.py")
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_inline_fork(self):

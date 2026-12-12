@@ -108,6 +108,10 @@ class VizTracer(Tracer):
 
         self.output_file = output_file
 
+        # CLI-only options (e.g. --log_var), set by main.py so children
+        # spawned by the traced program get them too
+        self._cli_only_args: list[str] = []
+
         # Members for the collected data
         self.enable = False
         self.parsed = False
@@ -177,6 +181,19 @@ class VizTracer(Tracer):
                     continue
 
                 if name in ("process_name",):
+                    continue
+
+                if name == "log_audit" and attr == []:
+                    # An empty list means "log all audit events"
+                    args.append("--log_audit")
+                    continue
+
+                if name == "min_duration":
+                    # The C member's getter returns nanoseconds, the CLI
+                    # takes microseconds (fixed-point, it doesn't parse
+                    # scientific notation)
+                    args.append(f"--{name}")
+                    args.append(format(attr / 1000, "f"))
                     continue
 
                 if isinstance(attr, bool):
@@ -251,7 +268,10 @@ class VizTracer(Tracer):
             "pid_suffix": self.pid_suffix,
             "ignore_multiprocess": self.ignore_multiprocess,
             "report_endpoint": self.report_endpoint,
-            "min_duration": self.min_duration,
+            # The C member's getter returns nanoseconds, while the
+            # constructor takes microseconds (this dict is used to build
+            # VizTracer instances in spawned children)
+            "min_duration": self.min_duration / 1000,
             "dump_raw": self.dump_raw,
             "minimize_memory": self.minimize_memory,
         }
