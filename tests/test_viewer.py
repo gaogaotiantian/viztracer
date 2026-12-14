@@ -121,8 +121,7 @@ class Viewer(unittest.TestCase):
         self.process.wait(timeout=timeout)
 
     def _wait_until_stdout_ready(self):
-        while True:
-            line = self.process.stdout.readline()
+        for line in iter(self.process.stdout.readline, ""):
             if "view your trace" in line:
                 break
 
