@@ -145,6 +145,7 @@ class TestPatchSpawn(CmdlineTmpl):
                     foo=foo_infinite, report_endpoint=endpoint
                 ),
                 send_sig=(signal.SIGTERM, "ready"),
+                success=False,
             )
 
             server_proc.wait(timeout=5)
