@@ -11,6 +11,7 @@
 void Print_Py(PyObject* o);
 void fprintjson(FILE* fptr, PyObject* obj);
 void fprintjsonstr(FILE* fptr, PyObject* obj);
+void fprintjsoncstr(FILE* fptr, const char* s);
 
 // target and prefix has to be NULL-terminated
 inline int startswith(const char* target, const char* prefix)

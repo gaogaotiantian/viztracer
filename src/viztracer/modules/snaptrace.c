@@ -1864,12 +1864,10 @@ static PyObject*
 tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
 {
     const char* filename = NULL;
-    int sanitize_function_name = 0;
-    static char* kwlist[] = {"filename", "sanitize_function_name", NULL};
+    static char* kwlist[] = {"filename", NULL};
     FILE* fptr = NULL;
 
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "s|p", kwlist,
-                                     &filename, &sanitize_function_name)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "s", kwlist, &filename)) {
         return NULL;
     }
     fptr = fopen(filename, "w");
@@ -1973,7 +1971,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
                 ph = 'B';
             }
             fprintf(fptr, "\"ph\":\"%c\",\"cat\":\"fee\",\"dur\":%lld.%03lld,\"name\":\"", ph, dur_long / 1000, dur_long % 1000);
-            fprintfeename(fptr, node, sanitize_function_name);
+            fprintfeename(fptr, node);
             fputc('\"', fptr);
 
             PyObject* arg_dict = NULL;

@@ -26,7 +26,6 @@ VizTracer
                  min_duration=0,\
                  minimize_memory=False,\
                  dump_raw=False,\
-                 sanitize_function_name=False,\
                  process_name=None,\
                  output_file="result.json",\
                  plugins=None)
@@ -312,13 +311,6 @@ VizTracer
 
         Whether use the raw dump for json report. This is usually faster because it
         dumps directly in C.
-
-    .. py:attribute:: sanitize_function_name
-        :type: bool
-        :value: False
-
-        Whether check the function name before dump. This is useful for dynamically
-        generated PyMethodDef.
 
     .. py:attribute:: process_name
         :type: Optional[str]
