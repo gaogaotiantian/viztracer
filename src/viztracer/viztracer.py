@@ -65,7 +65,6 @@ class VizTracer(Tracer):
         min_duration: float = 0,
         minimize_memory: bool = False,
         dump_raw: bool = False,
-        sanitize_function_name: bool = False,
         process_name: str | None = None,
         output_file: str = "result.json",
         plugins: Sequence[VizPluginBase | str] | None = None,
@@ -102,7 +101,6 @@ class VizTracer(Tracer):
         # (epoch_ns, base_time_ns) samples taken when torch profiler starts and stops
         self.torch_base_times: list[tuple[int, int]] = []
         self.dump_raw = dump_raw
-        self.sanitize_function_name = sanitize_function_name
         self.minimize_memory = minimize_memory
         self.system_print = builtins.print
 
@@ -472,7 +470,7 @@ class VizTracer(Tracer):
             and self.dump_raw
             and isinstance(output_file, str)
         ):
-            self.dump(output_file, sanitize_function_name=self.sanitize_function_name)
+            self.dump(output_file)
         else:
             if not self.parsed:
                 self.parse()

@@ -112,3 +112,25 @@ fprintjsonstr(FILE* fptr, PyObject* obj)
         fprint_escape_char(fptr, PyUnicode_ReadChar(obj, i));
     }
 }
+
+// Write a C string as JSON, without the surrounding quotes. C strings like
+// ml_name may not be valid UTF-8, so non-ASCII ones are decoded with the
+// replace error handler first.
+void
+fprintjsoncstr(FILE* fptr, const char* s)
+{
+    size_t size = strlen(s);
+    for (size_t i = 0; i < size; i++) {
+        if ((unsigned char)s[i] >= 0x80) {
+            PyObject* obj = PyUnicode_DecodeUTF8(s, size, "replace");
+            if (obj) {
+                fprintjsonstr(fptr, obj);
+                Py_DECREF(obj);
+            } else {
+                PyErr_Clear();
+            }
+            return;
+        }
+    }
+    fprint_escape(fptr, s, size);
+}

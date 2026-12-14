@@ -37,17 +37,22 @@ class TestTracer(BaseTmpl):
             def foo():
                 pass
 
+            # The C dump writes the type name of a C method's __self__
+            odd_list = type('odd"é\n', (list,), {})
+
             with VizTracer(
                 output_file=output_path,
                 verbose=0,
                 dump_raw=True,
             ):
                 foo()
+                odd_list().append(1)
 
             self.assertFileExists(output_path)
-            with open(output_path) as f:
+            with open(output_path, encoding="utf-8") as f:
                 data = json.load(f)
                 self.assertFunctionInEvents(data, "foo")
+                self.assertFunctionInEvents(data, 'odd"é\n.append')
 
 
 class TestCTracer(BaseTmpl):

@@ -204,12 +204,6 @@ loop.run_until_complete(print_sum(1, 2))
 loop.close()
 """
 
-file_sanitize_function_name = """
-import jaxlib.mlir.dialects.builtin
-import jaxlib.mlir.dialects.chlo
-import jaxlib.mlir.dialects.mhlo
-"""
-
 file_pid_suffix = """
 import os
 print(os.getpid())
@@ -1085,14 +1079,6 @@ class TestCommandLineBasic(CmdlineTmpl):
             ["viztracer", "--log_async", "-o", "result.json", "cmdline_test.py"],
             script=file_log_async_with_trio,
             check_func=check_func,
-        )
-
-    @skipIf(sys.platform == "win32", "jaxlib fails to load on Windows")
-    def test_sanitize_function_name(self):
-        self.template(
-            ["viztracer", "--sanitize_function_name", "cmdline_test.py"],
-            script=file_sanitize_function_name,
-            expected_stdout=".*vizviewer.*",
         )
 
     def test_ignore_function(self):
