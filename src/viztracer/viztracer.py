@@ -381,7 +381,12 @@ class VizTracer(Tracer):
                                 output_file=self.output_file,
                                 minimize_memory=self.minimize_memory,
                                 verbose=self.verbose,
-                                report_endpoint="|append_newline",
+                                # The server runs in its own session, pass our
+                                # pid so it can tell that it's orphaned if we
+                                # die before it receives any report.
+                                report_endpoint=(
+                                    f"|append_newline,parent_pid={os.getpid()}"
+                                ),
                             )
                         )
 
@@ -685,11 +690,13 @@ class VizTracer(Tracer):
             ):
                 same_line_print("Saving trace data, this could take a while")
             os.chdir(self.cwd)
-            # If the process exits before the tracer finished connecting to the
-            # report server, nothing was traced, so save() would only warn
-            if self.report_endpoint is None or self.report_socket_file is not None:
-                self.save()
-            self.terminate()
+            try:
+                # If the process exits before the tracer finished connecting to
+                # the report server, nothing was traced, so save() would only warn
+                if self.report_endpoint is None or self.report_socket_file is not None:
+                    self.save()
+            finally:
+                self.terminate()
 
     def enable_thread_tracing(self) -> None:
         if sys.version_info < (3, 12):
