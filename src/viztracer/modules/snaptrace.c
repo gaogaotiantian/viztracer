@@ -936,20 +936,10 @@ static PyObject* tracer_resume(TracerObject* self, PyObject* unused);
 // pause() and resume() change the tracing state between their call and
 // return events, so skip both events for them.
 static inline int
-is_pause_or_resume(TracerObject* self, PyObject* callable, PyObject* self_arg)
+is_pause_or_resume(TracerObject* self, PyObject* cfunc_self, PyMethodDef* ml)
 {
-    PyMethodDef* ml;
-    if (Py_IS_TYPE(callable, &PyMethod_Type)) {
-        callable = PyMethod_GET_FUNCTION(callable);
-    }
-    if (PyCFunction_Check(callable) && PyCFunction_GET_SELF(callable) == (PyObject*)self) {
-        ml = ((PyCFunctionObject*)callable)->m_ml;
-    } else if (Py_IS_TYPE(callable, &PyMethodDescr_Type) && self_arg == (PyObject*)self) {
-        ml = ((PyMethodDescrObject*)callable)->d_method;
-    } else {
-        return 0;
-    }
-    return ml->ml_meth == (PyCFunction)tracer_pause || ml->ml_meth == (PyCFunction)tracer_resume;
+    return cfunc_self == (PyObject*)self &&
+           (ml->ml_meth == (PyCFunction)tracer_pause || ml->ml_meth == (PyCFunction)tracer_resume);
 }
 
 // sys.setprofile mechanism
@@ -962,7 +952,7 @@ tracer_tracefunc(PyObject* obj, PyFrameObject* frame, int what, PyObject* arg)
     
     if (what == PyTrace_C_CALL || what == PyTrace_C_RETURN || what == PyTrace_C_EXCEPTION) {
         if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) ||
-                is_pause_or_resume(self, arg, NULL)) {
+                is_pause_or_resume(self, ((PyCFunctionObject*)arg)->m_self, ((PyCFunctionObject*)arg)->m_ml)) {
             return 0;
         }
     }
@@ -1026,24 +1016,28 @@ tracer_threadtracefunc(PyObject* obj, PyObject* args)
 // CALL pushes the C function on the stack and C_RETURN/C_RAISE pops it, so
 // they must agree on which calls to trace.
 static inline int
-is_cfunc_call(PyObject* callable, PyObject* self_arg)
+is_cfunc_call(TracerObject* self, PyObject* callable, PyObject* self_arg)
 {
     if (Py_IS_TYPE(callable, &PyFunction_Type)) {
         // The most common case, skip the subtype check in PyCFunction_Check
         return 0;
     }
     if (PyCFunction_Check(callable)) {
-        return 1;
+        return !is_pause_or_resume(self, ((PyCFunctionObject*)callable)->m_self,
+                                   ((PyCFunctionObject*)callable)->m_ml);
     }
     if (Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
         // Binding raises TypeError if self_arg is not an instance of the
         // descriptor's type, and the call raises it without our callback
         return self_arg != sys_monitoring_missing &&
-               PyObject_TypeCheck(self_arg, PyDescr_TYPE(callable));
+               PyObject_TypeCheck(self_arg, PyDescr_TYPE(callable)) &&
+               !is_pause_or_resume(self, self_arg, ((PyMethodDescrObject*)callable)->d_method);
     }
     if (Py_IS_TYPE(callable, &PyMethod_Type)) {
         PyObject* func = PyMethod_GET_FUNCTION(callable);
-        return func && PyCFunction_Check(func);
+        return func && PyCFunction_Check(func) &&
+               !is_pause_or_resume(self, ((PyCFunctionObject*)func)->m_self,
+                                   ((PyCFunctionObject*)func)->m_ml);
     }
     return 0;
 }
@@ -1133,7 +1127,7 @@ _ccall_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObje
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
-    if (!is_cfunc_call(args[2], args[3]) || is_pause_or_resume(self, args[2], args[3])) {
+    if (!is_cfunc_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
     PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
@@ -1164,7 +1158,7 @@ _creturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
     // The function is taken from the stack, no need to bind a method descriptor
-    if (!is_cfunc_call(args[2], args[3]) || is_pause_or_resume(self, args[2], args[3])) {
+    if (!is_cfunc_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
     struct ThreadInfo* info = NULL;
