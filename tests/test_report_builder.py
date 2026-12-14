@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import textwrap
+import threading
 from unittest.mock import patch
 
 import viztracer
@@ -65,6 +66,46 @@ class TestReportBuilder(BaseTmpl):
         # A module without __file__
         self.assertIsNone(ReportBuilder.get_source_from_filename("<frozen sys>"))
         self.assertIsNone(ReportBuilder.get_source_from_filename("<frozen incomplete"))
+
+    def test_save_failure_keeps_previous_file(self):
+        # A save interrupted mid-write should leave the previous report
+        # intact instead of a truncated one, and no temp file behind
+        data = {"traceEvents": [], "viztracer_metadata": {}}
+
+        def interrupted(output_file, output_format, file_info=True):
+            output_file.write('{"traceEvents": [')
+            raise KeyboardInterrupt
+
+        for output_file in ["result.json", "result.json.gz", "result.html"]:
+            with self.subTest(output_file=output_file):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    report_file = os.path.join(tmpdir, output_file)
+                    with open(report_file, "w") as f:
+                        f.write("previous report")
+                    rb = ReportBuilder(data, verbose=0)
+                    with patch.object(
+                        ReportBuilder, "generate_report", side_effect=interrupted
+                    ):
+                        with self.assertRaises(KeyboardInterrupt):
+                            rb.save(output_file=report_file)
+                    with open(report_file, encoding="utf-8") as f:
+                        self.assertEqual(f.read(), "previous report")
+                    self.assertEqual(os.listdir(tmpdir), [output_file])
+
+    def test_save_to_fifo(self):
+        # A non-regular target is written to directly instead of replaced
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("No named pipes on this platform")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fifo = os.path.join(tmpdir, "result.json")
+            os.mkfifo(fifo)
+            received = []
+            reader = threading.Thread(target=lambda: received.append(open(fifo).read()))
+            reader.start()
+            ReportBuilder({"traceEvents": []}, verbose=0).save(output_file=fifo)
+            reader.join()
+            self.assertIn("traceEvents", json.loads(received[0]))
+            self.assertFalse(os.path.isfile(fifo))
 
     def test_invalid(self):
         with self.assertRaises(TypeError):
