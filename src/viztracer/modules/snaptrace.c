@@ -571,11 +571,11 @@ prepare_before_trace(TracerObject* self, int is_call, struct ThreadInfo** info_o
         return -1;
     }
 
-    *info_out = info;
-
     if (info->paused) {
         return 0;
     }
+
+    *info_out = info;
 
     if (info->ignore_stack_depth > 0) {
         return 0;
@@ -930,6 +930,18 @@ cleanup_ignore:
     return 0;
 }
 
+static PyObject* tracer_pause(TracerObject* self, PyObject* unused);
+static PyObject* tracer_resume(TracerObject* self, PyObject* unused);
+
+// pause() and resume() change the tracing state between their call and
+// return events, so skip both events for them.
+static inline int
+is_pause_or_resume(TracerObject* self, PyObject* cfunc_self, PyMethodDef* ml)
+{
+    return cfunc_self == (PyObject*)self &&
+           (ml->ml_meth == (PyCFunction)tracer_pause || ml->ml_meth == (PyCFunction)tracer_resume);
+}
+
 // sys.setprofile mechanism
 
 int
@@ -938,9 +950,11 @@ tracer_tracefunc(PyObject* obj, PyFrameObject* frame, int what, PyObject* arg)
     TracerObject* self = (TracerObject*) obj;
     int ret = 0;
     
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) &&
-            (what == PyTrace_C_CALL || what == PyTrace_C_RETURN || what == PyTrace_C_EXCEPTION)) {
-        return 0;
+    if (what == PyTrace_C_CALL || what == PyTrace_C_RETURN || what == PyTrace_C_EXCEPTION) {
+        if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) ||
+                is_pause_or_resume(self, ((PyCFunctionObject*)arg)->m_self, ((PyCFunctionObject*)arg)->m_ml)) {
+            return 0;
+        }
     }
 
     PyCodeObject* code = PyFrame_GetCode(frame);
@@ -1002,24 +1016,28 @@ tracer_threadtracefunc(PyObject* obj, PyObject* args)
 // CALL pushes the C function on the stack and C_RETURN/C_RAISE pops it, so
 // they must agree on which calls to trace.
 static inline int
-is_cfunc_call(PyObject* callable, PyObject* self_arg)
+is_cfunc_call(TracerObject* self, PyObject* callable, PyObject* self_arg)
 {
     if (Py_IS_TYPE(callable, &PyFunction_Type)) {
         // The most common case, skip the subtype check in PyCFunction_Check
         return 0;
     }
     if (PyCFunction_Check(callable)) {
-        return 1;
+        return !is_pause_or_resume(self, ((PyCFunctionObject*)callable)->m_self,
+                                   ((PyCFunctionObject*)callable)->m_ml);
     }
     if (Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
         // Binding raises TypeError if self_arg is not an instance of the
         // descriptor's type, and the call raises it without our callback
         return self_arg != sys_monitoring_missing &&
-               PyObject_TypeCheck(self_arg, PyDescr_TYPE(callable));
+               PyObject_TypeCheck(self_arg, PyDescr_TYPE(callable)) &&
+               !is_pause_or_resume(self, self_arg, ((PyMethodDescrObject*)callable)->d_method);
     }
     if (Py_IS_TYPE(callable, &PyMethod_Type)) {
         PyObject* func = PyMethod_GET_FUNCTION(callable);
-        return func && PyCFunction_Check(func);
+        return func && PyCFunction_Check(func) &&
+               !is_pause_or_resume(self, ((PyCFunctionObject*)func)->m_self,
+                                   ((PyCFunctionObject*)func)->m_ml);
     }
     return 0;
 }
@@ -1109,7 +1127,7 @@ _ccall_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObje
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
-    if (!is_cfunc_call(args[2], args[3])) {
+    if (!is_cfunc_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
     PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
@@ -1140,7 +1158,7 @@ _creturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
     // The function is taken from the stack, no need to bind a method descriptor
-    if (!is_cfunc_call(args[2], args[3])) {
+    if (!is_cfunc_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
     struct ThreadInfo* info = NULL;
@@ -1505,16 +1523,8 @@ tracer_pause(TracerObject* self, PyObject* Py_UNUSED(unused))
         }
 
         if (!info->paused) {
-            // When we enter this function, tracer.pause has been called.
-            // We need to reduce the ignore_stack_depth to simulate the
-            // returns from these two functions
-            info->ignore_stack_depth -= 1;
             info->paused = 1;
-#if PY_VERSION_HEX >= 0x030C0000
-            if (disable_monitoring(self) != 0) {
-                return NULL;
-            }
-#else
+#if PY_VERSION_HEX < 0x030C0000
             PyEval_SetProfile(NULL, NULL);
 #endif
             Py_RETURN_TRUE;
@@ -1537,11 +1547,7 @@ tracer_resume(TracerObject* self, PyObject* Py_UNUSED(unused))
 
         if (info->paused) {
             info->paused = 0;
-#if PY_VERSION_HEX >= 0x030C0000
-            if (enable_monitoring(self) != 0) {
-                return NULL;
-            }
-#else
+#if PY_VERSION_HEX < 0x030C0000
             PyEval_SetProfile(tracer_tracefunc, (PyObject*)self);
 #endif
         }
