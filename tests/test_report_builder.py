@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import textwrap
+import threading
 from unittest.mock import patch
 
 import viztracer
@@ -90,6 +91,21 @@ class TestReportBuilder(BaseTmpl):
                     with open(report_file, encoding="utf-8") as f:
                         self.assertEqual(f.read(), "previous report")
                     self.assertEqual(os.listdir(tmpdir), [output_file])
+
+    def test_save_to_fifo(self):
+        # A non-regular target is written to directly instead of replaced
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("No named pipes on this platform")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fifo = os.path.join(tmpdir, "result.json")
+            os.mkfifo(fifo)
+            received = []
+            reader = threading.Thread(target=lambda: received.append(open(fifo).read()))
+            reader.start()
+            ReportBuilder({"traceEvents": []}, verbose=0).save(output_file=fifo)
+            reader.join()
+            self.assertIn("traceEvents", json.loads(received[0]))
+            self.assertFalse(os.path.isfile(fifo))
 
     def test_invalid(self):
         with self.assertRaises(TypeError):
