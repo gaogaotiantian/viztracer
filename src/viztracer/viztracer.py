@@ -533,6 +533,9 @@ class VizTracer(Tracer):
 
         if self.ignore_multiprocess and self.report_endpoint is None:
             # Single process mode, just save the report normally
+            # The buffer walkers need the tracer to be stopped
+            if self._started:
+                self.stop()
             self.save_report(
                 output_file=output_file or self.output_file,
                 file_info=file_info,

@@ -90,10 +90,13 @@ struct ThreadInfo {
     PyObject* curr_task;
     PyFrameObject* curr_task_frame;
     struct MetadataNode* metadata_node;
-#ifdef Py_GIL_DISABLED
-    // Non-zero while this thread is in a tracing callback, see stop_collecting()
+    // Non-zero while this thread is in a tracing callback or a section
+    // guarded by python_enter(), see stop_collecting()
     int in_callback;
-#endif
+    // Set by flush_unfinished() when it skips this thread's stack because
+    // the thread is stopping itself from inside a callback; the callback
+    // drops its own stack when it sees it
+    int flush_skipped;
 };
 
 struct MetadataNode {
