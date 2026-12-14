@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import weakref
 from multiprocessing import Process
 from multiprocessing.process import BaseProcess
@@ -361,7 +362,8 @@ class HookManager:
             cls._instance = super().__new__(cls)
             cls._tracer = None
             cls._installed = False
-            cls._sigmask_before_fork = None
+            # Signal masks are per thread, and threads can fork concurrently
+            cls._fork_state = threading.local()
         return cls._instance
 
     @property
@@ -398,18 +400,18 @@ class HookManager:
         # an at-fork hook. multiprocessing.Pool.terminate() sends SIGTERM to
         # its workers only once and waits for them, so a lost SIGTERM means a
         # deadlock. Fork with SIGTERM blocked so it stays pending in the child.
-        self._sigmask_before_fork = None
+        self._fork_state.sigmask = None
         if self.multiprocess_tracer is not None:
-            self._sigmask_before_fork = signal.pthread_sigmask(
+            self._fork_state.sigmask = signal.pthread_sigmask(
                 signal.SIG_BLOCK, {signal.SIGTERM}
             )
 
     def _after_fork_in_parent(self):
-        if self._sigmask_before_fork is not None:
-            signal.pthread_sigmask(signal.SIG_SETMASK, self._sigmask_before_fork)
+        if self._fork_state.sigmask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, self._fork_state.sigmask)
 
     def _after_fork(self):
-        if self._sigmask_before_fork is None:
+        if self._fork_state.sigmask is None:
             return
         try:
             if (tracer := self.multiprocess_tracer) is not None:
@@ -430,7 +432,7 @@ class HookManager:
         handler = signal.getsignal(signal.SIGTERM)
         if callable(handler):
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        signal.pthread_sigmask(signal.SIG_SETMASK, self._sigmask_before_fork)
+        signal.pthread_sigmask(signal.SIG_SETMASK, self._fork_state.sigmask)
         if callable(handler):
             signal.signal(signal.SIGTERM, handler)
 
