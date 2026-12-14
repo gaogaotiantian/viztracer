@@ -271,9 +271,10 @@ class VizTracer(Tracer):
 
     def connect_report_server(self) -> None:
         assert self.report_endpoint is not None
-        if self.report_socket_file is not None:
+        if (old_socket_file := self.report_socket_file) is not None:
+            self.report_socket_file = None
             try:
-                self.report_socket_file.close()
+                old_socket_file.close()
             except Exception:  # pragma: no cover
                 pass
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -684,7 +685,10 @@ class VizTracer(Tracer):
             ):
                 same_line_print("Saving trace data, this could take a while")
             os.chdir(self.cwd)
-            self.save()
+            # If the process exits before the tracer finished connecting to the
+            # report server, nothing was traced, so save() would only warn
+            if self.report_endpoint is None or self.report_socket_file is not None:
+                self.save()
             self.terminate()
 
     def enable_thread_tracing(self) -> None:
