@@ -8,6 +8,7 @@ import multiprocessing
 import os
 import signal
 import sys
+import sysconfig
 import tempfile
 import textwrap
 import unittest
@@ -846,6 +847,234 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             expected_output_file=None,
             expected_stdout="done",
         )
+
+    @unittest.skipIf(
+        not sysconfig.get_config_var("Py_GIL_DISABLED"),
+        "the add_* race needs a free-threaded build",
+    )
+    def test_stop_while_threads_add_api(self):
+        # add_instant/add_counter/log_event from other threads write the same
+        # ring buffer that stop()/parse()/clear() walk. The tracer must drain
+        # the in-flight adds before walking, otherwise the buffer is corrupted
+        # and crashes (free-threaded builds).
+        script = """
+            import threading
+            import time
+
+            from viztracer import VizTracer
+
+            done = False
+
+            def busy(tracer):
+                i = 0
+                while not done:
+                    tracer.add_instant("instant", {"i": i})
+                    tracer.add_counter("counter", {"i": i})
+                    with tracer.log_event("event"):
+                        pass
+                    i += 1
+
+            tracer = VizTracer(verbose=0, tracer_entries=100000)
+            threads = [threading.Thread(target=busy, args=(tracer,)) for _ in range(8)]
+            tracer.start()
+            for t in threads:
+                t.start()
+            deadline = time.monotonic() + 3
+            for _ in range(300):
+                time.sleep(0.0002)
+                tracer.stop()
+                tracer.parse()
+                tracer.clear()
+                tracer.start()
+                if time.monotonic() > deadline:
+                    break
+            tracer.stop()
+            done = True
+            for t in threads:
+                t.join()
+            print("done")
+            """
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
+    def test_stop_while_repr_blocks(self):
+        # An argument __repr__ can release the GIL even on GIL builds. stop()
+        # from another thread used to flush the call the callback is filling
+        # while the repr is blocked, and the callback crashed on the cleared
+        # node when the repr returned.
+        script = """
+            import threading
+
+            from viztracer import VizTracer
+
+            in_repr = threading.Event()
+            release = threading.Event()
+
+            class Slow:
+                def __repr__(self):
+                    if threading.current_thread() is threading.main_thread():
+                        # Thread.__init__ reprs the args for the thread name
+                        return "Slow()"
+                    in_repr.set()
+                    release.wait(5)
+                    return "Slow()"
+
+            def f(x):
+                return x
+
+            tracer = VizTracer(log_func_args=True, verbose=0)
+            tracer.start()
+            thread = threading.Thread(target=f, args=(Slow(),))
+            thread.start()
+            in_repr.wait(5)
+            releaser = threading.Timer(0.1, release.set)
+            releaser.start()
+            tracer.stop()
+            thread.join()
+            releaser.join()
+            tracer.parse()
+            print("done")
+            """
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
+    def test_nested_add_in_repr(self):
+        # An add_* called from inside a guarded __repr__ must not clear the
+        # in_callback of the outer callback: stop() would stop waiting and
+        # flush the stack under the repr (crashes on free-threaded builds).
+        script = """
+            import threading
+
+            from viztracer import VizTracer
+
+            in_repr = threading.Event()
+            release = threading.Event()
+
+            class Slow:
+                def __repr__(self):
+                    if threading.current_thread() is threading.main_thread():
+                        return "Slow()"
+                    tracer.add_instant("from repr")
+                    in_repr.set()
+                    release.wait(5)
+                    return "Slow()"
+
+            def f(x):
+                return x
+
+            tracer = VizTracer(log_func_args=True, verbose=0)
+            tracer.start()
+            thread = threading.Thread(target=f, args=(Slow(),))
+            thread.start()
+            in_repr.wait(5)
+            releaser = threading.Timer(0.1, release.set)
+            releaser.start()
+            tracer.stop()
+            thread.join()
+            releaser.join()
+            tracer.parse()
+            print("done")
+            """
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
+    def test_stop_in_repr_second_session(self):
+        # stop() called from an argument __repr__ skips the thread's stack in
+        # the flush; the callback must drop its own stale frames so the next
+        # session records normally instead of warning "Unexpected function
+        # return, tracing is stopped".
+        script = """
+            import warnings
+
+            from viztracer import VizTracer
+
+            class StopRepr:
+                def __repr__(self):
+                    tracer.stop()
+                    return "StopRepr()"
+
+            def inner(x):
+                return 1
+
+            def outer():
+                inner(StopRepr())
+
+            def outer2():
+                outer()
+
+            tracer = VizTracer(log_func_args=True, verbose=0)
+            outer2()  # not traced yet
+            tracer.start()
+            outer2()  # stop() happens inside the repr of inner's arg
+            tracer.parse()
+            tracer.clear()
+
+            def a():
+                return 1
+
+            def b():
+                return a()
+
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                tracer.start()
+                for _ in range(3):
+                    b()
+                tracer.stop()
+                assert not w, [str(x.message) for x in w]
+            tracer.parse()
+            names = [e.get("name") for e in tracer.data["traceEvents"] if e["ph"] in "XB"]
+            assert len(names) == 6, names
+            print("done")
+            """
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
+
+class TestSaveWhileTracing(CmdlineTmpl):
+    # save() walks the buffer, so it has to stop the tracer first. It used to
+    # dump a ring buffer that other threads were still writing and left
+    # tracing enabled.
+    def test_save_stops_tracing(self):
+        script = """
+            import threading
+
+            from viztracer import VizTracer
+
+            done = False
+
+            def busy():
+                while not done:
+                    pass
+
+            tracer = VizTracer(verbose=0, dump_raw=True)
+            tracer.start()
+            thread = threading.Thread(target=busy)
+            thread.start()
+            try:
+                tracer.save("result.json")
+                assert not tracer.enable
+            finally:
+                done = True
+                thread.join()
+            """
+        self.template([sys.executable, "cmdline_test.py"], script=script)
 
 
 class TestStopDuringRetvalRepr(CmdlineTmpl):

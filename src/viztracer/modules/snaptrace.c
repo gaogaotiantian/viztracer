@@ -26,6 +26,15 @@
 #include "util.h"
 #include "eventnode.h"
 
+#if PY_VERSION_HEX < 0x030D0000
+// 3.11 and 3.12 only have GIL builds, where every access to collecting and
+// in_callback is protected by the GIL. Plain accesses are enough; the names
+// keep one code path.
+#define _Py_atomic_load_int(addr) (*(addr))
+#define _Py_atomic_store_int(addr, value) (*(addr) = (value))
+#define _Py_atomic_store_int_release(addr, value) (*(addr) = (value))
+#endif
+
 
 TracerObject* curr_tracer = NULL;
 PyObject* threading_module = NULL;
@@ -104,12 +113,14 @@ unicode_startswith(PyObject* s, const char* prefix, size_t prefix_len)
     return ret > 0;
 }
 
+// Allocate the next node in the ring. Callers either hold snaptrace_mutex or
+// call get_next_node(); nested critical sections on the same mutex suspend
+// the outer one, so the mutex must be taken exactly once per operation.
 static inline struct EventNode*
-get_next_node(TracerObject* self)
+get_next_node_unlocked(TracerObject* self)
 {
     struct EventNode* node = NULL;
 
-    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
     node = self->buffer + self->buffer_tail_idx;
     // This is actually faster than modulo
     self->buffer_tail_idx = self->buffer_tail_idx + 1;
@@ -125,8 +136,17 @@ get_next_node(TracerObject* self)
     } else {
         self->total_entries += 1;
     }
-    SNAPTRACE_THREAD_PROTECT_END();
 
+    return node;
+}
+
+static inline struct EventNode*
+get_next_node(TracerObject* self)
+{
+    struct EventNode* node;
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    node = get_next_node_unlocked(self);
+    SNAPTRACE_THREAD_PROTECT_END();
     return node;
 }
 
@@ -413,12 +433,13 @@ snaptrace_threaddestructor(void* key) {
 }
 
 // =============================================================================
-// Free threading: stop() vs. tracing callbacks
+// stop() vs. tracing callbacks
 // =============================================================================
 
-// stop() flushes the unfinished calls on the stack of every thread. With the
-// GIL, no other thread can be in a tracing callback at that point. Without it,
-// another thread could be pushing or popping its stack at the same time.
+// stop() flushes the unfinished calls on the stack of every thread. Another
+// thread could be in a tracing callback at the same time, pushing or popping
+// its stack, or running Python code that releases the GIL -- an argument
+// __repr__ can block even on GIL builds.
 //
 // A callback first checks collecting and skips the event if it is already 0,
 // so callbacks arriving during stop() don't keep it waiting. Otherwise it
@@ -428,11 +449,10 @@ snaptrace_threaddestructor(void* key) {
 // collecting == 0 and leaves the stack alone, or stop() sees in_callback and
 // waits for the callback to end.
 
-#ifdef Py_GIL_DISABLED
-
 static inline int
 callback_enter(TracerObject* self, struct ThreadInfo** info)
 {
+#ifdef Py_GIL_DISABLED
     if (!_Py_atomic_load_int(&self->collecting)) {
         return 0;
     }
@@ -444,6 +464,13 @@ callback_enter(TracerObject* self, struct ThreadInfo** info)
         return -1;
     }
     _Py_atomic_store_int(&(*info)->in_callback, 1);
+#else
+    // Tracing callbacks check collecting in prepare_before_trace(), and the
+    // sections that run Python code raise in_callback via python_enter().
+    // stop() cannot run concurrently with a callback that holds the GIL.
+    (void)self;
+    (void)info;
+#endif
     return 1;
 }
 
@@ -453,6 +480,47 @@ callback_exit(struct ThreadInfo* info)
     if (info) {
         _Py_atomic_store_int_release(&info->in_callback, 0);
     }
+}
+
+// Anything that can run Python code inside a callback or a public tracing
+// API must be wrapped in python_enter()/python_exit(): the code may release
+// the GIL or call stop(), and stop() must wait for it (via in_callback)
+// instead of flushing the state under it.
+//
+// Free-threaded builds already raise in_callback for whole tracing callbacks
+// in callback_enter(), so a nested python_enter() does nothing and its
+// python_exit() must not clear the flag.
+static inline int
+python_enter(struct ThreadInfo* info)
+{
+    if (_Py_atomic_load_int(&info->in_callback)) {
+        return 0;
+    }
+    _Py_atomic_store_int(&info->in_callback, 1);
+    return 1;
+}
+
+static inline void
+python_exit(struct ThreadInfo* info, int guarded)
+{
+    if (guarded) {
+        _Py_atomic_store_int_release(&info->in_callback, 0);
+    }
+}
+
+// Drop every call left on the stack, e.g. after stop() skipped this
+// thread's stack because the thread itself was inside a callback
+static void
+drop_stack(struct ThreadInfo* info)
+{
+    struct FunctionNode* func_node = info->stack_top;
+    while (func_node->prev) {
+        Py_CLEAR(func_node->args);
+        Py_CLEAR(func_node->func);
+        func_node = func_node->prev;
+    }
+    info->stack_top = func_node;
+    info->curr_stack_depth = 0;
 }
 
 static inline int
@@ -483,7 +551,7 @@ stop_collecting(TracerObject* self, struct ThreadInfo* curr_info)
         }
         SNAPTRACE_THREAD_PROTECT_END();
         if (busy) {
-            // Detach, as the callback may be waiting for a stop-the-world
+            // Detach, so a callback that released the GIL can run and finish
             Py_BEGIN_ALLOW_THREADS
             // Let a thread preempted in a callback run and clear its flag.
 #if _WIN32
@@ -519,32 +587,42 @@ snaptrace_atfork_child(void)
 }
 #endif
 
-#else
-
-static inline int
-callback_enter(TracerObject* Py_UNUSED(self), struct ThreadInfo** Py_UNUSED(info))
+// The add_* APIs don't go through prepare_before_trace(), so they follow the
+// same protocol themselves: raise in_callback so stop() waits for an add in
+// flight, and re-check collecting after raising -- an add that loses the race
+// against stop() must bail out before touching the buffer. Returns the thread
+// info to record with, or NULL when nothing should be recorded; *guarded_out
+// must be passed to python_exit() when the add is done. On error an exception
+// is set.
+static inline struct ThreadInfo*
+add_enter(TracerObject* self, int* guarded_out)
 {
-    return 1;
-}
+    *guarded_out = 0;
 
-static inline void
-callback_exit(struct ThreadInfo* Py_UNUSED(info))
-{
-}
+    if (!is_collecting(self)) {
+        return NULL;
+    }
 
-static inline int
-is_collecting(TracerObject* self)
-{
-    return self->collecting;
-}
+    struct ThreadInfo* info = get_thread_info(self);
+    if (!info) {
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
+        }
+        return NULL;
+    }
 
-static inline void
-stop_collecting(TracerObject* self, struct ThreadInfo* Py_UNUSED(curr_info))
-{
-    self->collecting = 0;
-}
+    // An add_* called from Python code that is already guarded, like an
+    // argument __repr__ calling add_instant, must not clear the outer
+    // in_callback when it returns
+    *guarded_out = python_enter(info);
+    if (!is_collecting(self)) {
+        python_exit(info, *guarded_out);
+        *guarded_out = 0;
+        return NULL;
+    }
 
-#endif
+    return info;
+}
 
 // =============================================================================
 // Tracing function, triggered when FEE
@@ -688,7 +766,16 @@ tracer_pycall_callback(TracerObject* self, PyCodeObject* code)
     info->stack_top->ts = get_ts();
     info->stack_top->func = Py_NewRef(code);
     if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_FUNCTION_ARGS)) {
+        int guarded = python_enter(info);
         log_func_args(info->stack_top, PyEval_GetFrame(), self->log_func_repr);
+        python_exit(info, guarded);
+        if (info->flush_skipped) {
+            // stop() ran inside the repr and skipped this thread's stack:
+            // drop the call this callback pushed and the stale frames below it
+            info->flush_skipped = 0;
+            drop_stack(info);
+            return 0;
+        }
     }
 
     info->curr_stack_depth += 1;
@@ -775,8 +862,10 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
             PyObject* retval = NULL;
             // arg is NULL if the function exits with an exception
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_RETURN_VALUE) && arg) {
-                // The repr can run Python code that calls stop(), which flushes
-                // this stack
+                // The repr can run Python code that releases the GIL or calls
+                // stop(); stop() must wait for it instead of flushing this
+                // stack under it
+                int guarded = python_enter(info);
                 if (self->log_func_repr) {
                     retval = PyObject_CallOneArg(self->log_func_repr, arg);
                 } else {
@@ -786,10 +875,13 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
                     retval = PyUnicode_FromString("Not Displayable");
                     PyErr_Clear();
                 }
-                if (info->stack_top != stack_top) {
-                    // The flush already logged this call as unfinished, and
-                    // took the stack node
-                    Py_DECREF(retval);
+                python_exit(info, guarded);
+                if (info->flush_skipped) {
+                    // stop() ran inside the repr and skipped this thread's
+                    // stack: drop this call and the stale frames below it
+                    info->flush_skipped = 0;
+                    Py_XDECREF(retval);
+                    drop_stack(info);
                     return 0;
                 }
             }
@@ -937,7 +1029,7 @@ tracer_tracefunc(PyObject* obj, PyFrameObject* frame, int what, PyObject* arg)
 {
     TracerObject* self = (TracerObject*) obj;
     int ret = 0;
-    
+
     if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) &&
             (what == PyTrace_C_CALL || what == PyTrace_C_RETURN || what == PyTrace_C_EXCEPTION)) {
         return 0;
@@ -1339,7 +1431,7 @@ cleanup:
 // =============================================================================
 
 static void
-tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
+tracer__flush_unfinished(TracerObject* self, int flush_as_finish, struct ThreadInfo* curr_info)
 {
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
 
@@ -1347,7 +1439,17 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
     while(meta_node) {
         struct ThreadInfo* info = meta_node->thread_info;
 
+        // stop() can be called from Python code run by a callback of the
+        // stopping thread itself, like an argument __repr__. Flushing that
+        // thread's stack would clear the nodes under the callback, so it is
+        // skipped and marked; the callback drops its own stack when it is
+        // done with the Python code.
         if (info == NULL) {
+            meta_node = meta_node->next;
+            continue;
+        }
+        if (info == curr_info && _Py_atomic_load_int(&info->in_callback)) {
+            info->flush_skipped = 1;
             meta_node = meta_node->next;
             continue;
         }
@@ -1362,7 +1464,7 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
 
         while (func_node->prev && info->curr_stack_depth > 0) {
             // Fake a FEE node to get the name
-            struct EventNode* fee_node = get_next_node(self);
+            struct EventNode* fee_node = get_next_node_unlocked(self);
 
             fee_node->ntype = FEE_NODE;
             fee_node->ts = func_node->ts;
@@ -1467,9 +1569,9 @@ tracer_stop(TracerObject* self, PyObject* stop_option)
 
         if (PyUnicode_CheckExact(stop_option) &&
                 strcmp(PyUnicode_AsUTF8(stop_option), "flush_as_finish") == 0) {
-            tracer__flush_unfinished(self, 1);
+            tracer__flush_unfinished(self, 1, info);
         } else {
-            tracer__flush_unfinished(self, 0);
+            tracer__flush_unfinished(self, 0, info);
         }
         info->curr_stack_depth = 0;
         info->ignore_stack_depth = 0;
@@ -2082,6 +2184,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
 static PyObject*
 tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
     struct EventNode* curr = self->buffer + self->buffer_head_idx;
     while (curr != self->buffer + self->buffer_tail_idx) {
         struct EventNode* node = curr;
@@ -2092,6 +2195,7 @@ tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
         }
     }
     self->buffer_tail_idx = self->buffer_head_idx;
+    SNAPTRACE_THREAD_PROTECT_END();
 
     Py_RETURN_NONE;
 }
@@ -2161,18 +2265,18 @@ tracer_addinstant(TracerObject* self, PyObject* args, PyObject* kw)
     static char* kwlist[] = {"name", "args", "scope", NULL};
     const char* allowed_scope[] = {"g", "p", "t"};
 
-    if (!self->collecting) {
+    int guarded = 0;
+    struct ThreadInfo* info = add_enter(self, &guarded);
+    if (!info) {
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
         Py_RETURN_NONE;
     }
 
     if (!PyArg_ParseTupleAndKeywords(args, kw, "O|OO", kwlist,
                                      &name, &instant_args, &scope)) {
-        return NULL;
-    }
-
-    struct ThreadInfo* info = get_thread_info(self);
-    if (!info) {
-        PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
+        python_exit(info, guarded);
         return NULL;
     }
 
@@ -2185,6 +2289,7 @@ tracer_addinstant(TracerObject* self, PyObject* args, PyObject* kw)
     } else {
         if (!PyUnicode_CheckExact(scope)) {
             PyErr_SetString(PyExc_TypeError, "Scope must be a string");
+            python_exit(info, guarded);
             return NULL;
         }
         for (int i = 0; i < 3; i++) {
@@ -2193,20 +2298,24 @@ tracer_addinstant(TracerObject* self, PyObject* args, PyObject* kw)
             }
             if (i == 2) {
                 PyErr_SetString(PyExc_ValueError, "Scope must be one of 'g', 'p', 't'");
+                python_exit(info, guarded);
                 return NULL;
             }
         }
         Py_INCREF(scope);
     }
 
-    node = get_next_node(self);
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    node = get_next_node_unlocked(self);
     node->ntype = INSTANT_NODE;
     node->tid = info->tid;
     node->ts = get_ts();
     node->data.instant.name = Py_NewRef(name);
     node->data.instant.args = Py_NewRef(instant_args);
     node->data.instant.scope = scope;
+    SNAPTRACE_THREAD_PROTECT_END();
 
+    python_exit(info, guarded);
     Py_RETURN_NONE;
 }
 
@@ -2217,17 +2326,17 @@ tracer_addfunctionarg(TracerObject* self, PyObject* args, PyObject* kw)
     PyObject* value = NULL;
     static char* kwlist[] = {"key", "value", NULL};
 
-    if (!self->collecting) {
+    int guarded = 0;
+    struct ThreadInfo* info = add_enter(self, &guarded);
+    if (!info) {
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
         Py_RETURN_NONE;
     }
 
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OO", kwlist, &key, &value)) {
-        return NULL;
-    }
-
-    struct ThreadInfo* info = get_thread_info(self);
-    if (!info) {
-        PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
+        python_exit(info, guarded);
         return NULL;
     }
 
@@ -2238,6 +2347,7 @@ tracer_addfunctionarg(TracerObject* self, PyObject* args, PyObject* kw)
 
     PyDict_SetItem(fnode->args, key, value);
 
+    python_exit(info, guarded);
     Py_RETURN_NONE;
 }
 
@@ -2249,29 +2359,31 @@ tracer_addcounter(TracerObject* self, PyObject* args, PyObject* kw)
     static char* kwlist[] = {"name", "args", NULL};
     struct EventNode* node = NULL;
 
-    if (!self->collecting) {
+    int guarded = 0;
+    struct ThreadInfo* info = add_enter(self, &guarded);
+    if (!info) {
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
         Py_RETURN_NONE;
     }
 
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OO", kwlist,
                                      &name, &counter_args)) {
+        python_exit(info, guarded);
         return NULL;
     }
 
-    struct ThreadInfo* info = get_thread_info(self);
-
-    if (!info) {
-        PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
-        return NULL;
-    }
-
-    node = get_next_node(self);
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    node = get_next_node_unlocked(self);
     node->ntype = COUNTER_NODE;
     node->tid = info->tid;
     node->ts = get_ts();
     node->data.counter.name = Py_NewRef(name);
     node->data.counter.args = Py_NewRef(counter_args);
+    SNAPTRACE_THREAD_PROTECT_END();
 
+    python_exit(info, guarded);
     Py_RETURN_NONE;
 }
 
@@ -2285,19 +2397,18 @@ tracer_addobject(TracerObject* self, PyObject* args, PyObject* kw)
     static char* kwlist[] = {"ph", "obj_id", "name", "args", NULL};
     struct EventNode* node = NULL;
 
-    if (!self->collecting) {
+    int guarded = 0;
+    struct ThreadInfo* info = add_enter(self, &guarded);
+    if (!info) {
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
         Py_RETURN_NONE;
     }
 
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OOO|O", kwlist,
                                      &ph, &id, &name, &object_args)) {
-        return NULL;
-    }
-
-    struct ThreadInfo* info = get_thread_info(self);
-
-    if (!info) {
-        PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
+        python_exit(info, guarded);
         return NULL;
     }
 
@@ -2305,7 +2416,8 @@ tracer_addobject(TracerObject* self, PyObject* args, PyObject* kw)
         object_args = Py_None;
     }
 
-    node = get_next_node(self);
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    node = get_next_node_unlocked(self);
     node->ntype = OBJECT_NODE;
     node->tid = info->tid;
     node->ts = get_ts();
@@ -2313,7 +2425,9 @@ tracer_addobject(TracerObject* self, PyObject* args, PyObject* kw)
     node->data.object.id = Py_NewRef(id);
     node->data.object.name = Py_NewRef(name);
     node->data.object.args = Py_NewRef(object_args);
+    SNAPTRACE_THREAD_PROTECT_END();
 
+    python_exit(info, guarded);
     Py_RETURN_NONE;
 }
 
@@ -2324,21 +2438,26 @@ tracer_addraw(TracerObject* self, PyObject* args, PyObject* kw)
     static char* kwlist[] = {"raw", NULL};
     struct EventNode* node = NULL;
 
+    // Unlike the other add_* APIs, add_raw records even when the tracer is
+    // not collecting -- log_sparse injects events into a tracer that was
+    // never started -- so it cannot be drained by stop() and instead fills
+    // the node under the critical section, serialized with the walkers.
     if (!PyArg_ParseTupleAndKeywords(args, kw, "O", kwlist, &raw)) {
         return NULL;
     }
 
     struct ThreadInfo* info = get_thread_info(self);
-
     if (!info) {
         PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
         return NULL;
     }
 
-    node = get_next_node(self);
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    node = get_next_node_unlocked(self);
     node->tid = info->tid;
     node->ntype = RAW_NODE;
     node->data.raw = Py_NewRef(raw);
+    SNAPTRACE_THREAD_PROTECT_END();
 
     Py_RETURN_NONE;
 }
@@ -2379,11 +2498,17 @@ tracer_getfunctionarg(TracerObject* self, PyObject* Py_UNUSED(unused))
     }
 
     struct FunctionNode* fnode = info->stack_top;
-    if (!fnode->args) {
+    PyObject* args = NULL;
+    // flush_unfinished() holds the mutex while it clears the stack nodes
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    if (fnode->args) {
+        args = Py_NewRef(fnode->args);
+    }
+    SNAPTRACE_THREAD_PROTECT_END();
+    if (!args) {
         Py_RETURN_NONE;
     }
-
-    return Py_NewRef(fnode->args);
+    return args;
 }
 
 static PyObject*
@@ -2601,9 +2726,9 @@ PyInit_snaptrace(void)
 
 #ifdef Py_GIL_DISABLED
     PyUnstable_Module_SetGIL(m, Py_MOD_GIL_NOT_USED);
+#endif
 #if !defined(_WIN32)
     pthread_atfork(NULL, NULL, snaptrace_atfork_child);
-#endif
 #endif
 
     Py_INCREF(&TracerType);
