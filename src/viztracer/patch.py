@@ -221,7 +221,11 @@ def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
             tracer.clear()
             tracer.reset_stack()
 
-            tracer.connect_report_server()
+            # No socket means the os-level after-fork hook already failed to reconnect
+            if tracer.report_socket_file is None or not tracer.connect_report_server():
+                # The report server is unreachable. Run this process untraced
+                tracer.stop()
+                return
 
             if tracer._afterfork_cb:
                 tracer._afterfork_cb(
@@ -430,7 +434,10 @@ class HookManager:
                 if tracer.report_socket_file is not None:
                     # Reconnect to report server in the forked child process
                     # otherwise it conflicts with the parent's connection
-                    tracer.connect_report_server()
+                    if not tracer.connect_report_server():
+                        # The report server is unreachable. Run this process untraced
+                        tracer.stop()
+                        return
                 tracer.register_exit()
                 tracer.start()
         finally:
