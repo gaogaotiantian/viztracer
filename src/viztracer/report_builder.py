@@ -16,7 +16,7 @@ except ImportError:
     json = stdlib_json  # type: ignore
 
 from . import __version__
-from .util import color_print, safe_print, same_line_print
+from .util import atomic_write, color_print, safe_print, same_line_print
 
 
 def _json_loads(json_str: str) -> dict[str, Any]:
@@ -317,18 +317,16 @@ class ReportBuilder:
                 os.makedirs(os.path.dirname(output_file), exist_ok=True)
 
             file_type = output_file.split(".")[-1]
-
-            if file_type == "html":
-                with open(output_file, "w", encoding="utf-8") as f:
-                    self.generate_report(f, output_format="html", file_info=file_info)
-            elif file_type == "json":
-                with open(output_file, "w", encoding="utf-8") as f:
-                    self.generate_report(f, output_format="json", file_info=file_info)
-            elif file_type == "gz":
-                with gzip.open(output_file, "wt", encoding="utf-8") as f:
-                    self.generate_report(f, output_format="json", file_info=file_info)
-            else:
+            if file_type not in ("html", "json", "gz"):
                 raise Exception("Only html, json and gz are supported")
+
+            output_format = "html" if file_type == "html" else "json"
+            opener = gzip.open if file_type == "gz" else open
+            with atomic_write(output_file) as tmp_file:
+                with opener(tmp_file, "wt", encoding="utf-8") as f:
+                    self.generate_report(
+                        f, output_format=output_format, file_info=file_info
+                    )
         else:
             self.generate_report(output_file, output_format="json", file_info=file_info)
 
