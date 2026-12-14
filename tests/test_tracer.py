@@ -283,7 +283,7 @@ class TestTracerFeature(BaseTmpl):
         )
 
     def test_log_func_repr_interrupt(self):
-        # A signal handler can raise KeyboardInterrupt in a repr run by the tracer
+        # Like a Ctrl-C landing in a repr run by the tracer
         class Interrupt:
             def __repr__(self):
                 raise KeyboardInterrupt
