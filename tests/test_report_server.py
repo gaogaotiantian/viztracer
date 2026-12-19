@@ -4,6 +4,7 @@
 
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -15,9 +16,24 @@ import warnings
 
 from viztracer import VizTracer
 from viztracer.report_server import ReportServer
+from viztracer.vizplugin import VizPluginBase
 
 from .cmdline_tmpl import CmdlineTmpl
 from .util import cmd_with_coverage, get_free_port
+
+
+class _TerminateProbePlugin(VizPluginBase):
+    def __init__(self):
+        self.terminated = False
+
+    def support_version(self):
+        return "0.10.5"
+
+    def message(self, m_type, payload):
+        if m_type == "command" and payload["cmd_type"] == "terminate":
+            self.terminated = True
+            return {"success": True}
+        return {}
 
 
 class TestReportServer(CmdlineTmpl):
@@ -82,6 +98,102 @@ class TestReportServer(CmdlineTmpl):
 
         out, _ = p.communicate("\n")
         self.assertIn("No reports collected, nothing to save.", out)
+
+    @unittest.skipIf(sys.platform == "win32", "Requires POSIX process groups")
+    def test_process_group_signals(self):
+        def read_until(stream, marker: bytes, timeout: float) -> bytes | None:
+            """Read a process's stdout until the marker appears. Returns the data read
+            so far, or None if the marker didn't show up in time."""
+            end_time = time.monotonic() + timeout
+            buf = b""
+            fd = stream.fileno()
+            while time.monotonic() < end_time:
+                if select.select([fd], [], [], 0.1)[0]:
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        return None
+                    buf += chunk
+                    if marker in buf:
+                        return buf
+            return None
+
+        script = """
+import time
+
+def work():
+    print('ready', flush=True)
+    time.sleep(60)
+
+work()
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                with self.subTest(signal=sig):
+                    output_file = os.path.join(tmpdir, f"{sig.name}.json")
+                    proc = subprocess.Popen(
+                        [
+                            sys.executable,
+                            "-m",
+                            "viztracer",
+                            "-o",
+                            output_file,
+                            "-c",
+                            script,
+                        ],
+                        start_new_session=True,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    )
+                    try:
+                        self.assertIsNotNone(read_until(proc.stdout, b"ready\n", 30))
+                        os.killpg(proc.pid, sig)
+                        output, _ = proc.communicate(timeout=30)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait()
+                    self.assertTrue(os.path.isfile(output_file), output)
+                    with open(output_file) as f:
+                        data = json.load(f)
+                    self.assertTrue(
+                        any("work" in event["name"] for event in data["traceEvents"]),
+                        output,
+                    )
+
+    def test_report_server_orphan_guard(self):
+        # A server whose parent pid doesn't match its real parent, e.g. because
+        # the tracer that started it died, gives up instead of waiting forever.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            server_proc, _ = ReportServer.start_process(
+                output_file=f"{tmpdir}/result.json",
+                report_endpoint=f"127.0.0.1:{get_free_port()}|parent_pid=99999999",
+            )
+            try:
+                self.assertEqual(0, server_proc.wait(timeout=15))
+            finally:
+                if server_proc.poll() is None:
+                    server_proc.kill()
+                    server_proc.wait()
+
+    def test_exit_routine_terminates_on_save_error(self):
+        # terminate() must run even when save() raises at exit, so that plugins
+        # get their terminate event.
+        pl = _TerminateProbePlugin()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracer = VizTracer(
+                output_file=f"{tmpdir}/result.json",
+                ignore_multiprocess=False,
+                verbose=0,
+                plugins=[pl],
+            )
+            tracer.start()
+            tracer.report_server_process.kill()
+            tracer.report_server_process.wait()
+            with self.assertRaises(RuntimeError):
+                tracer.exit_routine()
+            self.assertTrue(pl.terminated)
 
     def test_report_server_down(self):
         with tempfile.TemporaryDirectory() as tmpdir:
