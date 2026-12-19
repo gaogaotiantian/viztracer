@@ -239,38 +239,6 @@ Tracer_lib_file_path_getter(TracerObject* self, void* closure)
 }
 
 static int
-Tracer_process_name_setter(TracerObject* self, PyObject* value, void* closure)
-{
-    if (value == NULL) {
-        PyErr_SetString(PyExc_AttributeError, "Cannot delete the attribute");
-        return -1;
-    }
-
-    if (value == Py_None) {
-        Py_CLEAR(self->process_name);
-        return 0;
-    }
-
-    if (!PyUnicode_Check(value)) {
-        PyErr_SetString(PyExc_TypeError, "process_name must be a string");
-        return -1;
-    }
-
-    Py_INCREF(value);
-    Py_XSETREF(self->process_name, value);
-    return 0;
-}
-
-static PyObject*
-Tracer_process_name_getter(TracerObject* self, void* closure)
-{
-    if (self->process_name == NULL) {
-        Py_RETURN_NONE;
-    }
-    return Py_NewRef(self->process_name);
-}
-
-static int
 Tracer_min_duration_setter(TracerObject* self, PyObject* value, void* closure)
 {
     if (value == NULL) {
@@ -477,7 +445,6 @@ PyGetSetDef Tracer_getsetters[] = {
     {"ignore_frozen", (getter)Tracer_ignore_frozen_getter, (setter)Tracer_ignore_frozen_setter, "ignore_frozen", NULL},
     {"verbose", (getter)Tracer_verbose_getter, (setter)Tracer_verbose_setter, "verbose", NULL},
     {"lib_file_path", (getter)Tracer_lib_file_path_getter, (setter)Tracer_lib_file_path_setter, "lib_file_path", NULL},
-    {"process_name", (getter)Tracer_process_name_getter, (setter)Tracer_process_name_setter, "process_name", NULL},
     {"min_duration", (getter)Tracer_min_duration_getter, (setter)Tracer_min_duration_setter, "min_duration", NULL},
     {"log_func_retval", (getter)Tracer_log_func_retval_getter, (setter)Tracer_log_func_retval_setter, "log_func_retval", NULL},
     {"log_func_args", (getter)Tracer_log_func_args_getter, (setter)Tracer_log_func_args_setter, "log_func_args", NULL},

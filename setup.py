@@ -51,7 +51,7 @@ setuptools.setup(
         setuptools.Extension(
             "viztracer.snaptrace",
             sources=[
-                "src/viztracer/modules/util.c",
+                "src/viztracer/modules/dump.c",
                 "src/viztracer/modules/eventnode.c",
                 "src/viztracer/modules/quicktime.c",
                 "src/viztracer/modules/snaptrace.c",

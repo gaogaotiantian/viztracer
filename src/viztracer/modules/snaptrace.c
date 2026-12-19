@@ -24,13 +24,12 @@
 #include "pythoncapi_compat.h"
 #include "snaptrace.h"
 #include "quicktime.h"
-#include "util.h"
 #include "eventnode.h"
+#include "dump.h"
 
 
 TracerObject* curr_tracer = NULL;
 PyObject* threading_module = NULL;
-PyObject* multiprocessing_module = NULL;
 PyObject* json_module = NULL;
 PyObject* asyncio_module = NULL;
 PyObject* asyncio_tasks_module = NULL;
@@ -42,7 +41,7 @@ PyObject* sys_monitoring_missing = NULL;
 PyObject* curr_task_getters[2] = {0};
 
 #ifdef Py_GIL_DISABLED
-static PyMutex snaptrace_mutex = {0};
+PyMutex snaptrace_mutex = {0};
 #endif
 
 // =============================================================================
@@ -72,6 +71,13 @@ get_ts()
     prev_ts = curr_ts;
     return curr_ts;
 #endif
+}
+
+// target and prefix has to be NULL-terminated
+static inline int startswith(const char* target, const char* prefix)
+{
+    size_t len = strlen(prefix);
+    return strncmp(target, prefix, len) == 0;
 }
 
 // startswith(PyUnicode_AsUTF8(s), prefix), without the calls in the common
@@ -1564,34 +1570,26 @@ tracer_resume(TracerObject* self, PyObject* Py_UNUSED(unused))
     Py_RETURN_NONE;
 }
 
+// load() returns the trace events as a list of dicts. The caller passes the
+// pid and the process name. dump() writes the same events; this stays until
+// the C load() is gone.
 static PyObject*
-get_asyncio_task_name(PyObject* task)
+tracer_load(TracerObject* self, PyObject* args, PyObject* kw)
 {
-    // Return the task's name as a str, or "Task" if it can't be retrieved.
-    // asyncio tasks have get_name(), trio tasks have name
-    PyObject* name = PyObject_CallMethod(task, "get_name", NULL);
-    if (name == NULL) {
-        PyErr_Clear();
-        name = PyObject_GetAttrString(task, "name");
-    }
-    if (name != NULL && !PyUnicode_Check(name)) {
-        Py_SETREF(name, PyObject_Str(name));
-    }
-    if (name == NULL) {
-        PyErr_Clear();
-        name = PyUnicode_FromString("Task");
-    }
-    return name;
-}
+    static char* kwlist[] = {"pid", "process_name", NULL};
+    PyObject* lst = NULL;
+    long pid_in = 0;
+    PyObject* process_name_in = NULL;
 
-static PyObject*
-tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
-{
-    PyObject* lst = PyList_New(0);
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "lO", kwlist, &pid_in, &process_name_in)) {
+        return NULL;
+    }
+
+    lst = PyList_New(0);
 
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
     struct EventNode* curr = self->buffer + self->buffer_head_idx;
-    PyObject* pid = NULL;
+    PyObject* pid = PyLong_FromLong(pid_in);
     PyObject* cat_fee = PyUnicode_FromString("FEE");
     PyObject* cat_instant = PyUnicode_FromString("INSTANT");
     PyObject* ph_B = PyUnicode_FromString("B");
@@ -1618,41 +1616,13 @@ tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
     PyObject* task_dict = NULL;
     PyObject* func_name_dict = PyDict_New();
 
-    if (self->fix_pid > 0) {
-        pid = PyLong_FromLong(self->fix_pid);
-    } else {
-#if _WIN32
-        pid = PyLong_FromLong(GetCurrentProcessId());
-#else
-        pid = PyLong_FromLong(getpid());
-#endif
-    }
-
     // == Load the metadata first ==
     //    Process Name
     {
         PyObject* dict = PyDict_New();
         PyObject* args = PyDict_New();
         PyObject* process_name_string = PyUnicode_FromString("process_name");
-        PyObject* process_name = NULL;
-
-        if (self->process_name) {
-            process_name = Py_NewRef(self->process_name);
-        } else {
-            PyObject* current_process_method = PyObject_GetAttrString(multiprocessing_module, "current_process");
-            if (!current_process_method) {
-                perror("Failed to access multiprocessing.current_process()");
-                exit(-1);
-            }
-            PyObject* current_process = PyObject_CallNoArgs(current_process_method);
-            if (!current_process_method) {
-                perror("Failed to access multiprocessing.current_process()");
-                exit(-1);
-            }
-            process_name = PyObject_GetAttrString(current_process, "name");
-            Py_DECREF(current_process_method);
-            Py_DECREF(current_process);
-        }
+        PyObject* process_name = Py_NewRef(process_name_in);
         
         PyDict_SetItem(dict, key_ph, ph_M);
         PyDict_SetItem(dict, key_pid, pid);
@@ -1875,225 +1845,6 @@ tracer_load(TracerObject* self, PyObject* Py_UNUSED(unused))
 }
 
 static PyObject*
-tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
-{
-    const char* filename = NULL;
-    static char* kwlist[] = {"filename", NULL};
-    FILE* fptr = NULL;
-
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "s", kwlist, &filename)) {
-        return NULL;
-    }
-    fptr = fopen(filename, "w");
-    if (!fptr) {
-        PyErr_Format(PyExc_ValueError, "Can't open file %s to write", filename);
-        return NULL;
-    }
-
-    fprintf(fptr, "{\"traceEvents\":[");
-
-    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-    struct EventNode* curr = self->buffer + self->buffer_head_idx;
-    unsigned long pid = 0;
-    uint8_t overflowed = ((self->buffer_tail_idx + 1) % self->buffer_size) == self->buffer_head_idx;
-    struct MetadataNode* metadata_node = NULL;
-    PyObject* task_dict = NULL;
-
-    if (self->fix_pid > 0) {
-        pid = self->fix_pid;
-    } else {
-#if _WIN32
-        pid = GetCurrentProcessId();
-#else
-        pid = getpid();
-#endif
-    }
-
-    // == Load the metadata first ==
-    //    Process Name
-    {
-        PyObject* process_name = NULL;
-        if (self->process_name) {
-            process_name = Py_NewRef(self->process_name);
-        } else {
-            PyObject* current_process_method = PyObject_GetAttrString(multiprocessing_module, "current_process");
-            if (!current_process_method) {
-                perror("Failed to access multiprocessing.current_process()");
-                exit(-1);
-            }
-            PyObject* current_process = PyObject_CallNoArgs(current_process_method);
-            if (!current_process_method) {
-                perror("Failed to access multiprocessing.current_process()");
-                exit(-1);
-            }
-            process_name = PyObject_GetAttrString(current_process, "name");
-            Py_DECREF(current_process_method);
-            Py_DECREF(current_process);
-        }
-
-        fprintf(fptr, "{\"ph\":\"M\",\"pid\":%lu,\"tid\":%lu,\"name\":\"process_name\",\"args\":{\"name\":\"",
-                pid, pid);
-        fprintjsonstr(fptr, process_name);
-        fprintf(fptr, "\"}},");
-        Py_DECREF(process_name);
-    }
-
-    //    Thread Name
-    metadata_node = self->metadata_head;
-    while (metadata_node) {
-        fprintf(fptr, "{\"ph\":\"M\",\"pid\":%lu,\"tid\":%lu,\"name\":\"thread_name\",\"args\":{\"name\":\"",
-                pid, metadata_node->tid);
-        fprintjsonstr(fptr, metadata_node->name);
-        fprintf(fptr, "\"}},");
-        metadata_node = metadata_node->next;
-    }
-
-    // Task Name if using LOG_ASYNC
-    // We need to make up some thread id for the task
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
-        task_dict = PyDict_New();
-    }
-
-    while (curr != self->buffer + self->buffer_tail_idx) {
-        struct EventNode* node = curr;
-        long long ts_long = system_ts_to_ns(node->ts);
-        unsigned long tid = node->tid;
-
-        if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
-            if (curr->data.fee.asyncio_task != NULL) {
-                tid = (unsigned long)(((uintptr_t)curr->data.fee.asyncio_task) & 0xffffff);
-                PyObject* task_id = PyLong_FromLong(tid);
-                if (!PyDict_Contains(task_dict, task_id)) {
-                    PyObject* task_name = get_asyncio_task_name(curr->data.fee.asyncio_task);
-                    PyDict_SetItem(task_dict, task_id, task_name);
-                    Py_DECREF(task_name);
-                }
-                Py_DECREF(task_id);
-            }
-        }
-        if (node->ntype != RAW_NODE) {
-            // printf("%f") is about 10x slower than print("%d")
-            fprintf(fptr, "{\"pid\":%lu,\"tid\":%lu,\"ts\":%lld.%03lld,", pid, tid, ts_long / 1000, ts_long % 1000);
-        }
-
-        switch (node->ntype) {
-        case FEE_NODE:
-            ;
-            long long dur_long = dur_ts_to_ns(node->data.fee.dur);
-            char ph = 'X';
-            if (node->data.fee.type == PyTrace_CALL || node->data.fee.type == PyTrace_C_CALL) {
-                ph = 'B';
-            }
-            fprintf(fptr, "\"ph\":\"%c\",\"cat\":\"fee\",\"dur\":%lld.%03lld,\"name\":\"", ph, dur_long / 1000, dur_long % 1000);
-            fprintfeename(fptr, node);
-            fputc('\"', fptr);
-
-            PyObject* arg_dict = NULL;
-            if (node->data.fee.args) {
-                arg_dict = node->data.fee.args;
-                Py_INCREF(arg_dict);
-            }
-            if (node->data.fee.retval) {
-                if (!arg_dict) {
-                    arg_dict = PyDict_New();
-                }
-                PyDict_SetItemString(arg_dict, "return_value", node->data.fee.retval);
-            }
-            if (arg_dict) {
-                fprintf(fptr, ",\"args\":");
-                fprintjson(fptr, arg_dict);
-                Py_DECREF(arg_dict);
-            }
-            break;
-        case INSTANT_NODE:
-            fprintf(fptr, "\"ph\":\"i\",\"cat\":\"instant\",\"name\":\"");
-            fprintjsonstr(fptr, node->data.instant.name);
-            if (node->data.instant.args == Py_None) {
-                fprintf(fptr, "\",\"s\":\"%s\"", PyUnicode_AsUTF8(node->data.instant.scope));
-            } else {
-                fprintf(fptr, "\",\"s\":\"%s\",\"args\":", PyUnicode_AsUTF8(node->data.instant.scope));
-                fprintjson(fptr, node->data.instant.args);
-            }
-            break;
-        case COUNTER_NODE:
-            fprintf(fptr, "\"ph\":\"C\",\"name\":\"");
-            fprintjsonstr(fptr, node->data.counter.name);
-            fprintf(fptr, "\",\"args\":");
-            fprintjson(fptr, node->data.counter.args);
-            break;
-        case OBJECT_NODE:
-            fprintf(fptr, "\"ph\":\"");
-            fprintjsonstr(fptr, node->data.object.ph);
-            fprintf(fptr, "\",\"id\":\"");
-            fprintjsonstr(fptr, node->data.object.id);
-            fprintf(fptr, "\",\"name\":\"");
-            fprintjsonstr(fptr, node->data.object.name);
-            fputc('\"', fptr);
-            if (!(node->data.object.args == Py_None)) {
-                fprintf(fptr, ",\"args\":");
-                fprintjson(fptr, node->data.object.args);
-            }
-            break;
-        case RAW_NODE:
-            // We still need to tid from node and we need the pid
-            ;
-            PyObject* py_pid = PyLong_FromLong(pid);
-            PyObject* py_tid = PyLong_FromLong(node->tid);
-            PyObject* dict = node->data.raw;
-
-            PyDict_SetItemString(dict, "pid", py_pid);
-            PyDict_SetItemString(dict, "tid", py_tid);
-            fprintjson(fptr, dict);
-            fputc(',', fptr);
-            Py_DECREF(py_pid);
-            Py_DECREF(py_tid);
-            break;
-        default:
-            printf("Unknown Node Type!\n");
-            exit(1);
-        }
-        if (node->ntype != RAW_NODE) {
-            fputs("},", fptr);
-        }
-        clear_node(node);
-        curr = curr + 1;
-        if (curr == self->buffer + self->buffer_size) {
-            curr = self->buffer;
-        }
-    }
-
-    if (task_dict) {
-        Py_ssize_t pos = 0;
-        PyObject* key = NULL;
-        PyObject* value = NULL;
-        while (PyDict_Next(task_dict, &pos, &key, &value)) {
-            PyObject* tid_repr = PyObject_Repr(key);
-            fprintf(fptr, "{\"ph\":\"M\",\"pid\":%lu,\"tid\":%s,\"name\":\"thread_name\",\"args\":{\"name\":\"",
-                    pid, PyUnicode_AsUTF8(tid_repr));
-            fprintjsonstr(fptr, value);
-            fprintf(fptr, "\"}},");
-            Py_DECREF(tid_repr);
-        }
-        Py_DECREF(task_dict);
-    }
-
-    self->buffer_tail_idx = self->buffer_head_idx;
-    fseek(fptr, -1, SEEK_CUR);
-    fprintf(fptr, "], \"viztracer_metadata\": {\"overflow\":%s", overflowed? "true": "false");
-
-    if (self->sync_marker > 0)
-    {
-        long long ts_sync_marker = system_ts_to_ns(self->sync_marker);
-        fprintf(fptr, ",\"sync_marker\":%lld.%03lld", ts_sync_marker / 1000, ts_sync_marker % 1000);
-    }
-
-    fprintf(fptr, "}}");
-    fclose(fptr);
-    SNAPTRACE_THREAD_PROTECT_END();
-    Py_RETURN_NONE;
-}
-
-static PyObject*
 tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
     struct EventNode* curr = self->buffer + self->buffer_head_idx;
@@ -2106,27 +1857,6 @@ tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
         }
     }
     self->buffer_tail_idx = self->buffer_head_idx;
-
-    Py_RETURN_NONE;
-}
-
-static PyObject* 
-tracer_setpid(TracerObject* self, PyObject* args)
-{
-    long input_pid = -1;
-    if (!PyArg_ParseTuple(args, "|l", &input_pid)) {
-        printf("Parsing error on setpid\n");
-    }
-
-    if (input_pid >= 0) {
-        self->fix_pid = input_pid;
-    } else {
-#if _WIN32
-        self->fix_pid = GetCurrentProcessId();
-#else
-        self->fix_pid = getpid();
-#endif
-    }
 
     Py_RETURN_NONE;
 }
@@ -2427,10 +2157,9 @@ static PyMethodDef Tracer_methods[] = {
     {"threadtracefunc", (PyCFunction)tracer_threadtracefunc, METH_VARARGS, "trace function"},
     {"start", (PyCFunction)tracer_start, METH_NOARGS, "start profiling"},
     {"stop", (PyCFunction)tracer_stop, METH_O, "stop profiling"},
-    {"load", (PyCFunction)tracer_load, METH_NOARGS, "load buffer"},
-    {"dump", (PyCFunction)tracer_dump, METH_VARARGS|METH_KEYWORDS, "dump buffer to file"},
+    {"load", (PyCFunction)tracer_load, METH_VARARGS|METH_KEYWORDS, "load buffer"},
+    {"dump", (PyCFunction)tracer_dump, METH_VARARGS|METH_KEYWORDS, "dump buffer to a binary writable object"},
     {"clear", (PyCFunction)tracer_clear, METH_NOARGS, "clear buffer"},
-    {"setpid", (PyCFunction)tracer_setpid, METH_VARARGS, "set fixed pid"},
     {"add_instant", (PyCFunction)tracer_addinstant, METH_VARARGS|METH_KEYWORDS, "add instant event"},
     {"add_counter", (PyCFunction)tracer_addcounter, METH_VARARGS|METH_KEYWORDS, "add counter event"},
     {"add_object", (PyCFunction)tracer_addobject, METH_VARARGS|METH_KEYWORDS, "add object event"},
@@ -2458,7 +2187,6 @@ Tracer_New(PyTypeObject* type, PyObject* args, PyObject* kwargs)
     TracerObject* self = (TracerObject*) type->tp_alloc(type, 0);
     if (self) {
         self->collecting = 0;
-        self->fix_pid = 0;
         self->total_entries = 0;
         self->check_flags = 0;
         self->verbose = 0;
@@ -2567,7 +2295,6 @@ void
 snaptrace_free(void* Py_UNUSED(unused)) {
     quicktime_free();
     Py_CLEAR(threading_module);
-    Py_CLEAR(multiprocessing_module);
     Py_CLEAR(asyncio_module);
     Py_CLEAR(asyncio_tasks_module);
     Py_CLEAR(curr_task_getters[0]);
@@ -2628,7 +2355,6 @@ PyInit_snaptrace(void)
     }
 
     threading_module = PyImport_ImportModule("threading");
-    multiprocessing_module = PyImport_ImportModule("multiprocessing");
     if ((trio_module = PyImport_ImportModule("trio"))) {
         trio_lowlevel_module = PyImport_AddModule("trio.lowlevel");
         curr_task_getters[1] = PyObject_GetAttrString(trio_lowlevel_module, "current_task");

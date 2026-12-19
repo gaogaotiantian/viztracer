@@ -6,7 +6,6 @@
 
 #include "pythoncapi_compat.h"
 #include "eventnode.h"
-#include "util.h"
 
 void
 clear_node(struct EventNode* node) {
@@ -129,32 +128,4 @@ get_name_from_fee_node(struct EventNode* node, PyObject* name_dict)
     }
 
     return ret;
-}
-
-void
-fprintfeename(FILE* fptr, struct EventNode* node)
-{
-    if (node->data.fee.type == PyTrace_CALL || node->data.fee.type == PyTrace_RETURN) {
-        fprintjsonstr(fptr, node->data.fee.code->co_qualname);
-        fputs(" (", fptr);
-        fprintjsonstr(fptr, node->data.fee.code->co_filename);
-        fprintf(fptr, ":%d)", node->data.fee.code->co_firstlineno);
-    } else {
-        if (node->data.fee.m_module) {
-            // The function belongs to a module
-            fprintjsonstr(fptr, node->data.fee.m_module);
-            fputc('.', fptr);
-        } else {
-            // The function is a class method
-            if (node->data.fee.tp_name) {
-                // It's not a static method, has __self__
-                fprintjsoncstr(fptr, node->data.fee.tp_name);
-                fputc('.', fptr);
-            } else {
-                // It's a static method, does not have __self__
-            }
-        }
-        // We will have to put ml_name at the end anyway.
-        fprintjsoncstr(fptr, node->data.fee.ml_name);
-    }
 }

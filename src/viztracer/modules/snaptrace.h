@@ -19,6 +19,7 @@
 // NOTE: these macros delimit a C scope so any variables accessed after
 // a SNAPTRACE_THREAD_PROTECT_END need to be declared before
 // SNAPTRACE_THREAD_PROTECT_START.
+extern PyMutex snaptrace_mutex;
 #define SNAPTRACE_THREAD_PROTECT_START(m) Py_BEGIN_CRITICAL_SECTION_MUTEX(m)
 #define SNAPTRACE_THREAD_PROTECT_END() Py_END_CRITICAL_SECTION()
 #else
@@ -111,18 +112,12 @@ typedef struct {
     pthread_key_t thread_key;
 #endif
     int collecting;
-    // When we do fork_save(), we want to keep the pid. This is a 
-    // mechanism for child process to keep the parent's pid. If 
-    // this value is 0, then the program gets pid before parsing,
-    // otherwise it uses this pid
-    long fix_pid;
     unsigned long total_entries;
     unsigned int check_flags;
     int verbose;
     char* lib_file_path;
     size_t lib_file_path_len;
     int max_stack_depth;
-    PyObject* process_name;
     PyObject* include_files;
     PyObject* exclude_files;
     PyObject* log_func_repr;
@@ -136,7 +131,6 @@ typedef struct {
 } TracerObject;
 
 extern PyObject* threading_module;
-extern PyObject* multiprocessing_module;
 extern PyObject* json_module;
 extern PyObject* asyncio_module;
 extern PyObject* asyncio_tasks_module;

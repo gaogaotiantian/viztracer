@@ -114,7 +114,7 @@ class TestAsyncTaskLifetime(BaseTmpl):
                     ref = asyncio.run(main())
                     tracer.stop()
                     if load:
-                        tracer.load()
+                        tracer.load(os.getpid(), "MainProcess")
                     else:
                         tracer.clear()
                     gc.collect()
