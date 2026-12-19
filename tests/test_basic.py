@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import builtins
+import contextlib
 import json
 import multiprocessing
 import os
@@ -32,17 +33,8 @@ def fib(n):
 
 class TestTracerBasic(BaseTmpl):
     def test_construct(self):
-        def fib(n):
-            if n == 1 or n == 0:
-                return 1
-            return fib(n - 1) + fib(n - 2)
-
-        t = VizTracer()
-        t.verbose = 0
-        t.start()
-        fib(5)
-        t.stop()
-        t.parse()
+        with self.trace() as t:
+            fib(5)
         self.assertEventNumber(t.data, 15)
 
     def test_builtin_func(self):
@@ -52,20 +44,11 @@ class TestTracerBasic(BaseTmpl):
             for _ in range(n):
                 random.randrange(n)
 
-        t = VizTracer(ignore_c_function=True)
-        t.verbose = 0
-        t.start()
-        fun(10)
-        t.stop()
-        t.parse()
+        with self.trace(ignore_c_function=True) as t:
+            fun(10)
         self.assertEventNumber(t.data, 21)
 
     def test_clear(self):
-        def fib(n):
-            if n == 1 or n == 0:
-                return 1
-            return fib(n - 1) + fib(n - 2)
-
         t = VizTracer()
         t.verbose = 0
         t.start()
@@ -78,44 +61,45 @@ class TestTracerBasic(BaseTmpl):
 
 class TestVizTracerBasic(BaseTmpl):
     def test_run(self):
-        snap = VizTracer(verbose=0)
-        snap.run("viztracer_test_run = 1", output_file="test_run.json")
-        self.assertEqual(sys.modules["__main__"].__dict__.pop("viztracer_test_run"), 1)
-        self.assertFileExists("test_run.json")
-        os.remove("test_run.json")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "test_run.json")
+            snap = VizTracer(verbose=0)
+            snap.run("viztracer_test_run = 1", output_file=path)
+            self.assertEqual(
+                sys.modules["__main__"].__dict__.pop("viztracer_test_run"), 1
+            )
+            self.assertFileExists(path)
+            os.remove(path)
 
-        with self.assertRaises(ZeroDivisionError):
-            snap.run("1 / 0", output_file="test_run.json")
-        self.assertFalse(snap.enable)
-        self.assertFileExists("test_run.json")
-        os.remove("test_run.json")
+            with self.assertRaises(ZeroDivisionError):
+                snap.run("1 / 0", output_file=path)
+            self.assertFalse(snap.enable)
+            self.assertFileExists(path)
 
     def test_with(self):
-        with VizTracer(output_file="test_with.json", verbose=0) as _:
-            fib(10)
-        self.assertFileExists("test_with.json")
-        os.remove("test_with.json")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "test_with.json")
+            with VizTracer(output_file=path, verbose=0) as _:
+                fib(10)
+            self.assertFileExists(path)
+            os.remove(path)
 
-        had_exception = False
-        try:
-            with VizTracer(output_file="test_with.json", verbose=0):
-                _ = 1 / 0
-        except ZeroDivisionError:
-            had_exception = True
-        self.assertFileExists("test_with.json")
-        os.remove("test_with.json")
-        self.assertTrue(had_exception)
+            had_exception = False
+            try:
+                with VizTracer(output_file=path, verbose=0):
+                    _ = 1 / 0
+            except ZeroDivisionError:
+                had_exception = True
+            self.assertFileExists(path)
+            self.assertTrue(had_exception)
 
     def test_name_with_class(self):
         class A:
             def f(self):
                 pass
 
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        A().f()
-        tracer.stop()
-        tracer.parse()
+        with self.trace() as tracer:
+            A().f()
         self.assertIn(
             "TestVizTracerBasic.test_name_with_class.<locals>.A.f",
             [e["name"].split()[0] for e in tracer.data["traceEvents"]],
@@ -164,11 +148,8 @@ class TestVizTracerBasic(BaseTmpl):
                 self.assertIn("Unknown", thread_names)
 
     def test_tracer_entries(self):
-        tracer = VizTracer(tracer_entries=10)
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        tracer.parse()
+        with self.trace(tracer_entries=10) as tracer:
+            fib(10)
         self.assertEventNumber(tracer.data, 10)
 
         for tracer_entries in (0, -1):
@@ -245,15 +226,12 @@ class TestVizTracerBasic(BaseTmpl):
             self.assertEventNumber(tracer.data, 10)
 
     def test_time_sanity(self):
-        tracer = VizTracer(tracer_entries=10)
-        tracer.start()
-        start_real = time.perf_counter_ns() / 1000
-        start = tracer.getts()
-        time.sleep(0.3)
-        end = tracer.getts()
-        end_real = time.perf_counter_ns() / 1000
-        tracer.stop()
-        tracer.parse()
+        with self.trace(tracer_entries=10) as tracer:
+            start_real = time.perf_counter_ns() / 1000
+            start = tracer.getts()
+            time.sleep(0.3)
+            end = tracer.getts()
+            end_real = time.perf_counter_ns() / 1000
         time_events = [
             e for e in tracer.data["traceEvents"] if e["name"] == "time.sleep"
         ]
@@ -265,33 +243,28 @@ class TestVizTracerBasic(BaseTmpl):
         with tempfile.TemporaryDirectory() as tmpdir:
             output_file = os.path.join(tmpdir, "result.json")
             for dump_raw in [True, False]:
-                tracer = VizTracer(verbose=0, dump_raw=dump_raw)
-                tracer.start()
-                tracer.set_sync_marker()
-                fib(5)
-                tracer.stop()
-                tracer.save(output_file)
-                with open(output_file) as f:
-                    self.assertIn("sync_marker", json.load(f)["viztracer_metadata"])
+                with self.subTest(dump_raw=dump_raw):
+                    with VizTracer(
+                        output_file=output_file, verbose=0, dump_raw=dump_raw
+                    ) as tracer:
+                        tracer.set_sync_marker()
+                        fib(5)
+                    with open(output_file) as f:
+                        metadata = json.load(f)["viztracer_metadata"]
+                    self.assertIn("sync_marker", metadata)
 
 
 class TestInstant(BaseTmpl):
     def test_addinstant(self):
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        tracer.add_instant('instant - "karma": True')
-        tracer.add_instant("instant", args={"karma": True})
-        tracer.stop()
-        tracer.parse()
+        with self.trace() as tracer:
+            tracer.add_instant('instant - "karma": True')
+            tracer.add_instant("instant", args={"karma": True})
         self.assertEventNumber(tracer.data, 2)
 
     def test_invalid_scope(self):
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        with self.assertRaises(ValueError):
-            tracer.add_instant('instant - "karma": True', scope="invalid")
-        tracer.stop()
-        tracer.clear()
+        with self.trace() as tracer:
+            with self.assertRaises(ValueError):
+                tracer.add_instant('instant - "karma": True', scope="invalid")
 
 
 class TestFunctionArg(BaseTmpl):
@@ -299,18 +272,15 @@ class TestFunctionArg(BaseTmpl):
         def f(tracer):
             tracer.add_func_args("hello", "world")
 
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        f(tracer)
-        tracer.stop()
-        tracer.parse()
+        with self.trace() as tracer:
+            f(tracer)
         events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
         self.assertTrue("args" in events[0] and "hello" in events[0]["args"])
 
 
 class TestDecorator(BaseTmpl):
     def test_pause_resume(self):
-        tracer = VizTracer(verbose=0)
+        tracer = self.trace()
 
         def f():
             pass
@@ -321,15 +291,13 @@ class TestDecorator(BaseTmpl):
                 return 1
             return ignore(n - 1) + 1
 
-        tracer.start()
-        ignore(10)
-        f()
-        tracer.stop()
-        tracer.parse()
+        with tracer:
+            ignore(10)
+            f()
         self.assertEventNumber(tracer.data, 1)
 
     def test_nested_ignore_function(self):
-        tracer = VizTracer(log_print=True, verbose=0)
+        tracer = self.trace(log_print=True)
 
         @ignore_function(tracer=tracer)
         def inner():
@@ -342,11 +310,9 @@ class TestDecorator(BaseTmpl):
             print("ignored")
             fib(1)
 
-        tracer.start()
-        outer()
-        fib(1)
-        tracer.stop()
-        tracer.parse()
+        with tracer:
+            outer()
+            fib(1)
         # Only the print instant and the fib(1) after outer()
         events = [e["ph"] for e in tracer.data["traceEvents"] if e["ph"] != "M"]
         self.assertEqual(sorted(events), ["X", "i"])
@@ -359,11 +325,9 @@ class TestDecorator(BaseTmpl):
         if "__viz_tracer__" in builtins.__dict__:
             builtins.__dict__.pop("__viz_tracer__")
 
-        tracer = VizTracer(register_global=False, verbose=0)
-
-        tracer.start()
-        with self.assertRaises(NameError):
-            f()
+        with self.trace(register_global=False):
+            with self.assertRaises(NameError):
+                f()
 
     def test_trace_and_save(self):
         if os.getenv("GITHUB_ACTIONS"):
@@ -407,70 +371,66 @@ class TestDecorator(BaseTmpl):
             self.assertTrueTimeout(t, timeout)
 
         if sys.platform in ["linux", "linux2", "darwin"]:
-            # ls does not work on windows. Don't bother fixing it because it's just coverage test
-            @trace_and_save
-            def my_function2(n):
-                fib(n)
+            with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
+                # ls does not work on windows. Don't bother fixing it because it's just coverage test
+                @trace_and_save
+                def my_function2(n):
+                    fib(n)
 
-            my_function2(10)
+                my_function2(10)
 
-            def t1():
-                a = subprocess.run(
-                    ["ls result_my_function2*.json"],
-                    shell=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                self.assertEqual(a.returncode, 0)
+                def t1():
+                    a = subprocess.run(
+                        ["ls result_my_function2*.json"],
+                        shell=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    self.assertEqual(a.returncode, 0)
 
-            self.assertTrueTimeout(t1, timeout)
+                self.assertTrueTimeout(t1, timeout)
 
-            def t2():
-                a = subprocess.run(
-                    ["rm result_my_function2*.json"],
-                    shell=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                self.assertEqual(a.returncode, 0)
+                def t2():
+                    a = subprocess.run(
+                        ["rm result_my_function2*.json"],
+                        shell=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    self.assertEqual(a.returncode, 0)
 
-            self.assertTrueTimeout(t2, timeout)
+                self.assertTrueTimeout(t2, timeout)
 
     def test_decorated_function_raises(self):
         # Every decorator must clean up even when the decorated function raises
-        tracer = VizTracer(verbose=0)
+        tracer = self.trace()
 
         @ignore_function(tracer=tracer)
         def ignored():
             raise ValueError
 
-        tracer.start()
-        try:
-            ignored()
-        except ValueError:
-            pass
-        fib(1)
-        tracer.stop()
-        tracer.parse()
+        with tracer:
+            try:
+                ignored()
+            except ValueError:
+                pass
+            fib(1)
         self.assertEventNumber(tracer.data, 1)
 
         for stack_depth in (0, 1):
             with self.subTest(stack_depth=stack_depth):
-                tracer = VizTracer(log_sparse=True, verbose=0)
 
                 @log_sparse(dynamic_tracer_check=True, stack_depth=stack_depth)
                 def sparse(fail):
                     if fail:
                         raise ValueError
 
-                tracer.start()
-                with self.assertRaises(ValueError):
-                    sparse(True)
-                self.assertEqual(tracer.max_stack_depth, -1)
-                sparse(False)
-                fib(1)
-                tracer.stop()
-                tracer.parse()
+                with self.trace(log_sparse=True) as tracer:
+                    with self.assertRaises(ValueError):
+                        sparse(True)
+                    self.assertEqual(tracer.max_stack_depth, -1)
+                    sparse(False)
+                    fib(1)
                 # Both sparse calls are logged and fib() is not
                 self.assertEqual(
                     [
@@ -498,18 +458,15 @@ class TestDecorator(BaseTmpl):
 
 class TestLogPrint(BaseTmpl):
     def test_log_print(self):
-        tracer = VizTracer(log_print=True, verbose=0)
-        tracer.start()
-        print("hello")
-        print("hello")
-        print("hello")
-        print("hello")
-        try:
-            print("hello", sep=5)
-        except TypeError:
-            abs(1)
-        tracer.stop()
-        tracer.parse()
+        with self.trace(log_print=True) as tracer:
+            print("hello")
+            print("hello")
+            print("hello")
+            print("hello")
+            try:
+                print("hello", sep=5)
+            except TypeError:
+                abs(1)
         self.assertEventNumber(tracer.data, 5)
         self.assertFunctionInEvents(tracer.data, "builtins.abs")
 
@@ -519,40 +476,37 @@ class TestForkSave(BaseTmpl):
         multiprocessing.get_start_method() == "fork", "Fork save only works with fork"
     )
     def test_basic(self):
-        def fib(n):
-            if n == 1 or n == 0:
-                return 1
-            return fib(n - 1) + fib(n - 2)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            t = VizTracer(verbose=0)
+            processes = {}
+            for i in range(5, 10):
+                t.start()
+                fib(i)
+                t.stop()
+                t.parse()
+                processes[i] = t.fork_save(
+                    output_file=os.path.join(tmpdir, str(i) + ".json")
+                )
 
-        t = VizTracer(verbose=0)
-        processes = {}
-        for i in range(5, 10):
-            t.start()
-            fib(i)
-            t.stop()
-            t.parse()
-            processes[i] = t.fork_save(output_file=str(i) + ".json")
-
-        expected = {
-            5: 15,
-            6: 25,
-            7: 41,
-            8: 67,
-            9: 109,
-        }
-        pid = None
-        for i in range(5, 10):
-            path = str(i) + ".json"
-            processes[i].join()
-            self.assertFileExists(path, timeout=10)
-            with open(path) as f:
-                data = json.load(f)
-            os.remove(path)
-            self.assertEventNumber(data, expected[i])
-            if pid is None:
-                pid = data["traceEvents"][0]["pid"]
-            else:
-                self.assertEqual(data["traceEvents"][0]["pid"], pid)
+            expected = {
+                5: 15,
+                6: 25,
+                7: 41,
+                8: 67,
+                9: 109,
+            }
+            pid = None
+            for i in range(5, 10):
+                path = os.path.join(tmpdir, str(i) + ".json")
+                processes[i].join()
+                self.assertFileExists(path, timeout=10)
+                with open(path) as f:
+                    data = json.load(f)
+                self.assertEventNumber(data, expected[i])
+                if pid is None:
+                    pid = data["traceEvents"][0]["pid"]
+                else:
+                    self.assertEqual(data["traceEvents"][0]["pid"], pid)
 
     @unittest.skipUnless(
         multiprocessing.get_start_method() == "fork", "Fork save only works with fork"

@@ -63,12 +63,11 @@ class TestInvalidOperation(BaseTmpl):
         self.assertEqual(unraisable, [])
 
     def test_add_invalid_variable(self):
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        with self.assertRaises(Exception):
-            tracer.add_variable("a", 1, event="invalid")
-        with self.assertRaises(Exception):
-            tracer.add_variable("a", "str", event="counter")
+        with self.trace() as tracer:
+            with self.assertRaises(Exception):
+                tracer.add_variable("a", 1, event="invalid")
+            with self.assertRaises(Exception):
+                tracer.add_variable("a", "str", event="counter")
 
     def test_invalid_save_file(self):
         tracer = VizTracer(verbose=0)

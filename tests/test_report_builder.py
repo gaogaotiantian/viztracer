@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import textwrap
+from contextlib import chdir
 from unittest.mock import patch
 
 import viztracer
@@ -78,9 +79,10 @@ class TestReportBuilder(BaseTmpl):
             _ = ReportBuilder(["/nosuchfile"])
             _ = ReportBuilder(["/nosuchfile1", "nosuchfile2"])
 
-        with self.assertRaises(ValueError):
-            rb = ReportBuilder([])
-            rb.save()
+        with tempfile.TemporaryDirectory() as tmpdir, chdir(tmpdir):
+            with self.assertRaises(ValueError):
+                rb = ReportBuilder([])
+                rb.save()
 
     def test_too_many_entry(self):
         json_path = os.path.join(os.path.dirname(__file__), "data", "multithread.json")

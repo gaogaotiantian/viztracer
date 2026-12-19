@@ -2,7 +2,8 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
-import os
+import tempfile
+from contextlib import chdir
 
 from .base_tmpl import BaseTmpl
 
@@ -19,6 +20,6 @@ class TestJupyter(BaseTmpl):
 
     def test_cellmagic(self):
         self.ip.run_line_magic("load_ext", "viztracer")
-        self.ip.run_cell_magic(magic_name="viztracer", line="", cell="print(1)")
-        self.assertFileExists("./viztracer_report.json")
-        os.remove("./viztracer_report.json")
+        with tempfile.TemporaryDirectory() as tmpdir, chdir(tmpdir):
+            self.ip.run_cell_magic(magic_name="viztracer", line="", cell="print(1)")
+            self.assertFileExists("./viztracer_report.json")
