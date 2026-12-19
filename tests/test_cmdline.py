@@ -13,7 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from contextlib import chdir, contextmanager
+from contextlib import contextmanager
 from unittest import mock
 
 from .cmdline_tmpl import CmdlineTmpl
@@ -1188,48 +1188,45 @@ class TestCommandLineBasic(CmdlineTmpl):
             finally:
                 os.remove(filename)
 
-        with tempfile.TemporaryDirectory() as tmpdir, chdir(tmpdir):
-            with option_to_file({"max_stack_depth": "0"}):
-                self.template(["viztracer", "cmdline_test.py"], expected_entries=0)
+        with option_to_file({"max_stack_depth": "0"}):
+            self.template(["viztracer", "cmdline_test.py"], expected_entries=0)
 
-            with option_to_file({"max_stack_depth": "0"}):
-                self.template(
-                    ["viztracer", "--rcfile", "anotherrc", "cmdline_test.py"],
-                    success=False,
-                )
+        with option_to_file({"max_stack_depth": "0"}):
+            self.template(
+                ["viztracer", "--rcfile", "anotherrc", "cmdline_test.py"],
+                success=False,
+            )
 
-            with option_to_file({"max_stack_depth": "0"}, filename="anotherrc"):
-                self.template(
-                    ["viztracer", "--rcfile", "anotherrc", "cmdline_test.py"],
-                    expected_entries=0,
-                )
+        with option_to_file({"max_stack_depth": "0"}, filename="anotherrc"):
+            self.template(
+                ["viztracer", "--rcfile", "anotherrc", "cmdline_test.py"],
+                expected_entries=0,
+            )
 
-            with option_to_file({"max_stack_depth": "0"}, section="invalid"):
-                self.template(["viztracer", "cmdline_test.py"], success=False)
+        with option_to_file({"max_stack_depth": "0"}, section="invalid"):
+            self.template(["viztracer", "cmdline_test.py"], success=False)
 
-            with option_to_file({"quiet": "True"}):
-                result = self.template(["viztracer", "cmdline_test.py"])
-                self.assertEqual(result.stdout.decode(), "")
+        with option_to_file({"quiet": "True"}):
+            result = self.template(["viztracer", "cmdline_test.py"])
+            self.assertEqual(result.stdout.decode(), "")
 
-            with option_to_file({"quiet": "False"}):
-                self.template(
-                    ["viztracer", "cmdline_test.py"], expected_stdout="vizviewer"
-                )
+        with option_to_file({"quiet": "False"}):
+            self.template(["viztracer", "cmdline_test.py"], expected_stdout="vizviewer")
 
-            with option_to_file({"quiet": "maybe"}):
-                self.template(
-                    ["viztracer", "cmdline_test.py"],
-                    success=False,
-                    expected_stderr="quiet in .viztracerrc should be a boolean",
-                )
+        with option_to_file({"quiet": "maybe"}):
+            self.template(
+                ["viztracer", "cmdline_test.py"],
+                success=False,
+                expected_stderr="quiet in .viztracerrc should be a boolean",
+            )
 
-            with option_to_file({"log_var": "a.* d"}):
-                self.template(
-                    ["viztracer", "cmdline_test.py"],
-                    script=self.script_log_var,
-                    expected_output_file="result.json",
-                    expected_entries=27,
-                )
+        with option_to_file({"log_var": "a.* d"}):
+            self.template(
+                ["viztracer", "cmdline_test.py"],
+                script=self.script_log_var,
+                expected_output_file="result.json",
+                expected_entries=27,
+            )
 
 
 class TestPossibleFailures(CmdlineTmpl):
