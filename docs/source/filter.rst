@@ -141,14 +141,6 @@ First, you need to add decorator ``@log_sparse`` on the function you want to log
     def function_you_want_to_log():
         # function body
 
-    # @log_sparse(stack_depth=5) will log this function and its descendants
-    # with a limit stack depth of 5
-    # Nested @log_sparse with stack_depth won't work
-    # (only the outermost function and its stack will be logged)
-    @log_sparse(stack_depth=5)
-    def function_you_want_to_log():
-        # function body
-
     # Use dynamic_tracer_check=True if you use tracer as a context manager (or with %%viztracer).
     @log_sparse(dynamic_tracer_check=True)
     def function_you_want_to_log():
@@ -173,3 +165,31 @@ is compatible with ``log_sparse``
 To use ``@log_sparse`` in conjunction with a context manager, you must define decorating functions within the created
 context, or set the `dynamic_tracer_check=True`` argument of decorator. The second option leads to runtime checks,
 so it increases the overhead.
+
+``@log_sparse(stack_depth=...)`` is deprecated, use ``@log_only(depth=...)`` below instead.
+
+Log Only
+--------
+
+To trace the functions that a function calls too, but nothing else, use ``@log_only`` with ``--log_only``.
+VizTracer traces the decorated function and its descendants, ``depth`` levels deep, and ignores every
+other call, including the calls of other threads. ``@log_sparse`` functions still log their calls in this mode.
+It only works on regular functions. Decorating a generator or an ``async`` function raises ``TypeError``,
+even when the script doesn't run with VizTracer.
+
+.. code-block:: python
+
+    from viztracer import log_only
+
+    # @log_only(depth=5) will trace this function and its descendants
+    # with a limit stack depth of 5
+    @log_only(depth=5)
+    def function_you_want_to_trace():
+        # function body
+
+.. code-block::
+
+    viztracer --log_only your_script.py
+
+Unlike ``--log_sparse``, ``--log_only`` still runs the tracer on every call, so the code outside of the decorated
+functions is slower than without VizTracer.

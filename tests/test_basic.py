@@ -17,6 +17,7 @@ from viztracer import (
     VizTracer,
     get_tracer,
     ignore_function,
+    log_only,
     log_sparse,
     trace_and_save,
 )
@@ -202,23 +203,34 @@ class TestVizTracerBasic(BaseTmpl):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_save_while_enabled(self):
-        tracer = VizTracer(tracer_entries=10)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tracer.start()
-            fib(5)
-            tracer.save(os.path.join(tmpdir, "result.json"))
-            tracer.clear()
-            fib(5)
-            tracer.stop()
-            tracer.parse()
-            self.assertEventNumber(tracer.data, 10)
+        # save() stops the tracer
+        for dump_raw in (False, True):
+            with self.subTest(dump_raw=dump_raw):
+                tracer = VizTracer(tracer_entries=10, dump_raw=dump_raw)
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    tracer.start()
+                    fib(5)
+                    tracer.save(os.path.join(tmpdir, "result.json"))
+                    self.assertFalse(tracer.enable)
+                    with open(os.path.join(tmpdir, "result.json")) as f:
+                        self.assertEventNumber(json.load(f), 10)
+                    tracer.clear()
+                    tracer.start()
+                    fib(5)
+                    tracer.stop()
+                    tracer.parse()
+                    self.assertEventNumber(tracer.data, 10)
 
+        # Unless it sends the report to the report server
         tracer = VizTracer(tracer_entries=10, ignore_multiprocess=False)
         with tempfile.TemporaryDirectory() as tmpdir:
             tracer.start()
             fib(5)
             tracer.save(os.path.join(tmpdir, "result.json"))
+            self.assertTrue(tracer.enable)
+            tracer.stop()
             tracer.clear()
+            tracer.start()
             fib(5)
             tracer.stop()
             tracer.parse()
@@ -415,10 +427,10 @@ class TestDecorator(BaseTmpl):
             fib(1)
         self.assertEventNumber(tracer.data, 1)
 
-        for stack_depth in (0, 1):
-            with self.subTest(stack_depth=stack_depth):
+        for decorator in (log_sparse, log_only):
+            with self.subTest(decorator=decorator.__name__):
 
-                @log_sparse(dynamic_tracer_check=True, stack_depth=stack_depth)
+                @decorator(dynamic_tracer_check=True)
                 def sparse(fail):
                     if fail:
                         raise ValueError
@@ -426,7 +438,6 @@ class TestDecorator(BaseTmpl):
                 with self.trace(log_sparse=True) as tracer:
                     with self.assertRaises(ValueError):
                         sparse(True)
-                    self.assertEqual(tracer.max_stack_depth, -1)
                     sparse(False)
                     fib(1)
                 # Both sparse calls are logged and fib() is not

@@ -46,10 +46,12 @@ Decorator
 
 .. py:decorator:: log_sparse(func=None, stack_depth=0, dynamic_tracer_check=False)
 
-    You can make VizTracer log only certain functions using ``--log_sparse`` mode.
+    You can make VizTracer log only certain functions using ``--log_sparse`` mode. Each call
+    of the function is logged as one event.
 
     :param function func: callable to decorate
-    :param int stack_depth: log the function and its descendants with a limit stack depth
+    :param int stack_depth: deprecated, use :py:func:`log_only` to log the descendants too.
+        A positive value emits a ``FutureWarning`` and logs the call like ``0``
     :param bool dynamic_tracer_check: run time check of tracer
 
     .. code-block:: python
@@ -61,14 +63,6 @@ Decorator
         def function_you_want_to_log():
             # function body
 
-        # @log_sparse(stack_depth=5) will log this function and its descendants
-        # with a limit stack depth of 5
-        # Nested @log_sparse with stack_depth won't work
-        # (only the outermost function and its stack will be logged)
-        @log_sparse(stack_depth=5)
-        def function_you_want_to_log():
-            # function body
-
         # Use dynamic_tracer_check=True if you use tracer as a context manager (or with %%viztracer).
         @log_sparse(dynamic_tracer_check=True)
         def function_you_want_to_log():
@@ -76,3 +70,46 @@ Decorator
 
         with VizTracer(log_sparse=True):
             function_you_want_to_log()
+
+.. py:decorator:: log_only(func=None, depth=None, dynamic_tracer_check=False)
+
+    You can make VizTracer trace only the calls in certain functions using ``--log_only`` mode.
+    It traces the function and the functions it calls, ``depth`` levels deep, like
+    ``max_stack_depth``: the function itself is level 1. Calls outside of ``@log_only`` functions,
+    and calls in other threads, are not traced. A ``@log_only`` function called in another one
+    doesn't change the depth, which counts from the outermost one. ``max_stack_depth`` still
+    applies too, counted from where the tracing started.
+
+    It only works on regular functions, it raises ``TypeError`` for generators and ``async``
+    functions, as their bodies run after the call returns. It raises when the function is
+    decorated, even without VizTracer.
+
+    In ``--log_sparse`` mode, each call of the function is logged as one event, like
+    ``@log_sparse``. Without either mode, the decorator does nothing.
+
+    :param function func: callable to decorate
+    :param int depth: how many levels of calls to trace, ``None`` for all of them
+    :param bool dynamic_tracer_check: run time check of tracer
+
+    .. code-block:: python
+
+        from viztracer import log_only
+
+        # @log_only will trace this function and everything it calls
+        @log_only
+        def function_you_want_to_trace():
+            # function body
+
+        # @log_only(depth=5) will trace this function and its descendants
+        # with a limit stack depth of 5
+        @log_only(depth=5)
+        def function_you_want_to_trace():
+            # function body
+
+        # Use dynamic_tracer_check=True if you use tracer as a context manager (or with %%viztracer).
+        @log_only(dynamic_tracer_check=True)
+        def function_you_want_to_trace():
+            # function body
+
+        with VizTracer(log_only=True):
+            function_you_want_to_trace()

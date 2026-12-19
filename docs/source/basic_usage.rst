@@ -129,6 +129,7 @@ Cell magic ``%%viztracer`` supports some of the command line arguments:
 * ``--log_func_args``
 * ``--log_print``
 * ``--log_sparse``
+* ``--log_only``
 
 
 PyTorch
