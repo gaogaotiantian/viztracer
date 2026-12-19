@@ -3,6 +3,7 @@
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdlib.h>
 #if !defined(_WIN32)
@@ -131,6 +132,19 @@ get_next_node(TracerObject* self)
 }
 
 static void
+clear_repr_error(void)
+{
+    // A signal handler can raise in the repr. We can't raise from the tracer,
+    // so trip the signal again to raise it when the program resumes.
+    if (PyErr_ExceptionMatches(PyExc_KeyboardInterrupt)) {
+        PyErr_SetInterruptEx(SIGINT);
+    } else if (PyErr_ExceptionMatches(PyExc_SystemExit)) {
+        PyErr_SetInterruptEx(SIGTERM);
+    }
+    PyErr_Clear();
+}
+
+static void
 log_func_args(struct FunctionNode* node, PyFrameObject* frame, PyObject* log_func_repr)
 {
     PyObject* func_arg_dict = PyDict_New();
@@ -172,8 +186,8 @@ log_func_args(struct FunctionNode* node, PyFrameObject* frame, PyObject* log_fun
             repr = PyObject_Repr(value);
         }
         if (!repr) {
+            clear_repr_error();
             repr = PyUnicode_FromString("Not Displayable");
-            PyErr_Clear();
         }
         PyDict_SetItem(func_arg_dict, name, repr);
         Py_DECREF(repr);
@@ -783,8 +797,8 @@ tracer_pyreturn_callback(TracerObject* self, PyCodeObject* code, PyObject* arg)
                     retval = PyObject_Repr(arg);
                 }
                 if (!retval) {
+                    clear_repr_error();
                     retval = PyUnicode_FromString("Not Displayable");
-                    PyErr_Clear();
                 }
                 if (info->stack_top != stack_top) {
                     // The flush already logged this call as unfinished, and
