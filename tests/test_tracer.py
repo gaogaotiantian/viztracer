@@ -57,26 +57,27 @@ class TestTracer(BaseTmpl):
                 self.assertFunctionInEvents(data, 'odd"é\n.append')
 
     def test_dump_fileobj(self):
+        # dump() writes the buffer of a stopped tracer that has not been
+        # parsed, so drive the tracer directly instead of using self.trace()
         def foo():
             pass
 
-        name = f"{foo.__qualname__} ({foo.__code__.co_filename}:{foo.__code__.co_firstlineno})"
-
+        code = foo.__code__
+        name = f"{foo.__qualname__} ({code.co_filename}:{code.co_firstlineno})"
+        functions = {name: [code.co_filename, code.co_firstlineno]}
         tracer = VizTracer(verbose=0)
+
         tracer.start()
         foo()
         tracer.stop()
-
         buf = io.BytesIO()
         result = tracer.dump(buf, os.getpid(), "custom process")
         events = json.loads(b"[" + buf.getvalue() + b"]")
 
-        # the dumped events match what load() returns, including the
-        # process_sort_index metadata that only load() used to have
+        # dump() writes the same metadata events as load()
         metadata = [e for e in events if e["name"] == "process_name"]
         self.assertEqual([e["args"]["name"] for e in metadata], ["custom process"])
         metadata_names = {e["name"] for e in events if e["ph"] == "M"}
-        self.assertIn("process_sort_index", metadata_names)
         self.assertIn("process_sort_index", metadata_names)
         self.assertEqual(
             result["total_entries"], len([e for e in events if e["ph"] != "M"])
@@ -85,10 +86,7 @@ class TestTracer(BaseTmpl):
         foo_events = [e for e in events if e["name"] == name]
         self.assertEqual(len(foo_events), 1)
         self.assertEqual(foo_events[0]["ph"], "X")
-        self.assertEqual(
-            result["functions"],
-            {name: [foo.__code__.co_filename, foo.__code__.co_firstlineno]},
-        )
+        self.assertEqual(result["functions"], functions)
 
         # dump() accepts any binary writable object, e.g. a gzip file
         tracer.start()
@@ -99,23 +97,17 @@ class TestTracer(BaseTmpl):
             with gzip.open(path, "wb") as f:
                 result = tracer.dump(f, os.getpid(), "custom process")
             with gzip.open(path, "rb") as f:
-                gz_events = json.loads(b"[" + f.read() + b"]")
+                events = json.loads(b"[" + f.read() + b"]")
         self.assertEqual(
-            result["total_entries"], len([e for e in gz_events if e["ph"] != "M"])
+            result["total_entries"], len([e for e in events if e["ph"] != "M"])
         )
-        self.assertEqual(
-            result["functions"],
-            {name: [foo.__code__.co_filename, foo.__code__.co_firstlineno]},
-        )
+        self.assertEqual(result["functions"], functions)
 
 
 class TestCTracer(BaseTmpl):
     def test_c_load(self):
-        tracer = VizTracer()
-        tracer.start()
-        fib(5)
-        tracer.stop()
-        tracer.parse()
+        with self.trace():
+            fib(5)
 
     def test_c_run_after_clear(self):
         tracer = VizTracer(verbose=0)
@@ -143,73 +135,46 @@ class TestCTracer(BaseTmpl):
 
 class TestCircularBuffer(BaseTmpl):
     def test_wrap(self):
-        tracer = VizTracer(tracer_entries=10)
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 10)
+        with self.trace(tracer_entries=10) as tracer:
+            fib(10)
+        self.assertEventNumber(tracer.data, 10)
 
 
 class TestTracerFilter(BaseTmpl):
     def test_max_stack_depth(self):
-        tracer = VizTracer(max_stack_depth=3)
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 7)
+        with self.trace(max_stack_depth=3) as tracer:
+            fib(10)
+        self.assertEventNumber(tracer.data, 7)
 
     def test_include_files(self):
-        tracer = VizTracer(include_files=["./src/"])
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 0)
+        with self.trace(include_files=["./src/"]) as tracer:
+            fib(10)
+        self.assertEventNumber(tracer.data, 0)
 
-        tracer = VizTracer(include_files=[os.path.abspath("./")])
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 177)
+        with self.trace(include_files=[os.path.abspath("./")]) as tracer:
+            fib(10)
+        self.assertEventNumber(tracer.data, 177)
 
-        tracer = VizTracer(include_files=["./"])
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 177)
+        with self.trace(include_files=["./"]) as tracer:
+            fib(10)
+        self.assertEventNumber(tracer.data, 177)
 
     def test_exclude_files(self):
-        tracer = VizTracer(exclude_files=["./src/"])
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 177)
+        with self.trace(exclude_files=["./src/"]) as tracer:
+            fib(10)
+        self.assertEventNumber(tracer.data, 177)
 
-        tracer = VizTracer(exclude_files=[os.path.abspath("./")])
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 0)
+        with self.trace(exclude_files=[os.path.abspath("./")]) as tracer:
+            fib(10)
+        self.assertEventNumber(tracer.data, 0)
 
-        tracer = VizTracer(exclude_files=["./"])
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 0)
+        with self.trace(exclude_files=["./"]) as tracer:
+            fib(10)
+        self.assertEventNumber(tracer.data, 0)
 
-        tracer = VizTracer(exclude_files=[])
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 177)
+        with self.trace(exclude_files=[]) as tracer:
+            fib(10)
+        self.assertEventNumber(tracer.data, 177)
 
     def test_include_exclude_dir_prefix(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -223,12 +188,9 @@ class TestTracerFilter(BaseTmpl):
                 ({"include_files": [pkg]}, {"pkg"}),
                 ({"exclude_files": [pkg]}, {"pkgextra"}),
             ):
-                tracer = VizTracer(verbose=0, **kwargs)
-                tracer.start()
-                ns["pkg"]()
-                ns["pkgextra"]()
-                tracer.stop()
-                tracer.parse()
+                with self.trace(**kwargs) as tracer:
+                    ns["pkg"]()
+                    ns["pkgextra"]()
                 events = tracer.data["traceEvents"]
                 names = {e["name"].split()[0] for e in events if e["ph"] == "X"}
                 self.assertEqual(names, expected)
@@ -251,27 +213,24 @@ class TestTracerFilter(BaseTmpl):
         lst = []
         lst.append(1)
         tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 1)
+        tracer.parse()
+        self.assertEventNumber(tracer.data, 1)
 
         tracer.ignore_c_function = True
         tracer.start()
         lst = []
         lst.append(1)
         tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 0)
+        tracer.parse()
+        self.assertEventNumber(tracer.data, 0)
 
     def test_ignore_frozen(self):
-        tracer = VizTracer(ignore_frozen=True)
-        tracer.start()
-        import random  # noqa: F401
+        with self.trace(ignore_frozen=True) as tracer:
+            import random  # noqa: F401
 
-        lst = []
-        lst.append(1)
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertEqual(entries, 1)
+            lst = []
+            lst.append(1)
+        self.assertEventNumber(tracer.data, 1)
 
 
 class TestTracerFeature(BaseTmpl):
@@ -302,13 +261,12 @@ class TestTracerFeature(BaseTmpl):
             (lambda obj: "deadbeef", "deadbeef"),
         ):
             with self.subTest(log_func_repr=log_func_repr):
-                tracer = VizTracer(log_func_retval=True, log_func_repr=log_func_repr)
-                tracer.start()
-                func(False)
-                with self.assertRaises(ValueError):
-                    func(True)
-                tracer.stop()
-                tracer.parse()
+                with self.trace(
+                    log_func_retval=True, log_func_repr=log_func_repr
+                ) as tracer:
+                    func(False)
+                    with self.assertRaises(ValueError):
+                        func(True)
                 args = [
                     e.get("args")
                     for e in tracer.data["traceEvents"]
@@ -317,11 +275,8 @@ class TestTracerFeature(BaseTmpl):
                 self.assertEqual(args, [{"return_value": retval}, None])
 
     def test_log_func_args(self):
-        tracer = VizTracer(log_func_args=True)
-        tracer.start()
-        fib(5)
-        tracer.stop()
-        tracer.parse()
+        with self.trace(log_func_args=True) as tracer:
+            fib(5)
         events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
         self.assertTrue("args" in events[0] and "func_args" in events[0]["args"])
 
@@ -329,11 +284,8 @@ class TestTracerFeature(BaseTmpl):
         def myrepr(obj):
             return "deadbeef"
 
-        tracer = VizTracer(log_func_args=True, log_func_repr=myrepr)
-        tracer.start()
-        fib(5)
-        tracer.stop()
-        tracer.parse()
+        with self.trace(log_func_args=True, log_func_repr=myrepr) as tracer:
+            fib(5)
         events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
         self.assertTrue(
             "args" in events[0]
@@ -352,15 +304,11 @@ class TestTracerFeature(BaseTmpl):
 
         for kwargs in ({"log_func_args": True}, {"log_func_retval": True}):
             with self.subTest(**kwargs):
-                tracer = VizTracer(**kwargs)
-                tracer.start()
-                try:
+                with self.trace(**kwargs):
                     with self.assertRaises(KeyboardInterrupt):
                         f(Interrupt())
                         for _ in range(100):
                             pass
-                finally:
-                    tracer.stop()
 
     def test_log_func_args_c_call(self):
         # C calls don't log arguments, so they shouldn't repr the caller's
@@ -369,12 +317,10 @@ class TestTracerFeature(BaseTmpl):
 
         arg = object()
         reprs = []
-        tracer = VizTracer(
+        with self.trace(
             log_func_args=True, log_func_repr=lambda obj: reprs.append(obj) or ""
-        )
-        tracer.start()
-        f(arg)
-        tracer.stop()
+        ):
+            f(arg)
         self.assertEqual(reprs.count(arg), 1)
 
     def test_log_func_args_deleted(self):
@@ -384,11 +330,10 @@ class TestTracerFeature(BaseTmpl):
 
         for log_func_repr in (None, lambda obj: "deadbeef"):
             with self.subTest(log_func_repr=log_func_repr):
-                tracer = VizTracer(log_func_args=True, log_func_repr=log_func_repr)
-                tracer.start()
-                list(gen(1))
-                tracer.stop()
-                tracer.parse()
+                with self.trace(
+                    log_func_args=True, log_func_repr=log_func_repr
+                ) as tracer:
+                    list(gen(1))
                 func_args = [
                     e["args"]["func_args"]["x"]
                     for e in tracer.data["traceEvents"]
@@ -438,23 +383,17 @@ class TestTracerFeature(BaseTmpl):
     def test_log_gc_while_tracing(self):
         import gc
 
-        tracer = VizTracer(register_global=False)
-        tracer.start()
-        tracer.log_gc = True
-        gc.collect()
-        tracer.stop()
-        tracer.parse()
+        with self.trace(register_global=False) as tracer:
+            tracer.log_gc = True
+            gc.collect()
         self.assertEventNumber(tracer.data, 3)
 
     def test_min_duration(self):
-        tracer = VizTracer(min_duration=100)
-        tracer.start()
-        a = []
-        for _ in range(3):
-            a.append(1)
-        time.sleep(0.002)
-        tracer.stop()
-        tracer.parse()
+        with self.trace(min_duration=100) as tracer:
+            a = []
+            for _ in range(3):
+                a.append(1)
+            time.sleep(0.002)
         self.assertEventNumber(tracer.data, 1)
 
     def test_log_async_task_name(self):
@@ -473,10 +412,8 @@ class TestTracerFeature(BaseTmpl):
         def task_names(events):
             return {e["args"]["name"] for e in events if e["name"] == "thread_name"}
 
-        tracer = VizTracer(log_async=True, verbose=0)
-        tracer.start()
-        asyncio.run(main())
-        tracer.parse()
+        with self.trace(log_async=True) as tracer:
+            asyncio.run(main())
         self.assertLessEqual({"Task", "42"}, task_names(tracer.data["traceEvents"]))
 
         with tempfile.TemporaryDirectory() as tmpdir:

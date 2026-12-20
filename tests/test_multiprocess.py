@@ -14,87 +14,6 @@ from viztracer.report_server import ReportServer
 
 from .cmdline_tmpl import CmdlineTmpl
 
-file_grandparent = """
-import subprocess
-import sys
-subprocess.run([sys.executable, "parent.py"])
-"""
-
-
-file_parent = """
-import subprocess
-import sys
-subprocess.run([sys.executable, "child.py"])
-subprocess.run((sys.executable, "child.py"))
-subprocess.run(f"{sys.executable} child.py")
-"""
-
-
-file_child = """
-def fib(n):
-    if n < 2:
-        return 1
-    return fib(n-1) + fib(n-2)
-fib(5)
-"""
-
-file_subprocess_term = """
-import time
-print("ready", flush=True)
-while True:
-    time.sleep(0.5)
-"""
-
-file_subprocess_module = """
-import subprocess
-import sys
-print(subprocess.call([sys.executable, "-m", "timeit", "-n", "100", "'1+1'"]))
-"""
-
-file_subprocess_code_string = """
-import subprocess
-import sys
-p = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(0.5)'])
-p.wait()
-"""
-
-file_subprocess_shell = """
-import os
-import subprocess
-import sys
-with open(os.path.join(os.path.dirname(__file__), "sub.py"), "w") as f:
-    f.write("print('hello')")
-path = os.path.join(os.path.dirname(__file__), "sub.py")
-print(subprocess.call(f"{sys.executable} {path}", shell=True))
-"""
-
-file_fork = """
-import os
-import time
-
-pid = os.fork()
-
-if pid > 0:
-    time.sleep(0.1)
-    print("parent")
-else:
-    print("child")
-"""
-
-file_fork_wait = """
-import os
-import time
-
-pid = os.fork()
-
-if pid > 0:
-    time.sleep(0.1)
-    print("parent")
-else:
-    time.sleep(4.5)
-    print("child")
-"""
-
 file_multiprocessing = """
 import multiprocessing
 from multiprocessing import Process
@@ -117,267 +36,33 @@ if __name__ == "__main__":
     time.sleep(0.1)
 """
 
-file_nested_multiprocessing = """
-import multiprocessing
-from multiprocessing import Process
-import time
-
-
-def fib(n):
-    if n < 2:
-        return 1
-    return fib(n-1) + fib(n-2)
-
-def f():
-    fib(5)
-
-def spawn():
-    p = Process(target=f)
-    p.start()
-    p.join()
-
-if __name__ == "__main__":
-    fib(2)
-    p = Process(target=spawn)
-    p.start()
-    p.join()
-    time.sleep(0.1)
-"""
-
-file_multiprocessing_overload_run = """
-import multiprocessing
-from multiprocessing import Process
-import time
-
-
-class MyProcess(Process):
-    def run(self):
-        self.fib(5)
-
-    def fib(self, n):
-        if n < 2:
-            return 1
-        return self.fib(n-1) + self.fib(n-2)
-
-if __name__ == "__main__":
-    p = MyProcess()
-    p.start()
-    p.join()
-    time.sleep(0.1)
-"""
-
-file_multiprocessing_stack_limit = """
-import multiprocessing
-from multiprocessing import Process
-import time
-from viztracer import get_tracer
-
-
-def fib(n):
-    if n < 2:
-        return 1
-    return fib(n-1) + fib(n-2)
-
-def f():
-    fib(5)
-
-def cb(tracer):
-    print(tracer)
-    tracer.max_stack_depth = 2
-
-if __name__ == "__main__":
-    get_tracer().set_afterfork(cb)
-    p = Process(target=f)
-    p.start()
-    p.join()
-    time.sleep(0.1)
-"""
-
-file_pool = """
-import gc
-from multiprocessing import Process, Pool
-import os
-import time
-
-def f(x):
-    return x*x
-
-if __name__ == "__main__":
-    process_num = 2
-    # gc seems to cause SegFault with multithreading
-    # Pool creates a couple of thread and it's failing the test
-    # https://github.com/python/cpython/issues/101975
-
-    gc.disable()
-    with Pool(processes=process_num) as pool:
-        print(pool.map(f, range(10)))
-
-        for i in pool.imap_unordered(f, range(10)):
-            print(i)
-
-        res = pool.apply_async(f, (20,))      # runs in *only* one process
-        print(res.get(timeout=1))             # prints "400"
-
-        res = pool.apply_async(os.getpid, ()) # runs in *only* one process
-        print(res.get(timeout=1))             # prints the PID of that process
-
-        multiple_results = [pool.apply_async(os.getpid, ()) for i in range(process_num)]
-        print([res.get(timeout=1) for res in multiple_results])
-    gc.enable()
-"""
-
-file_pool_with_pickle = """
-from multiprocessing import get_context
-
-class Bar:
-    pass
-
-def foo(args):
-    return Bar()
-
-if __name__ == '__main__':
-    with get_context('spawn').Pool(1) as pool:
-        _ = list(pool.imap_unordered(foo, [1]))
-"""
-
-file_fork_sigmask = """
-import os
-import signal
-import sys
-
-
-def fork_and_check(sigterm_blocked):
-    # SIGTERM should be blocked in both processes after fork only if it was before
-    pid = os.fork()
-    blocked = signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
-    if pid == 0:
-        sys.exit(0 if blocked == sigterm_blocked else 1)
-    _, status = os.waitpid(pid, 0)
-    return blocked == sigterm_blocked and os.waitstatus_to_exitcode(status) == 0
-
-
-ok = fork_and_check(False)
-signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-ok = fork_and_check(True) and ok
-sys.exit(0 if ok else 1)
-"""
-
-file_fork_sigmask_threads = """
-import os
-import signal
-import threading
-
-blocked = {}
-
-
-def fork(block):
-    if block:
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-    for _ in range(100):
-        if (pid := os.fork()) == 0:
-            os._exit(0)
-        os.waitpid(pid, 0)
-    blocked[block] = signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
-
-
-t = threading.Thread(target=fork, args=(True,))
-t.start()
-fork(False)
-t.join()
-assert blocked == {True: True, False: False}, blocked
-"""
-
-file_terminate_after_start = """
-import multiprocessing
-import sys
-import time
-
-# Pool.terminate() sends SIGTERM to a worker right after forking it, before the
-# child is set up. The SIGTERM must not be lost, or the child never exits.
-if __name__ == "__main__":
-    # daemon=True so the parent can still exit if the child survives
-    p = multiprocessing.get_context("fork").Process(
-        target=time.sleep, args=(60,), daemon=True
-    )
-    p.start()
-    p.terminate()
-    p.join(10)
-    sys.exit(1 if p.is_alive() else 0)
-"""
-
-file_pool_sigterm_lost = """
-import multiprocessing
-import signal
-import time
-
-
-def sleep_and_lose_first_sigterm(started):
-    # A worker can miss the SIGTERM from Pool.terminate(), e.g. if it arrives
-    # right before the worker blocks in sem_wait(). Swallow the first one
-    handler = signal.getsignal(signal.SIGTERM)
-    signal.signal(signal.SIGTERM, lambda signum, frame: signal.signal(signal.SIGTERM, handler))
-    started.set()
-    time.sleep(60)
-
-
-def start_pool():
-    started = multiprocessing.Event()
-    pool = multiprocessing.Pool(1, initializer=sleep_and_lose_first_sigterm, initargs=(started,))
-    started.wait()
-    return pool
-
-
-if __name__ == "__main__":
-    start_pool().terminate()
-    # multiprocessing terminates a pool still open at exit, after viztracer stops
-    pool = start_pool()
-"""
-
-file_sigterm_after_exit_routine = """
-import os
-import signal
-
-from viztracer import VizTracer
-
-tracer = VizTracer(verbose=0)
-tracer.register_exit()
-tracer.start()
-tracer.exit_routine()
-# Pool can send SIGTERM again after the worker saved its trace
-os.kill(os.getpid(), signal.SIGTERM)
-print("survived")
-"""
-
-file_sigterm_in_exit_function = """
-import os
-import signal
-from multiprocessing.util import Finalize
-
-# exitpriority=0 runs in multiprocessing's atexit hook before viztracer saves
-Finalize(None, os.kill, args=(os.getpid(), signal.SIGTERM), exitpriority=0)
-"""
-
-file_loky = """
-from loky import get_reusable_executor
-import time
-import random
-
-
-def my_function(*args):
-   duration = random.uniform(0.1, 0.3)
-   time.sleep(duration)
-
-
-e = get_reusable_executor(max_workers=4)
-e.map(my_function, range(5))
-"""
-
 
 class TestSubprocess(CmdlineTmpl):
+    script_grandparent = textwrap.dedent("""
+        import subprocess
+        import sys
+        subprocess.run([sys.executable, "parent.py"])
+    """)
+
+    script_parent = textwrap.dedent("""
+        import subprocess
+        import sys
+        subprocess.run([sys.executable, "child.py"])
+        subprocess.run((sys.executable, "child.py"))
+        subprocess.run(f"{sys.executable} child.py")
+    """)
+
     def setUp(self):
         super().setUp()
+        script = textwrap.dedent("""
+            def fib(n):
+                if n < 2:
+                    return 1
+                return fib(n-1) + fib(n-2)
+            fib(5)
+        """)
         with open("child.py", "w") as f:
-            f.write(file_child)
+            f.write(script)
 
     def tearDown(self):
         super().tearDown()
@@ -400,7 +85,7 @@ class TestSubprocess(CmdlineTmpl):
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_parent,
+            script=self.script_parent,
             check_func=check_func,
         )
 
@@ -426,23 +111,36 @@ class TestSubprocess(CmdlineTmpl):
                 self.assertSubprocessName("child.py", json.load(f))
 
     def test_module(self):
+        script = textwrap.dedent("""
+            import subprocess
+            import sys
+            print(subprocess.call([sys.executable, "-m", "timeit", "-n", "100", "'1+1'"]))
+        """)
+
         with tempfile.TemporaryDirectory() as tmpdir:
             output_file = os.path.join(tmpdir, "result.json")
             self.template(
                 ["viztracer", "-o", output_file, "cmdline_test.py"],
                 expected_output_file=output_file,
                 expected_stdout=".*100 loops.*",
-                script=file_subprocess_module,
+                script=script,
                 check_func=lambda data: self.assertSubprocessName("timeit", data),
             )
 
     def test_code_string(self):
+        script = textwrap.dedent("""
+            import subprocess
+            import sys
+            p = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(0.5)'])
+            p.wait()
+        """)
+
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = os.path.join(tmpdir, "result.json")
             self.template(
                 ["viztracer", "-o", output_path, "cmdline_test.py"],
                 expected_output_file=output_path,
-                script=file_subprocess_code_string,
+                script=script,
                 check_func=lambda data: self.assertSubprocessName("python -c", data),
             )
 
@@ -507,6 +205,16 @@ class TestSubprocess(CmdlineTmpl):
             )
 
     def test_subprocess_shell_true(self):
+        script = textwrap.dedent("""
+            import os
+            import subprocess
+            import sys
+            with open(os.path.join(os.path.dirname(__file__), "sub.py"), "w") as f:
+                f.write("print('hello')")
+            path = os.path.join(os.path.dirname(__file__), "sub.py")
+            print(subprocess.call(f"{sys.executable} {path}", shell=True))
+        """)
+
         def check_func(data):
             pids = set()
             for entry in data["traceEvents"]:
@@ -518,7 +226,7 @@ class TestSubprocess(CmdlineTmpl):
             self.template(
                 ["viztracer", "-o", output_path, "cmdline_test.py"],
                 expected_output_file=output_path,
-                script=file_subprocess_shell,
+                script=script,
                 expected_stdout=".*hello.*",
                 check_func=check_func,
             )
@@ -531,11 +239,11 @@ class TestSubprocess(CmdlineTmpl):
             self.assertEqual(len(pids), 5)
 
         with open("parent.py", "w") as f:
-            f.write(file_parent)
+            f.write(self.script_parent)
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_grandparent,
+            script=self.script_grandparent,
             check_func=check_func,
         )
         os.remove("parent.py")
@@ -552,7 +260,7 @@ class TestSubprocess(CmdlineTmpl):
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_grandparent,
+            script=self.script_grandparent,
             check_func=check_func,
         )
         os.remove("parent.py")
@@ -560,6 +268,19 @@ class TestSubprocess(CmdlineTmpl):
 
 class TestMultiprocessing(CmdlineTmpl):
     def test_os_fork(self):
+        script = textwrap.dedent("""
+            import os
+            import time
+
+            pid = os.fork()
+
+            if pid > 0:
+                time.sleep(0.1)
+                print("parent")
+            else:
+                print("child")
+        """)
+
         def check_func(data):
             pids = set()
             for entry in data["traceEvents"]:
@@ -570,7 +291,7 @@ class TestMultiprocessing(CmdlineTmpl):
             self.template(
                 ["viztracer", "-o", "result.json", "cmdline_test.py"],
                 expected_output_file="result.json",
-                script=file_fork,
+                script=script,
                 check_func=check_func,
             )
 
@@ -605,6 +326,20 @@ class TestMultiprocessing(CmdlineTmpl):
 
     @unittest.skipIf(sys.platform not in ["linux", "linux2"], "Only works on Linux")
     def test_os_fork_term(self):
+        script = textwrap.dedent("""
+            import os
+            import time
+
+            pid = os.fork()
+
+            if pid > 0:
+                time.sleep(0.1)
+                print("parent")
+            else:
+                time.sleep(4.5)
+                print("child")
+        """)
+
         def check_func_wrapper(process_num):
             def check_func(data):
                 pids = set()
@@ -617,7 +352,7 @@ class TestMultiprocessing(CmdlineTmpl):
         result = self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_fork_wait,
+            script=script,
             check_func=check_func_wrapper(2),
         )
         self.assertIn("Waiting for", result.stdout.decode())
@@ -626,7 +361,7 @@ class TestMultiprocessing(CmdlineTmpl):
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             send_sig=(signal.SIGINT, 3.5),
             expected_output_file="result.json",
-            script=file_fork_wait,
+            script=script,
             check_func=check_func_wrapper(1),
         )
 
@@ -679,7 +414,7 @@ class TestMultiprocessing(CmdlineTmpl):
         "Only works on supported platform",
     )
     def test_multiprocessing_forkserver(self):
-        script = """
+        script = textwrap.dedent("""
             import multiprocessing
             from multiprocessing import get_context
             def foo():
@@ -688,15 +423,15 @@ class TestMultiprocessing(CmdlineTmpl):
                 p = get_context('forkserver').Process(target=foo)
                 p.start()
                 p.join()
-        """
-        script_pool = """
+        """)
+        script_pool = textwrap.dedent("""
             from multiprocessing import get_context
             def foo(arg):
                 pass
             if __name__ == '__main__':
                 with get_context('forkserver').Pool(1) as pool:
                     _ = list(pool.imap_unordered(foo, [1]))
-        """
+        """)
 
         def check_func(data):
             pids = set()
@@ -723,6 +458,33 @@ class TestMultiprocessing(CmdlineTmpl):
         )
 
     def test_nested_multiprosessing(self):
+        script = textwrap.dedent("""
+            import multiprocessing
+            from multiprocessing import Process
+            import time
+
+
+            def fib(n):
+                if n < 2:
+                    return 1
+                return fib(n-1) + fib(n-2)
+
+            def f():
+                fib(5)
+
+            def spawn():
+                p = Process(target=f)
+                p.start()
+                p.join()
+
+            if __name__ == "__main__":
+                fib(2)
+                p = Process(target=spawn)
+                p.start()
+                p.join()
+                time.sleep(0.1)
+        """)
+
         def check_func(data):
             pids = set()
             for entry in data["traceEvents"]:
@@ -732,7 +494,7 @@ class TestMultiprocessing(CmdlineTmpl):
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_nested_multiprocessing,
+            script=script,
             check_func=check_func,
             concurrency="multiprocessing",
         )
@@ -801,6 +563,28 @@ class TestMultiprocessing(CmdlineTmpl):
         )
 
     def test_multiprocessing_overload(self):
+        script = textwrap.dedent("""
+            import multiprocessing
+            from multiprocessing import Process
+            import time
+
+
+            class MyProcess(Process):
+                def run(self):
+                    self.fib(5)
+
+                def fib(self, n):
+                    if n < 2:
+                        return 1
+                    return self.fib(n-1) + self.fib(n-2)
+
+            if __name__ == "__main__":
+                p = MyProcess()
+                p.start()
+                p.join()
+                time.sleep(0.1)
+        """)
+
         def check_func(data):
             fib_count = 0
             pids = set()
@@ -813,7 +597,7 @@ class TestMultiprocessing(CmdlineTmpl):
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_multiprocessing_overload_run,
+            script=script,
             check_func=check_func,
             concurrency="multiprocessing",
         )
@@ -822,6 +606,39 @@ class TestMultiprocessing(CmdlineTmpl):
     def test_multiprocessing_pool(self):
         # I could not reproduce the stuck failure locally. This is only for
         # coverage anyway, just skip it on 3.8+
+        script = textwrap.dedent("""
+            import gc
+            from multiprocessing import Process, Pool
+            import os
+            import time
+
+            def f(x):
+                return x*x
+
+            if __name__ == "__main__":
+                process_num = 2
+                # gc seems to cause SegFault with multithreading
+                # Pool creates a couple of thread and it's failing the test
+                # https://github.com/python/cpython/issues/101975
+
+                gc.disable()
+                with Pool(processes=process_num) as pool:
+                    print(pool.map(f, range(10)))
+
+                    for i in pool.imap_unordered(f, range(10)):
+                        print(i)
+
+                    res = pool.apply_async(f, (20,))      # runs in *only* one process
+                    print(res.get(timeout=1))             # prints "400"
+
+                    res = pool.apply_async(os.getpid, ()) # runs in *only* one process
+                    print(res.get(timeout=1))             # prints the PID of that process
+
+                    multiple_results = [pool.apply_async(os.getpid, ()) for i in range(process_num)]
+                    print([res.get(timeout=1) for res in multiple_results])
+                gc.enable()
+        """)
+
         def check_func(data):
             pids = set()
             for entry in data["traceEvents"]:
@@ -832,7 +649,7 @@ class TestMultiprocessing(CmdlineTmpl):
             self.template(
                 ["viztracer", "-o", "result.json", "cmdline_test.py"],
                 expected_output_file="result.json",
-                script=file_pool,
+                script=script,
                 check_func=check_func,
                 concurrency="multiprocessing",
             )
@@ -843,6 +660,20 @@ class TestMultiprocessing(CmdlineTmpl):
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_multiprocessing_pool_with_pickle(self):
+        script = textwrap.dedent("""
+            from multiprocessing import get_context
+
+            class Bar:
+                pass
+
+            def foo(args):
+                return Bar()
+
+            if __name__ == '__main__':
+                with get_context('spawn').Pool(1) as pool:
+                    _ = list(pool.imap_unordered(foo, [1]))
+        """)
+
         def check_func(data):
             pids = set()
             for entry in data["traceEvents"]:
@@ -852,7 +683,7 @@ class TestMultiprocessing(CmdlineTmpl):
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_pool_with_pickle,
+            script=script,
             check_func=check_func,
             concurrency="multiprocessing",
         )
@@ -860,7 +691,7 @@ class TestMultiprocessing(CmdlineTmpl):
     def test_process_pool_abnormal_exit(self):
         # A ProcessPoolExecutor that is never shut down must not hang the exit
         # when the script ends with an exception
-        script = """
+        script = textwrap.dedent("""
             from concurrent.futures import ProcessPoolExecutor
             import sys
 
@@ -871,7 +702,7 @@ class TestMultiprocessing(CmdlineTmpl):
                 pool = ProcessPoolExecutor(1)
                 pool.submit(work).result()
                 sys.exit(23)
-        """
+        """)
         result = self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             script=script,
@@ -883,33 +714,126 @@ class TestMultiprocessing(CmdlineTmpl):
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_os_fork_sigmask(self):
         # viztracer blocks SIGTERM during fork and must restore the mask after
+        script = textwrap.dedent("""
+            import os
+            import signal
+            import sys
+
+
+            def fork_and_check(sigterm_blocked):
+                # SIGTERM should be blocked in both processes after fork only if it was before
+                pid = os.fork()
+                blocked = signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+                if pid == 0:
+                    sys.exit(0 if blocked == sigterm_blocked else 1)
+                _, status = os.waitpid(pid, 0)
+                return blocked == sigterm_blocked and os.waitstatus_to_exitcode(status) == 0
+
+
+            ok = fork_and_check(False)
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+            ok = fork_and_check(True) and ok
+            sys.exit(0 if ok else 1)
+        """)
+
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_fork_sigmask,
+            script=script,
         )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_os_fork_sigmask_threads(self):
         # Threads forking at the same time must each keep their own mask
+        script = textwrap.dedent("""
+            import os
+            import signal
+            import threading
+
+            blocked = {}
+
+
+            def fork(block):
+                if block:
+                    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+                for _ in range(100):
+                    if (pid := os.fork()) == 0:
+                        os._exit(0)
+                    os.waitpid(pid, 0)
+                blocked[block] = signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+
+
+            t = threading.Thread(target=fork, args=(True,))
+            t.start()
+            fork(False)
+            t.join()
+            assert blocked == {True: True, False: False}, blocked
+        """)
+
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_fork_sigmask_threads,
+            script=script,
         )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_multiprocessing_terminate_after_start(self):
+        script = textwrap.dedent("""
+            import multiprocessing
+            import sys
+            import time
+
+            # Pool.terminate() sends SIGTERM to a worker right after forking it, before the
+            # child is set up. The SIGTERM must not be lost, or the child never exits.
+            if __name__ == "__main__":
+                # daemon=True so the parent can still exit if the child survives
+                p = multiprocessing.get_context("fork").Process(
+                    target=time.sleep, args=(60,), daemon=True
+                )
+                p.start()
+                p.terminate()
+                p.join(10)
+                sys.exit(1 if p.is_alive() else 0)
+        """)
+
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_terminate_after_start,
+            script=script,
         )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_multiprocessing_pool_sigterm_lost(self):
         # Pool.terminate() must not wait forever for a worker that lost its
         # SIGTERM, and the worker should still save its trace
+        script = textwrap.dedent("""
+            import multiprocessing
+            import signal
+            import time
+
+
+            def sleep_and_lose_first_sigterm(started):
+                # A worker can miss the SIGTERM from Pool.terminate(), e.g. if it arrives
+                # right before the worker blocks in sem_wait(). Swallow the first one
+                handler = signal.getsignal(signal.SIGTERM)
+                signal.signal(signal.SIGTERM, lambda signum, frame: signal.signal(signal.SIGTERM, handler))
+                started.set()
+                time.sleep(60)
+
+
+            def start_pool():
+                started = multiprocessing.Event()
+                pool = multiprocessing.Pool(1, initializer=sleep_and_lose_first_sigterm, initargs=(started,))
+                started.wait()
+                return pool
+
+
+            if __name__ == "__main__":
+                start_pool().terminate()
+                # multiprocessing terminates a pool still open at exit, after viztracer stops
+                pool = start_pool()
+        """)
+
         def check_func(data):
             pids = set()
             for entry in data["traceEvents"]:
@@ -920,16 +844,31 @@ class TestMultiprocessing(CmdlineTmpl):
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_pool_sigterm_lost,
+            script=script,
             check_func=check_func,
         )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_sigterm_after_exit_routine(self):
+        script = textwrap.dedent("""
+            import os
+            import signal
+
+            from viztracer import VizTracer
+
+            tracer = VizTracer(verbose=0)
+            tracer.register_exit()
+            tracer.start()
+            tracer.exit_routine()
+            # Pool can send SIGTERM again after the worker saved its trace
+            os.kill(os.getpid(), signal.SIGTERM)
+            print("survived")
+        """)
+
         self.template(
             [sys.executable, "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_sigterm_after_exit_routine,
+            script=script,
             expected_stdout="survived",
         )
 
@@ -937,13 +876,49 @@ class TestMultiprocessing(CmdlineTmpl):
     def test_sigterm_in_exit_function(self):
         # A SIGTERM during multiprocessing's exit hook should let it finish
         # and save the trace, not exit before viztracer's finalizer runs
+        script = textwrap.dedent("""
+            import os
+            import signal
+            from multiprocessing.util import Finalize
+
+            # exitpriority=0 runs in multiprocessing's atexit hook before viztracer saves
+            Finalize(None, os.kill, args=(os.getpid(), signal.SIGTERM), exitpriority=0)
+        """)
+
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=file_sigterm_in_exit_function,
+            script=script,
         )
 
     def test_multiprosessing_stack_depth(self):
+        script = textwrap.dedent("""
+            import multiprocessing
+            from multiprocessing import Process
+            import time
+            from viztracer import get_tracer
+
+
+            def fib(n):
+                if n < 2:
+                    return 1
+                return fib(n-1) + fib(n-2)
+
+            def f():
+                fib(5)
+
+            def cb(tracer):
+                print(tracer)
+                tracer.max_stack_depth = 2
+
+            if __name__ == "__main__":
+                get_tracer().set_afterfork(cb)
+                p = Process(target=f)
+                p.start()
+                p.join()
+                time.sleep(0.1)
+        """)
+
         def check_func(data):
             for entry in data["traceEvents"]:
                 self.assertNotIn("fib", entry["name"].split())
@@ -952,7 +927,7 @@ class TestMultiprocessing(CmdlineTmpl):
             self.template(
                 ["viztracer", "-o", "result.json", "cmdline_test.py"],
                 expected_output_file="result.json",
-                script=file_multiprocessing_stack_limit,
+                script=script,
                 check_func=check_func,
                 concurrency="multiprocessing",
             )
@@ -962,7 +937,7 @@ class TestMultiprocessing(CmdlineTmpl):
     )
     def test_multiprocessing_daemon(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            script = f"""
+            script = textwrap.dedent(f"""
                 import multiprocessing
                 from viztracer import trace_and_save
                 @trace_and_save(output_dir={repr(tmpdir)})
@@ -971,7 +946,7 @@ class TestMultiprocessing(CmdlineTmpl):
                 p = multiprocessing.Process(target=foo, daemon=True)
                 p.start()
                 p.join()
-            """
+            """)
 
             self.template(
                 [sys.executable, "cmdline_test.py"],
@@ -991,7 +966,7 @@ class TestMultiprocessing(CmdlineTmpl):
         "fork" not in multiprocessing.get_all_start_methods(), "Only need to test fork"
     )
     def test_multiprocessing_stack_depth(self):
-        script = """
+        script = textwrap.dedent("""
             import multiprocessing
             def factorial(n):
                 if n == 0:
@@ -1002,7 +977,7 @@ class TestMultiprocessing(CmdlineTmpl):
                 p = multiprocessing.get_context("fork").Process(target=factorial, args=(15,))
                 p.start()
                 p.join()
-        """
+        """)
 
         def check_func(data):
             count = 0
@@ -1106,7 +1081,7 @@ class TestInlineSupport(CmdlineTmpl):
     def test_inline_sigterm(self):
         for ignore_multiprocess in (True, False):
             with self.subTest(ignore_multiprocess=ignore_multiprocess):
-                script = f"""
+                script = textwrap.dedent(f"""
                     import time
                     from viztracer import VizTracer
 
@@ -1115,7 +1090,7 @@ class TestInlineSupport(CmdlineTmpl):
                         print("ready", flush=True)
                         while True:
                             time.sleep(0.5)
-                """
+                """)
 
                 self.template(
                     [sys.executable, "cmdline_test.py"],
@@ -1245,6 +1220,21 @@ class TestInlineSupport(CmdlineTmpl):
 )
 class TestLoky(CmdlineTmpl):
     def test_loky_basic(self):
+        script = textwrap.dedent("""
+            from loky import get_reusable_executor
+            import time
+            import random
+
+
+            def my_function(*args):
+               duration = random.uniform(0.1, 0.3)
+               time.sleep(duration)
+
+
+            e = get_reusable_executor(max_workers=4)
+            e.map(my_function, range(5))
+        """)
+
         def check_func(data):
             pids = set()
             for event in data["traceEvents"]:
@@ -1254,7 +1244,7 @@ class TestLoky(CmdlineTmpl):
 
         self.template(
             ["viztracer", "cmdline_test.py"],
-            script=file_loky,
+            script=script,
             check_func=check_func,
             concurrency="multiprocessing",
         )

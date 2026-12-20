@@ -3,7 +3,6 @@
 
 import logging
 
-from viztracer import VizTracer
 from viztracer.vizlogging import VizLoggingHandler
 
 from .base_tmpl import BaseTmpl
@@ -11,25 +10,21 @@ from .base_tmpl import BaseTmpl
 
 class TestLogging(BaseTmpl):
     def test_handler(self):
-        tracer = VizTracer()
+        tracer = self.trace()
         handler = VizLoggingHandler()
         handler.setTracer(tracer)
         logging.getLogger().addHandler(handler)
-        tracer.start()
-        logging.warning("lol")
-        tracer.stop()
-        entries = tracer.parse()
-        self.assertGreater(entries, 10)
+        with tracer:
+            logging.warning("lol")
+        self.assertGreater(tracer.total_entries, 10)
         self.assertTrue(
             any([entry["ph"] == "i" for entry in tracer.data["traceEvents"]])
         )
         logging.getLogger().removeHandler(handler)
 
     def test_notracer(self):
-        tracer = VizTracer()
         handler = VizLoggingHandler()
         logging.getLogger().addHandler(handler)
-        tracer.start()
-        logging.warning("lol")
-        tracer.stop()
+        with self.trace():
+            logging.warning("lol")
         logging.getLogger().removeHandler(handler)

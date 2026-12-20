@@ -10,10 +10,24 @@ import sys
 import time
 from unittest import TestCase
 
+from viztracer import VizTracer
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s: %(message)s",
 )
+
+
+class InMemoryTracer(VizTracer):
+    # VizTracer.__exit__ stops the tracer and then calls save(). Parsing here
+    # instead of writing the default output file keeps the trace in memory.
+    # A helper that stops the tracer itself (e.g. a @contextmanager) would
+    # add its own unfinished frames to the trace.
+    def save(self, output_file=None, **kwargs):
+        if output_file is None:
+            self.parse()
+        else:
+            super().save(output_file, **kwargs)
 
 
 class BaseTmpl(TestCase):
@@ -61,6 +75,10 @@ class BaseTmpl(TestCase):
         sys.stdout = self.stdout_orig
         logging.info(f"{self.id()} finish")
         gc.collect()
+
+    def trace(self, **kwargs):
+        """Trace the body of the with block; tracer.data is ready after it exits."""
+        return InMemoryTracer(verbose=0, **kwargs)
 
     def dbgPrint(self, *args, **kwargs):
         print(*args, file=self.stdout_orig, **kwargs)

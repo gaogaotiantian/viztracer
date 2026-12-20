@@ -22,20 +22,6 @@ from .cmdline_tmpl import CmdlineTmpl
 from .util import cmd_with_coverage, get_free_port
 
 
-class _TerminateProbePlugin(VizPluginBase):
-    def __init__(self):
-        self.terminated = False
-
-    def support_version(self):
-        return "0.10.5"
-
-    def message(self, m_type, payload):
-        if m_type == "command" and payload["cmd_type"] == "terminate":
-            self.terminated = True
-            return {"success": True}
-        return {}
-
-
 class TestReportServer(CmdlineTmpl):
     def test_report_server_with_endpoint(self):
         script = textwrap.dedent("""
@@ -117,15 +103,15 @@ class TestReportServer(CmdlineTmpl):
                         return buf
             return None
 
-        script = """
-import time
+        script = textwrap.dedent("""
+            import time
 
-def work():
-    print('ready', flush=True)
-    time.sleep(60)
+            def work():
+                print('ready', flush=True)
+                time.sleep(60)
 
-work()
-"""
+            work()
+        """)
         with tempfile.TemporaryDirectory() as tmpdir:
             for sig in (signal.SIGINT, signal.SIGTERM):
                 with self.subTest(signal=sig):
@@ -180,7 +166,20 @@ work()
     def test_exit_routine_terminates_on_save_error(self):
         # terminate() must run even when save() raises at exit, so that plugins
         # get their terminate event.
-        pl = _TerminateProbePlugin()
+        class TerminateProbePlugin(VizPluginBase):
+            def __init__(self):
+                self.terminated = False
+
+            def support_version(self):
+                return "0.10.5"
+
+            def message(self, m_type, payload):
+                if m_type == "command" and payload["cmd_type"] == "terminate":
+                    self.terminated = True
+                    return {"success": True}
+                return {}
+
+        pl = TerminateProbePlugin()
         with tempfile.TemporaryDirectory() as tmpdir:
             tracer = VizTracer(
                 output_file=f"{tmpdir}/result.json",

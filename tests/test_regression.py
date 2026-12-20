@@ -22,24 +22,25 @@ from .cmdline_tmpl import CmdlineTmpl
 
 class TestIssue1(BaseTmpl):
     def test_datetime(self):
-        tracer = viztracer.VizTracer(verbose=0)
-        tracer.start()
-        from datetime import timedelta
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_file = os.path.join(tmpdir, "tmp.json")
+            tracer = viztracer.VizTracer(verbose=0)
+            tracer.start()
+            from datetime import timedelta
 
-        timedelta(hours=5)
-        tracer.stop()
-        tracer.parse()
-        tracer.save(output_file="tmp.json")
+            timedelta(hours=5)
+            tracer.stop()
+            tracer.parse()
+            tracer.save(output_file=output_file)
 
-        tracer = viztracer.VizTracer(verbose=0)
-        tracer.start()
-        from datetime import timedelta
+            tracer = viztracer.VizTracer(verbose=0)
+            tracer.start()
+            from datetime import timedelta
 
-        timedelta(hours=5)
-        tracer.stop()
-        tracer.parse()
-        tracer.save(output_file="tmp.json")
-        os.remove("tmp.json")
+            timedelta(hours=5)
+            tracer.stop()
+            tracer.parse()
+            tracer.save(output_file=output_file)
 
 
 class TestStackOptimization(BaseTmpl):
@@ -53,18 +54,16 @@ class TestStackOptimization(BaseTmpl):
         def s():
             return 0
 
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        # This is a library function which will be ignored, but
-        # this could trick the system into a ignoring status
-        tracer.add_instant('name = {"a": 1}')
-        s()
-        s()
-        s()
-        tracer.stop()
-        entries = tracer.parse()
-        tracer.save()
-        self.assertEqual(entries, 4)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.trace() as tracer:
+                # This is a library function which will be ignored, but
+                # this could trick the system into a ignoring status
+                tracer.add_instant('name = {"a": 1}')
+                s()
+                s()
+                s()
+            tracer.save(os.path.join(tmpdir, "result.json"))
+        self.assertEventNumber(tracer.data, 4)
 
 
 class TestSegFaultRegression(BaseTmpl):
@@ -129,11 +128,8 @@ class TestFunctionArg(BaseTmpl):
                 return 1
             return f(n - 1) + f(n - 2)
 
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        f(5)
-        tracer.stop()
-        tracer.parse()
+        with self.trace() as tracer:
+            f(5)
         inputs = set()
         for d in tracer.data["traceEvents"]:
             if d["ph"] == "X":
@@ -141,23 +137,22 @@ class TestFunctionArg(BaseTmpl):
         self.assertEqual(inputs, set([0, 1, 2, 3, 4, 5]))
 
 
-issue21_code = """
-import argparse
-parser = argparse.ArgumentParser()
-parser.add_argument("--script_option", action="store_true")
-parser.add_argument("-o", action="store_true")
-options = parser.parse_args()
-print(options)
-if not options.script_option:
-    exit(1)
-"""
-
-
 class TestIssue21(CmdlineTmpl):
     # viztracer --run my_script --script_option
     # is not parsed correctly because the program gets confused
     # about --script_option
     def test_issue21(self):
+        script = textwrap.dedent("""
+            import argparse
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--script_option", action="store_true")
+            parser.add_argument("-o", action="store_true")
+            options = parser.parse_args()
+            print(options)
+            if not options.script_option:
+                exit(1)
+        """)
+
         self.template(
             [
                 "viztracer",
@@ -167,7 +162,7 @@ class TestIssue21(CmdlineTmpl):
                 "cmdline_test.py",
                 "--script_option",
             ],
-            script=issue21_code,
+            script=script,
         )
         self.template(
             [
@@ -178,38 +173,37 @@ class TestIssue21(CmdlineTmpl):
                 "cmdline_test.py",
                 "--script_option",
             ],
-            script=issue21_code,
+            script=script,
         )
         self.template(
-            ["viztracer", "cmdline_test.py", "--script_option"], script=issue21_code
+            ["viztracer", "cmdline_test.py", "--script_option"], script=script
         )
         self.template(
             ["viztracer", "--run", "cmdline_test.py", "-o", "--script_option"],
-            script=issue21_code,
+            script=script,
         )
         self.template(
             ["viztracer", "--", "cmdline_test.py", "-o", "--script_option"],
-            script=issue21_code,
+            script=script,
         )
-
-
-term_code = """
-import time
-a = []
-a.append(1)
-print("ready", flush=True)
-for i in range(10):
-    time.sleep(1)
-"""
 
 
 class TestTermCaught(CmdlineTmpl):
     @unittest.skipIf(sys.platform == "win32", "windows does not have graceful term")
     def test_term(self):
+        script = textwrap.dedent("""
+            import time
+            a = []
+            a.append(1)
+            print("ready", flush=True)
+            for i in range(10):
+                time.sleep(1)
+        """)
+
         self.template(
             ["viztracer", "-o", "term.json", "cmdline_test.py"],
             expected_output_file="term.json",
-            script=term_code,
+            script=script,
             send_sig=(signal.SIGTERM, "ready"),
         )
 
@@ -221,36 +215,32 @@ class TestIssue42(BaseTmpl):
             lst = []
             lst.append(1)
 
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        f()
-        tracer.stop()
-        tracer.parse()
+        with self.trace() as tracer:
+            f()
         self.assertEventNumber(tracer.data, 0)
-
-
-issue47_code = """
-import sys
-import gc
-class C:
-    def __init__(self):
-        self.data = bytearray()
-
-    def change(self):
-        b = memoryview(self.data).tobytes()
-        self.data += b"123123"
-        del self.data[:1]
-
-c = C()
-c.change()
-"""
 
 
 class TestIssue47(CmdlineTmpl):
     def test_issue47(self):
+        script = textwrap.dedent("""
+            import sys
+            import gc
+            class C:
+                def __init__(self):
+                    self.data = bytearray()
+
+                def change(self):
+                    b = memoryview(self.data).tobytes()
+                    self.data += b"123123"
+                    del self.data[:1]
+
+            c = C()
+            c.change()
+        """)
+
         self.template(
             ["viztracer", "cmdline_test.py", "-o", "result.json"],
-            script=issue47_code,
+            script=script,
             expected_output_file="result.json",
             expected_entries=7,
         )
@@ -273,16 +263,15 @@ class TestIssue83(CmdlineTmpl):
         )
 
 
-issue119_code = """
-import os
-import sys
-import tempfile
-os.chdir(sys.argv[1])
-"""
-
-
 class TestIssue119(CmdlineTmpl):
     def test_issue119(self):
+        script = textwrap.dedent("""
+            import os
+            import sys
+            import tempfile
+            os.chdir(sys.argv[1])
+        """)
+
         with tempfile.TemporaryDirectory() as name:
             filepath = os.path.join(name, "result.json")
             cwd = os.getcwd()
@@ -297,59 +286,57 @@ class TestIssue119(CmdlineTmpl):
                             "cmdline_test.py",
                             script_dir,
                         ],
-                        script=issue119_code,
+                        script=script,
                         expected_output_file=filepath,
                     )
                 finally:
                     os.chdir(cwd)
 
 
-issue121_code = """
-import atexit
-
-def fib(n):
-    if n <= 2:
-        return 1
-    return fib(n - 1) + fib(n - 2)
-
-atexit.register(fib, 6)
-"""
-
-
 class TestIssue121(CmdlineTmpl):
     def test_issue121(self):
+        script = textwrap.dedent("""
+            import atexit
+
+            def fib(n):
+                if n <= 2:
+                    return 1
+                return fib(n - 1) + fib(n - 2)
+
+            atexit.register(fib, 6)
+        """)
+
         def check_func(data):
             fib_count = sum(["fib" in event["name"] for event in data["traceEvents"]])
             self.assertEqual(fib_count, 15)
 
         self.template(
             ["viztracer", "cmdline_test.py", "--log_exit"],
-            script=issue121_code,
+            script=script,
             check_func=check_func,
         )
 
 
-issue141_code = """
-import multiprocessing as mp
-from concurrent.futures import ProcessPoolExecutor
-import time
-
-
-def my_function(*args):
-   time.sleep(0.5)
-
-
-if __name__ == '__main__':
-    e = ProcessPoolExecutor(max_workers=3)
-    e.map(my_function, range(1))
-"""
-
-
 class TestIssue141(CmdlineTmpl):
     def test_issue141(self):
+        script = textwrap.dedent("""
+            import multiprocessing as mp
+            from concurrent.futures import ProcessPoolExecutor
+            import time
+
+
+            def my_function(*args):
+               time.sleep(0.5)
+
+
+            if __name__ == '__main__':
+                e = ProcessPoolExecutor(max_workers=3)
+                e.map(my_function, range(1))
+        """)
+
         self.template(
             ["viztracer", "cmdline_test.py"],
-            script=issue141_code,
+            script=script,
         )
 
 
@@ -368,49 +355,47 @@ class TestIssue160(CmdlineTmpl):
         )
 
 
-issue162_code = """
-from concurrent.futures import ProcessPoolExecutor
-def work(d):
-    return d * 2
-
-if __name__ == "__main__":
-    output = 0
-    data = range(10)
-    with ProcessPoolExecutor(2) as executor:
-        for _, data_collected in zip(data, executor.map(work, data)):
-            output += data_collected
-    print(output)
-"""
-
-
-issue162_code_os_popen = """
-import os
-print(os.popen("echo test_issue162").read())
-"""
-
-
 class TestIssue162(CmdlineTmpl):
     def test_issue162(self):
+        script = textwrap.dedent("""
+            from concurrent.futures import ProcessPoolExecutor
+            def work(d):
+                return d * 2
+
+            if __name__ == "__main__":
+                output = 0
+                data = range(10)
+                with ProcessPoolExecutor(2) as executor:
+                    for _, data_collected in zip(data, executor.map(work, data)):
+                        output += data_collected
+                print(output)
+        """)
+
         self.template(
             ["viztracer", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=issue162_code,
+            script=script,
             expected_stdout=r"90\s*Saving.*",
         )
 
     @unittest.skipIf(sys.platform == "win32", "Windows does not have echo")
     def test_issue162_os_popen(self):
+        script = textwrap.dedent("""
+            import os
+            print(os.popen("echo test_issue162").read())
+        """)
+
         self.template(
             ["viztracer", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=issue162_code_os_popen,
+            script=script,
             expected_stdout=r".*test_issue162.*",
         )
 
 
 class TestIssue508(CmdlineTmpl):
     def test_issue508(self):
-        script = """
+        script = textwrap.dedent("""
             import inspect
             import os
             import viztracer
@@ -425,7 +410,7 @@ class TestIssue508(CmdlineTmpl):
             with viztracer.VizTracer(exclude_files=[exclude], max_stack_depth=6):
                 inspect.getsource(call_self)
                 call_self(10)
-        """
+        """)
 
         self.template(
             [sys.executable, "cmdline_test.py"],
@@ -454,26 +439,25 @@ class TestIssue552(CmdlineTmpl):
         )
 
 
-file_timestamp_disorder = """
-def g():
-    pass
-
-g()
-g()
-g()
-g()
-g()
-g()
-g()
-g()
-g()
-g()
-g()
-"""
-
-
 class TestTimestampDisorder(CmdlineTmpl):
     def test_timestamp_overlap(self):
+        script = textwrap.dedent("""
+            def g():
+                pass
+
+            g()
+            g()
+            g()
+            g()
+            g()
+            g()
+            g()
+            g()
+            g()
+            g()
+            g()
+        """)
+
         def check_func(data):
             counter = 0
             curr_time_ns = 0
@@ -490,7 +474,7 @@ class TestTimestampDisorder(CmdlineTmpl):
 
         self.template(
             ["viztracer", "cmdline_test.py"],
-            script=file_timestamp_disorder,
+            script=script,
             expected_output_file="result.json",
             check_func=check_func,
         )
@@ -529,111 +513,53 @@ class TestTimestampSkew(CmdlineTmpl):
         )
 
 
-issue285_code = """
-import threading
-from viztracer import get_tracer
-from viztracer.vizcounter import VizCounter
-from viztracer.vizobject import VizObject
-
-
-def fib(n):
-    if n < 2:
-        return 1
-    return fib(n - 1) + fib(n - 2)
-
-
-class MyThread(threading.Thread):
-    def run(self):
-        fib(7)
-
-
-tracer = get_tracer()
-
-# test object event name escape with and without args
-obj = VizObject(tracer, "test \\\\ \\\" \\b \\f \\n \\r \\t")
-obj.test = "test \\\\ \\\" \\b \\f \\n \\r \\t"
-
-# test counter event name escape with and without args
-counter = VizCounter(tracer, "test \\\\ \\\" \\b \\f \\n \\r \\t")
-counter.test = 10
-
-# test instant event name escape with and without args
-tracer.log_instant("test \\\\ \\\" \\b \\f \\n \\r \\t")
-tracer.log_instant("test \\\\ \\\" \\b \\f \\n \\r \\t", "test \\\\ \\\" \\b \\f \\n \\r \\t")
-
-# test thread name escape
-test_thread = MyThread(name = "test \\\\ \\\" \\b \\f \\n \\r \\t")
-test_thread.start()
-test_thread.join()
-
-"""
-
-
 class TestEscapeString(CmdlineTmpl):
     def test_escape_string(self):
+        script = textwrap.dedent("""
+            import threading
+            from viztracer import get_tracer
+            from viztracer.vizcounter import VizCounter
+            from viztracer.vizobject import VizObject
+
+
+            def fib(n):
+                if n < 2:
+                    return 1
+                return fib(n - 1) + fib(n - 2)
+
+
+            class MyThread(threading.Thread):
+                def run(self):
+                    fib(7)
+
+
+            tracer = get_tracer()
+
+            # test object event name escape with and without args
+            obj = VizObject(tracer, "test \\\\ \\\" \\b \\f \\n \\r \\t")
+            obj.test = "test \\\\ \\\" \\b \\f \\n \\r \\t"
+
+            # test counter event name escape with and without args
+            counter = VizCounter(tracer, "test \\\\ \\\" \\b \\f \\n \\r \\t")
+            counter.test = 10
+
+            # test instant event name escape with and without args
+            tracer.log_instant("test \\\\ \\\" \\b \\f \\n \\r \\t")
+            tracer.log_instant("test \\\\ \\\" \\b \\f \\n \\r \\t", "test \\\\ \\\" \\b \\f \\n \\r \\t")
+
+            # test thread name escape
+            test_thread = MyThread(name = "test \\\\ \\\" \\b \\f \\n \\r \\t")
+            test_thread.start()
+            test_thread.join()
+
+        """)
+
         self.template(
             ["viztracer", "-o", "result.json", "--dump_raw", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=issue285_code,
+            script=script,
             expected_stdout=".*Total Entries:.*",
         )
-
-
-wait_for_child = """
-import os
-import time
-import multiprocessing
-
-def target(conn):
-    conn.recv()
-    conn.send("ready")
-    conn.recv()
-    if os.getenv("GITHUB_ACTIONS"):
-        time.sleep(3)
-    else:
-        time.sleep(1)
-
-if __name__ == '__main__':
-    parent, child = multiprocessing.Pipe()
-    p = multiprocessing.Process(target=target, args=(child,))
-    p.start()
-    # The main process will join the child in multiprocessing.process._children.
-    # This is a hack to make sure the main process won't join the child process,
-    # so we can test the VizUI.wait_children_finish function
-    multiprocessing.process._children = set()
-    parent.send("check")
-    parent.recv()
-    parent.send("exit")
-"""
-
-wait_for_terminated_child = """
-import time
-import os
-import signal
-import multiprocessing
-
-def target(conn):
-    conn.recv()
-    conn.send("ready")
-    conn.recv()
-    if os.getenv("GITHUB_ACTIONS"):
-        time.sleep(3)
-    else:
-        time.sleep(1)
-    os.kill(os.getpid(), signal.SIGTERM)
-
-if __name__ == '__main__':
-    parent, child = multiprocessing.Pipe()
-    p = multiprocessing.Process(target=target, args=(child,))
-    p.start()
-    # The main process will join the child in multiprocessing.process._children.
-    # This is a hack to make sure the main process won't join the child process,
-    # so we can test the VizUI.wait_children_finish function
-    multiprocessing.process._children = set()
-    parent.send("check")
-    parent.recv()
-    parent.send("exit")
-"""
 
 
 class TestWaitForChild(CmdlineTmpl):
@@ -644,27 +570,83 @@ class TestWaitForChild(CmdlineTmpl):
         self.assertEqual(len(pids), 2)
 
     def test_child_process_exits_normally(self):
+        script = textwrap.dedent("""
+            import os
+            import time
+            import multiprocessing
+
+            def target(conn):
+                conn.recv()
+                conn.send("ready")
+                conn.recv()
+                if os.getenv("GITHUB_ACTIONS"):
+                    time.sleep(3)
+                else:
+                    time.sleep(1)
+
+            if __name__ == '__main__':
+                parent, child = multiprocessing.Pipe()
+                p = multiprocessing.Process(target=target, args=(child,))
+                p.start()
+                # The main process will join the child in multiprocessing.process._children.
+                # This is a hack to make sure the main process won't join the child process,
+                # so we can test the VizUI.wait_children_finish function
+                multiprocessing.process._children = set()
+                parent.send("check")
+                parent.recv()
+                parent.send("exit")
+        """)
+
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
-            script=wait_for_child,
+            script=script,
             check_func=self.checkfunc,
         )
 
     def test_child_process_exits_abnormally(self):
+        script = textwrap.dedent("""
+            import time
+            import os
+            import signal
+            import multiprocessing
+
+            def target(conn):
+                conn.recv()
+                conn.send("ready")
+                conn.recv()
+                if os.getenv("GITHUB_ACTIONS"):
+                    time.sleep(3)
+                else:
+                    time.sleep(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+
+            if __name__ == '__main__':
+                parent, child = multiprocessing.Pipe()
+                p = multiprocessing.Process(target=target, args=(child,))
+                p.start()
+                # The main process will join the child in multiprocessing.process._children.
+                # This is a hack to make sure the main process won't join the child process,
+                # so we can test the VizUI.wait_children_finish function
+                multiprocessing.process._children = set()
+                parent.send("check")
+                parent.recv()
+                parent.send("exit")
+        """)
+
         if sys.platform == "win32":
             # For windows, we just want to make sure it doesn't hang
             # and generates the output file correctly
             self.template(
                 ["viztracer", "-o", "result.json", "cmdline_test.py"],
                 expected_output_file="result.json",
-                script=wait_for_terminated_child,
+                script=script,
             )
         else:
             self.template(
                 ["viztracer", "-o", "result.json", "cmdline_test.py"],
                 expected_output_file="result.json",
-                script=wait_for_terminated_child,
+                script=script,
                 check_func=self.checkfunc,
             )
 
@@ -693,16 +675,16 @@ class TestFinalizerReference(CmdlineTmpl):
 
 class TestThreadingExitOrder(CmdlineTmpl):
     def test_threading_exit_order(self):
-        threading_exit_order = """
+        script = textwrap.dedent("""
             import threading
 
             if __name__ == "__main__":
                 threading._register_atexit(print, " world")
                 threading._register_atexit(print, "hello", end="")
-            """
+            """)
         self.template(
             ["viztracer", "cmdline_test.py"],
-            script=threading_exit_order,
+            script=script,
             expected_stdout="hello world",
         )
 
@@ -716,7 +698,7 @@ class TestThreadDestructorAfterFinalize(CmdlineTmpl):
         sys.platform == "win32", "TLS destructor is only registered on POSIX"
     )
     def test_thread_exiting_after_finalize(self):
-        thread_destructor_code = """
+        script = textwrap.dedent("""
             import threading
             import time
 
@@ -735,13 +717,13 @@ class TestThreadDestructorAfterFinalize(CmdlineTmpl):
             tracer.stop()
             tracer.save()
             print("saved")
-            """
+            """)
         # Whether a worker exits before or after Py_FinalizeEx() is a race, so
         # repeat to make a reintroduced crash reasonably likely to be caught.
         for _ in range(10):
             self.template(
                 [sys.executable, "cmdline_test.py"],
-                script=thread_destructor_code,
+                script=script,
                 expected_output_file="result.json",
                 expected_stdout="saved",
             )
@@ -752,7 +734,7 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
     # other threads can be in a tracing callback updating their own stacks at
     # the same time, which used to corrupt the stacks and segfault.
     def test_stop_while_threads_tracing(self):
-        script = """
+        script = textwrap.dedent("""
             import threading
             import time
 
@@ -783,7 +765,7 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             for t in threads:
                 t.join()
             print("done")
-            """
+            """)
         self.template(
             [sys.executable, "cmdline_test.py"],
             script=script,
@@ -795,7 +777,7 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
     def test_fork_while_threads_tracing(self):
         # Other threads can be in a tracing callback when the process forks.
         # They don't exist in the child, so stop() there must not wait for them.
-        script = """
+        script = textwrap.dedent("""
             import os
             import signal
             import threading
@@ -839,7 +821,7 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             for t in threads:
                 t.join()
             print("hung" if hung else "done")
-            """
+            """)
         self.template(
             [sys.executable, "cmdline_test.py"],
             script=script,
@@ -855,7 +837,7 @@ class TestStopDuringRetvalRepr(CmdlineTmpl):
     # stack_top->func before the repr, so the flush crashed on the NULL func.
     # A return flushed this way is logged as unfinished, without a retval.
     def test_stop_during_retval_repr(self):
-        script = """
+        script = textwrap.dedent("""
             from viztracer import VizTracer
 
             class Restart:
@@ -884,7 +866,7 @@ class TestStopDuringRetvalRepr(CmdlineTmpl):
                 if e.get("args") and "return_value" in e["args"]
             ]
             print(" ".join(retvals))
-            """
+            """)
         self.template(
             [sys.executable, "cmdline_test.py"],
             script=script,
@@ -898,13 +880,10 @@ class TestMethodDescriptorWrongType(BaseTmpl):
     # binding it in the CALL callback, which turned the TypeError of the call
     # into a SystemError
     def test_method_descriptor_wrong_type(self):
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        with self.assertRaises(TypeError):
-            list.append(5, 1)
-        len([])
-        tracer.stop()
-        tracer.parse()
+        with self.trace() as tracer:
+            with self.assertRaises(TypeError):
+                list.append(5, 1)
+            len([])
         names = [e["name"] for e in tracer.data["traceEvents"]]
         self.assertIn("builtins.len", names)
         self.assertNotIn("list.append", names)

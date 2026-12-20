@@ -97,22 +97,21 @@ class TestAstTransformer(BaseTmpl):
             )
 
 
-file_magic_comment = """
-def test():
-    pass
-# !viztracer: log_instant("test")
-a = 3  # !viztracer: log
-# !viztracer: log_var("a", a)
-# !viztracer: log_var("a", a) if a == 3
-# !viztracer: log_var("a", a) if a != 3
-a = 3  # !viztracer: log if a == 3
-a = 3  # !viztracer: log if a != 3
-test()  # !viztracer: log if a == 3
-"""
-
-
 class TestMagicComment(CmdlineTmpl):
     def test_log_var(self):
+        script = textwrap.dedent("""
+            def test():
+                pass
+            # !viztracer: log_instant("test")
+            a = 3  # !viztracer: log
+            # !viztracer: log_var("a", a)
+            # !viztracer: log_var("a", a) if a == 3
+            # !viztracer: log_var("a", a) if a != 3
+            a = 3  # !viztracer: log if a == 3
+            a = 3  # !viztracer: log if a != 3
+            test()  # !viztracer: log if a == 3
+        """)
+
         def check_func(data):
             instant_count = 0
             var_count = 0
@@ -129,7 +128,7 @@ class TestMagicComment(CmdlineTmpl):
 
         self.template(
             ["viztracer", "--magic_comment", "cmdline_test.py"],
-            script=file_magic_comment,
+            script=script,
             check_func=check_func,
         )
 

@@ -12,205 +12,70 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import unittest
 from contextlib import contextmanager
 from unittest import mock
-from unittest.case import skipIf
 
 from .cmdline_tmpl import CmdlineTmpl
 from .package_env import package_matrix
 
-file_c_function = """
-lst = []
-lst.append(1)
-"""
-
-
-file_main = """
-if __name__ == '__main__':
-    lst = []
-    lst.append(1)
-"""
-
-
-file_argv = """
-import sys
-assert(sys.argv)
-"""
-
-
-file_gc = """
-import gc
-lst = []
-gc.collect()
-"""
-
-
-file_exit = """
-lst = []
-lst.append(1)
-exit(0)
-"""
-
-
-file_log_var = """
-class Stub:
-    def __init__(self):
-        self.b = 0
-
-def f1(a, *a2, a3, **a4):
-    return None
-
-for a_in_for in [1,2]:
-    pass
-
-(a): int = 1
-a = [1, 2]
-abc = 1
-a[1] = 0
-a[1] += 1
-a = Stub()
-a.b = 1
-abc = 2
-abc += 1
-abc: int = 1
-a, abc = (1, 2)
-unrelated, *a = 1, 2, 3
-[abc, d] = 3, 4
-f1(2, 3, a3=4, test=5)
-"""
-
-
-file_log_attr = """
-class Stub:
-    def __init__(self):
-        self.a = 0
-        self.b = 0
-        self.c = 0
-        self.alst = [1,2,3]
-
-s = Stub()
-s.a = [1, 2]
-s.alst[1] = 0
-lst = [s, 2]
-lst[0].a = 1
-s.b += 1
-a, abc = (1, 2)
-unrelated, *s.a = 1, 2, 3
-[abc, d] = 3, 4
-"""
-
-
-file_log_func_exec = """
-def a():
-    n = 2
-    n += 3
-
-def aba():
-    __viz_tracer__.add_func_args("place", "holder")
-    n2 = 3
-    n2 += 5
-
-def b():
-    t = 0
-
-a()
-aba()
-b()
-"""
-
-
-file_log_exception = """
-try:
-    raise Exception("lol")
-except Exception:
-    pass
-"""
-
-
-file_log_audit = """
-# something viztracer does not use
-import netrc
-a = 0
-b = id(a)
-"""
-
-
-file_ignore_function = """
-from viztracer import ignore_function
-
-@ignore_function
-def f():
-    return 1
-
-def g():
-    return f()
-
-g()
-"""
-
-
-file_log_async = """
-import asyncio
-
-async def compute(x, y):
-    await asyncio.sleep(0.03)
-    return x + y
-
-async def print_sum(x, y):
-    t1 =  asyncio.create_task(compute(x, y))
-    t2 = asyncio.create_task( compute(x+1, y) )
-
-    await t1
-    await t2
-
-loop = asyncio.new_event_loop()
-loop.run_until_complete(print_sum(1, 2))
-loop.close()
-"""
-
-
-file_log_trio = """
-import trio
-
-async def compute(x, y):
-    await trio.sleep(0.03)
-    return x + y
-
-async def print_sum(x, y):
-    async with trio.open_nursery() as nursery:
-        nursery.start_soon(compute, x, y)
-        nursery.start_soon(compute, x+1, y)
-
-trio.run(print_sum, 1, 2)
-"""
-
-file_log_async_with_trio = """
-import asyncio
-import trio
-
-async def compute(x, y):
-    await asyncio.sleep(0.03)
-    return x + y
-
-async def print_sum(x, y):
-    t1 =  asyncio.create_task(compute(x, y))
-    t2 = asyncio.create_task( compute(x+1, y) )
-
-    await t1
-    await t2
-
-loop = asyncio.new_event_loop()
-loop.run_until_complete(print_sum(1, 2))
-loop.close()
-"""
-
-file_pid_suffix = """
-import os
-print(os.getpid())
-"""
-
 
 class TestCommandLineBasic(CmdlineTmpl):
+    script_c_function = textwrap.dedent("""
+        lst = []
+        lst.append(1)
+    """)
+
+    script_log_var = textwrap.dedent("""
+        class Stub:
+            def __init__(self):
+                self.b = 0
+
+        def f1(a, *a2, a3, **a4):
+            return None
+
+        for a_in_for in [1,2]:
+            pass
+
+        (a): int = 1
+        a = [1, 2]
+        abc = 1
+        a[1] = 0
+        a[1] += 1
+        a = Stub()
+        a.b = 1
+        abc = 2
+        abc += 1
+        abc: int = 1
+        a, abc = (1, 2)
+        unrelated, *a = 1, 2, 3
+        [abc, d] = 3, 4
+        f1(2, 3, a3=4, test=5)
+    """)
+
+    script_log_func_exec = textwrap.dedent("""
+        def a():
+            n = 2
+            n += 3
+
+        def aba():
+            __viz_tracer__.add_func_args("place", "holder")
+            n2 = 3
+            n2 += 5
+
+        def b():
+            t = 0
+
+        a()
+        aba()
+        b()
+    """)
+
+    script_pid_suffix = textwrap.dedent("""
+        import os
+        print(os.getpid())
+    """)
+
     def test_no_file(self):
         result = self.template(
             [sys.executable, "-m", "viztracer"], expected_output_file=None
@@ -569,13 +434,13 @@ class TestCommandLineBasic(CmdlineTmpl):
                 "--ignore_c_function",
                 "cmdline_test.py",
             ],
-            script=file_c_function,
+            script=self.script_c_function,
         )
 
     def test_log_func_retval(self):
         self.template(
             [sys.executable, "-m", "viztracer", "--log_func_retval", "cmdline_test.py"],
-            script=file_c_function,
+            script=self.script_c_function,
         )
 
     def test_log_func_args(self):
@@ -849,7 +714,7 @@ class TestCommandLineBasic(CmdlineTmpl):
                 "cmdline_test.py",
             ],
             expected_output_file="./suffix_tmp",
-            script=file_pid_suffix,
+            script=self.script_pid_suffix,
             cleanup=False,
         )
         pid = result.stdout.decode("utf-8").split()[0]
@@ -870,7 +735,7 @@ class TestCommandLineBasic(CmdlineTmpl):
                 "cmdline_test.py",
             ],
             expected_output_file="./suffix_tmp",
-            script=file_pid_suffix,
+            script=self.script_pid_suffix,
             cleanup=False,
         )
         pid = result.stdout.decode("utf-8").split()[0]
@@ -889,18 +754,24 @@ class TestCommandLineBasic(CmdlineTmpl):
         )
 
     def test_log_gc(self):
-        self.template(["viztracer", "--log_gc", "cmdline_test.py"], script=file_gc)
+        script = textwrap.dedent("""
+            import gc
+            lst = []
+            gc.collect()
+        """)
+
+        self.template(["viztracer", "--log_gc", "cmdline_test.py"], script=script)
 
     def test_log_var(self):
         self.template(
             ["viztracer", "--log_var", "lst", "-o", "result.json", "cmdline_test.py"],
-            script=file_c_function,
+            script=self.script_c_function,
             expected_output_file="result.json",
             expected_entries=4,
         )
         self.template(
             ["viztracer", "--log_var", "a.*", "-o", "result.json", "cmdline_test.py"],
-            script=file_log_var,
+            script=self.script_log_var,
             expected_output_file="result.json",
             expected_entries=26,
         )
@@ -913,7 +784,7 @@ class TestCommandLineBasic(CmdlineTmpl):
                 "result.json",
                 "cmdline_test.py",
             ],
-            script=file_log_var,
+            script=self.script_log_var,
             expected_output_file="result.json",
             expected_entries=12,
         )
@@ -929,9 +800,28 @@ class TestCommandLineBasic(CmdlineTmpl):
         )
 
     def test_log_attr(self):
+        script = textwrap.dedent("""
+            class Stub:
+                def __init__(self):
+                    self.a = 0
+                    self.b = 0
+                    self.c = 0
+                    self.alst = [1,2,3]
+
+            s = Stub()
+            s.a = [1, 2]
+            s.alst[1] = 0
+            lst = [s, 2]
+            lst[0].a = 1
+            s.b += 1
+            a, abc = (1, 2)
+            unrelated, *s.a = 1, 2, 3
+            [abc, d] = 3, 4
+        """)
+
         self.template(
             ["viztracer", "--log_attr", "a.*", "-o", "result.json", "cmdline_test.py"],
-            script=file_log_attr,
+            script=script,
             expected_output_file="result.json",
             expected_entries=9,
         )
@@ -952,7 +842,7 @@ class TestCommandLineBasic(CmdlineTmpl):
                 "result.json",
                 "cmdline_test.py",
             ],
-            script=file_log_func_exec,
+            script=self.script_log_func_exec,
             expected_output_file="result.json",
             check_func=check_func,
         )
@@ -967,12 +857,19 @@ class TestCommandLineBasic(CmdlineTmpl):
                 "result.json",
                 "cmdline_test.py",
             ],
-            script=file_log_func_exec,
+            script=self.script_log_func_exec,
             expected_output_file="result.json",
             expected_entries=7,
         )
 
     def test_log_audit(self):
+        script = textwrap.dedent("""
+            # something viztracer does not use
+            import netrc
+            a = 0
+            b = id(a)
+        """)
+
         def check_func(include_names, exclude_names=[]):
             def inner(data):
                 name_set = set()
@@ -987,14 +884,14 @@ class TestCommandLineBasic(CmdlineTmpl):
 
         self.template(
             ["viztracer", "--log_audit", "-o", "result.json", "cmdline_test.py"],
-            script=file_log_audit,
+            script=script,
             expected_output_file="result.json",
             check_func=check_func(["builtins.id", "import"]),
         )
 
         self.template(
             ["viztracer", "--log_audit", "i.*", "-o", "result.json", "cmdline_test.py"],
-            script=file_log_audit,
+            script=script,
             expected_output_file="result.json",
             check_func=check_func(["import"], ["buildins.id"]),
         )
@@ -1009,32 +906,58 @@ class TestCommandLineBasic(CmdlineTmpl):
                 "result.json",
                 "cmdline_test.py",
             ],
-            script=file_log_audit,
+            script=script,
             expected_output_file="result.json",
             check_func=check_func(["builtins.id"], ["import"]),
         )
 
     def test_log_exception(self):
+        script = textwrap.dedent("""
+            try:
+                raise Exception("lol")
+            except Exception:
+                pass
+        """)
+
         self.template(
             ["viztracer", "--log_exception", "-o", "result.json", "cmdline_test.py"],
-            script=file_log_exception,
+            script=script,
             expected_output_file="result.json",
             expected_entries=3,
         )
         # Coverage for visit_Raise without change
         self.template(
             ["viztracer", "--log_var", "a", "-o", "result.json", "cmdline_test.py"],
-            script=file_log_exception,
+            script=script,
             expected_output_file="result.json",
             expected_entries=2,
         )
 
-    @skipIf(
+    @unittest.skipIf(
         hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled(),
         "trio does not support free-threaded Python",
     )
     @package_matrix(["~trio", "trio"])
     def test_log_async(self):
+        script = textwrap.dedent("""
+            import asyncio
+
+            async def compute(x, y):
+                await asyncio.sleep(0.03)
+                return x + y
+
+            async def print_sum(x, y):
+                t1 =  asyncio.create_task(compute(x, y))
+                t2 = asyncio.create_task( compute(x+1, y) )
+
+                await t1
+                await t2
+
+            loop = asyncio.new_event_loop()
+            loop.run_until_complete(print_sum(1, 2))
+            loop.close()
+        """)
+
         def check_func(data):
             tids = set()
             for entry in data["traceEvents"]:
@@ -1043,18 +966,55 @@ class TestCommandLineBasic(CmdlineTmpl):
 
         self.template(
             ["viztracer", "--log_async", "-o", "result.json", "cmdline_test.py"],
-            script=file_log_async,
+            script=script,
             expected_output_file="result.json",
             check_func=check_func,
         )
 
-    @skipIf(
+    @unittest.skipIf(
         hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled(),
         "trio does not support free-threaded Python",
     )
     @package_matrix(["~trio", "trio"])
-    @skipIf(importlib.util.find_spec("trio") is None, reason="Trio-specific test")
+    @unittest.skipIf(
+        importlib.util.find_spec("trio") is None, reason="Trio-specific test"
+    )
     def test_log_trio(self):
+        trio_script = textwrap.dedent("""
+            import trio
+
+            async def compute(x, y):
+                await trio.sleep(0.03)
+                return x + y
+
+            async def print_sum(x, y):
+                async with trio.open_nursery() as nursery:
+                    nursery.start_soon(compute, x, y)
+                    nursery.start_soon(compute, x+1, y)
+
+            trio.run(print_sum, 1, 2)
+        """)
+
+        asyncio_script = textwrap.dedent("""
+            import asyncio
+            import trio
+
+            async def compute(x, y):
+                await asyncio.sleep(0.03)
+                return x + y
+
+            async def print_sum(x, y):
+                t1 =  asyncio.create_task(compute(x, y))
+                t2 = asyncio.create_task( compute(x+1, y) )
+
+                await t1
+                await t2
+
+            loop = asyncio.new_event_loop()
+            loop.run_until_complete(print_sum(1, 2))
+            loop.close()
+        """)
+
         def check_func(data):
             tids = set()
             for entry in data["traceEvents"]:
@@ -1072,23 +1032,36 @@ class TestCommandLineBasic(CmdlineTmpl):
 
         self.template(
             ["viztracer", "--log_async", "-o", "result.json", "cmdline_test.py"],
-            script=file_log_trio,
+            script=trio_script,
             check_func=check_trio_func,
         )
         self.template(
             ["viztracer", "--log_async", "-o", "result.json", "cmdline_test.py"],
-            script=file_log_async_with_trio,
+            script=asyncio_script,
             check_func=check_func,
         )
 
     def test_ignore_function(self):
+        script = textwrap.dedent("""
+            from viztracer import ignore_function
+
+            @ignore_function
+            def f():
+                return 1
+
+            def g():
+                return f()
+
+            g()
+        """)
+
         def check_func(data):
             for entry in data["traceEvents"]:
                 self.assertNotEqual(entry["name"], "f")
 
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
-            script=file_ignore_function,
+            script=script,
             expected_output_file="result.json",
             check_func=check_func,
         )
@@ -1220,7 +1193,8 @@ class TestCommandLineBasic(CmdlineTmpl):
 
         with option_to_file({"max_stack_depth": "0"}):
             self.template(
-                ["viztracer", "--rcfile", "anotherrc", "cmdline_test.py"], success=False
+                ["viztracer", "--rcfile", "anotherrc", "cmdline_test.py"],
+                success=False,
             )
 
         with option_to_file({"max_stack_depth": "0"}, filename="anotherrc"):
@@ -1249,7 +1223,7 @@ class TestCommandLineBasic(CmdlineTmpl):
         with option_to_file({"log_var": "a.* d"}):
             self.template(
                 ["viztracer", "cmdline_test.py"],
-                script=file_log_var,
+                script=self.script_log_var,
                 expected_output_file="result.json",
                 expected_entries=27,
             )
@@ -1257,21 +1231,38 @@ class TestCommandLineBasic(CmdlineTmpl):
 
 class TestPossibleFailures(CmdlineTmpl):
     def test_main(self):
+        script = textwrap.dedent("""
+            if __name__ == '__main__':
+                lst = []
+                lst.append(1)
+        """)
+
         self.template(
             [sys.executable, "-m", "viztracer", "-o", "main.json", "cmdline_test.py"],
             expected_output_file="main.json",
-            script=file_main,
+            script=script,
             expected_entries=3,
         )
 
     def test_argv(self):
+        script = textwrap.dedent("""
+            import sys
+            assert(sys.argv)
+        """)
+
         self.template(
-            [sys.executable, "-m", "viztracer", "cmdline_test.py"], script=file_argv
+            [sys.executable, "-m", "viztracer", "cmdline_test.py"], script=script
         )
 
     def test_exit(self):
+        script = textwrap.dedent("""
+            lst = []
+            lst.append(1)
+            exit(0)
+        """)
+
         self.template(
-            [sys.executable, "-m", "viztracer", "cmdline_test.py"], script=file_exit
+            [sys.executable, "-m", "viztracer", "cmdline_test.py"], script=script
         )
 
     def test_closed_stdout(self):
