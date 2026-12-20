@@ -55,6 +55,7 @@ class VizTracer(Tracer):
         self,
         tracer_entries: int = 1000000,
         verbose: int = 1,
+        *,
         max_stack_depth: int = -1,
         include_files: list[str] | None = None,
         exclude_files: list[str] | None = None,

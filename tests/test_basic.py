@@ -156,6 +156,13 @@ class TestVizTracerBasic(BaseTmpl):
             with self.assertRaises(ValueError):
                 VizTracer(tracer_entries=tracer_entries)
 
+    def test_keyword_only_args(self):
+        tracer = VizTracer(1000, 0, max_stack_depth=3)
+        self.assertEqual(tracer.verbose, 0)
+        self.assertEqual(tracer.max_stack_depth, 3)
+        with self.assertRaises(TypeError):
+            VizTracer(1000, 1, -1)
+
     def test_unfinished_function(self):
         def f():
             tracer.stop()
