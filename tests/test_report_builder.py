@@ -131,6 +131,27 @@ class TestReportBuilder(BaseTmpl):
                     rb.save(s)
             self.assertEqual(str(context.exception), "No valid json files found")
 
+    def test_truncated_utf8_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "partial.json")
+            with open(path, "wb") as f:
+                f.write(b'{"traceEvents": [{"name": "\xe6\xb5')
+            events = [{"ph": "i", "ts": 1, "name": "complete"}]
+            torch_input = (path, {"type": "torch", "base_offset": [(0, 0)]})
+            for source in (path, torch_input):
+                with (
+                    self.subTest(source=source),
+                    patch("sys.stdout", new_callable=io.StringIO) as log,
+                ):
+                    rb = ReportBuilder([source, {"traceEvents": events}])
+                    with io.StringIO() as output:
+                        rb.save(output, file_info=False)
+                        self.assertEqual(
+                            json.loads(output.getvalue())["traceEvents"], events
+                        )
+                    self.assertEqual(rb.invalid_json_paths, [path])
+                    self.assertIn(path, log.getvalue())
+
     def test_combine(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             file_path1 = os.path.join(tmpdir, "result1.json")
