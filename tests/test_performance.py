@@ -101,8 +101,9 @@ class TestPerformance(BaseTmpl):
         tracer.stop()
         with tempfile.TemporaryDirectory() as tmpdir:
             ofile = os.path.join(tmpdir, "result.json")
-            with bm_timer.time("c", "dump"):
-                tracer.dump(ofile)
+            with open(ofile, "wb") as f:
+                with bm_timer.time("c", "dump"):
+                    tracer.dump(f, os.getpid(), "MainProcess")
         tracer.clear()
 
         # With cProfiler

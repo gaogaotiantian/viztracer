@@ -84,13 +84,15 @@ class VizTracer(Tracer):
         self.log_print = log_print
         self.trace_self = trace_self
         self.lib_file_path = os.path.dirname(sys._getframe().f_code.co_filename)
-        self.process_name = process_name
         self.min_duration = min_duration
 
         self.include_files = self._normalize_paths(include_files)
         self.exclude_files = self._normalize_paths(exclude_files)
 
         # Members of VizTracer object
+        self.process_name = process_name
+        # The pid the child process keeps across fork_save()
+        self._fixed_pid = 0
         self.pid_suffix = pid_suffix
         self.file_info = file_info
         self.log_sparse = log_sparse
@@ -427,6 +429,12 @@ class VizTracer(Tracer):
         self.enable = False
         super().stop(stop_option)
 
+    def _get_pid(self) -> int:
+        return self._fixed_pid or os.getpid()
+
+    def _get_process_name(self) -> str:
+        return self.process_name or multiprocessing.current_process().name
+
     def parse(self) -> int:
         # parse() is also performance sensitive. We could have a lot of entries
         # in buffer, so try not to add any overhead when parsing
@@ -434,7 +442,7 @@ class VizTracer(Tracer):
         self.stop()
         if not self.parsed:
             self.data = {
-                "traceEvents": self.load(),
+                "traceEvents": self.load(self._get_pid(), self._get_process_name()),
                 "viztracer_metadata": {
                     "version": __version__,
                     "overflow": False,
@@ -493,7 +501,18 @@ class VizTracer(Tracer):
             and self.dump_raw
             and isinstance(output_file, str)
         ):
-            self.dump(output_file)
+            # dump() only writes the trace event array, wrap it with the
+            # report header and footer here
+            with open(output_file, "wb") as f:
+                f.write(b'{"traceEvents":[')
+                result = self.dump(f, self._get_pid(), self._get_process_name())
+                metadata = {"overflow": result["overflow"]}
+                sync_marker = self.get_sync_marker()
+                if sync_marker is not None:
+                    metadata["sync_marker"] = sync_marker
+                f.write(
+                    b'],"viztracer_metadata":' + json.dumps(metadata).encode() + b"}"
+                )
         else:
             if not self.parsed:
                 self.parse()
@@ -617,7 +636,7 @@ class VizTracer(Tracer):
             raise RuntimeError("fork_save is only supported in fork start method")
 
         # Fix the current pid so it won't give new pid when parsing
-        self.setpid()
+        self._fixed_pid = os.getpid()
 
         p = multiprocessing.Process(
             target=self.save_report,
@@ -627,7 +646,7 @@ class VizTracer(Tracer):
         p.start()
 
         # Revert to the normal pid mode
-        self.setpid(0)
+        self._fixed_pid = 0
 
         return p
 

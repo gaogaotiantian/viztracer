@@ -262,13 +262,17 @@ class TestVizTracerBasic(BaseTmpl):
         self.assertAlmostEqual(end - start, end_real - start_real, delta=0.003e6)
 
     def test_sync_marker(self):
-        tracer = VizTracer()
-        tracer.start()
-        tracer.set_sync_marker()
-        fib(5)
-        tracer.stop()
-        tracer.parse()
-        self.assertIn("sync_marker", tracer.data["viztracer_metadata"])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_file = os.path.join(tmpdir, "result.json")
+            for dump_raw in [True, False]:
+                tracer = VizTracer(verbose=0, dump_raw=dump_raw)
+                tracer.start()
+                tracer.set_sync_marker()
+                fib(5)
+                tracer.stop()
+                tracer.save(output_file)
+                with open(output_file) as f:
+                    self.assertIn("sync_marker", json.load(f)["viztracer_metadata"])
 
 
 class TestInstant(BaseTmpl):
