@@ -983,9 +983,9 @@ class TestControlFromRepr(CmdlineTmpl):
             expected_output_file=None,
             expected_stdout=(
                 r"^stop start parse clear reset_stack pause "
-                r"stop start parse clear reset_stack pause\n"
-                r"f f\n"
-                r"Control\(\) 1\n$"
+                r"stop start parse clear reset_stack pause\r?\n"
+                r"f f\r?\n"
+                r"Control\(\) 1\r?\n$"
             ),
         )
 
