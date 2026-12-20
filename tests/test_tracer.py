@@ -57,26 +57,27 @@ class TestTracer(BaseTmpl):
                 self.assertFunctionInEvents(data, 'odd"é\n.append')
 
     def test_dump_fileobj(self):
+        # dump() writes the buffer of a stopped tracer that has not been
+        # parsed, so drive the tracer directly instead of using self.trace()
         def foo():
             pass
 
-        name = f"{foo.__qualname__} ({foo.__code__.co_filename}:{foo.__code__.co_firstlineno})"
-
+        code = foo.__code__
+        name = f"{foo.__qualname__} ({code.co_filename}:{code.co_firstlineno})"
+        functions = {name: [code.co_filename, code.co_firstlineno]}
         tracer = VizTracer(verbose=0)
+
         tracer.start()
         foo()
         tracer.stop()
-
         buf = io.BytesIO()
         result = tracer.dump(buf, os.getpid(), "custom process")
         events = json.loads(b"[" + buf.getvalue() + b"]")
 
-        # the dumped events match what load() returns, including the
-        # process_sort_index metadata that only load() used to have
+        # dump() writes the same metadata events as load()
         metadata = [e for e in events if e["name"] == "process_name"]
         self.assertEqual([e["args"]["name"] for e in metadata], ["custom process"])
         metadata_names = {e["name"] for e in events if e["ph"] == "M"}
-        self.assertIn("process_sort_index", metadata_names)
         self.assertIn("process_sort_index", metadata_names)
         self.assertEqual(
             result["total_entries"], len([e for e in events if e["ph"] != "M"])
@@ -85,10 +86,7 @@ class TestTracer(BaseTmpl):
         foo_events = [e for e in events if e["name"] == name]
         self.assertEqual(len(foo_events), 1)
         self.assertEqual(foo_events[0]["ph"], "X")
-        self.assertEqual(
-            result["functions"],
-            {name: [foo.__code__.co_filename, foo.__code__.co_firstlineno]},
-        )
+        self.assertEqual(result["functions"], functions)
 
         # dump() accepts any binary writable object, e.g. a gzip file
         tracer.start()
@@ -99,14 +97,11 @@ class TestTracer(BaseTmpl):
             with gzip.open(path, "wb") as f:
                 result = tracer.dump(f, os.getpid(), "custom process")
             with gzip.open(path, "rb") as f:
-                gz_events = json.loads(b"[" + f.read() + b"]")
+                events = json.loads(b"[" + f.read() + b"]")
         self.assertEqual(
-            result["total_entries"], len([e for e in gz_events if e["ph"] != "M"])
+            result["total_entries"], len([e for e in events if e["ph"] != "M"])
         )
-        self.assertEqual(
-            result["functions"],
-            {name: [foo.__code__.co_filename, foo.__code__.co_firstlineno]},
-        )
+        self.assertEqual(result["functions"], functions)
 
 
 class TestCTracer(BaseTmpl):
