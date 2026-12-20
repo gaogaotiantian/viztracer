@@ -3,8 +3,8 @@ VizTracer
 
 .. py:class:: VizTracer(self,\
                  tracer_entries=1000000,\
-                 verbose=1,\
                  *,\
+                 verbose=1,\
                  max_stack_depth=-1,\
                  include_files=None,\
                  exclude_files=None,\
@@ -34,8 +34,8 @@ VizTracer
                  output_file="result.json",\
                  plugins=None)
 
-    Only ``tracer_entries`` and ``verbose`` can be passed by position. All other arguments are keyword-only,
-    for example ``VizTracer(1000, 0, max_stack_depth=3)``.
+    Only ``tracer_entries`` can be passed by position. All other arguments are keyword-only,
+    for example ``VizTracer(1000, verbose=0, max_stack_depth=3)``.
 
     .. py:attribute:: tracer_entries
         :type: int
