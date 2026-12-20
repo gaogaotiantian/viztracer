@@ -102,24 +102,6 @@ def trace_and_save(
     return inner
 
 
-def _log_sparse_call(tracer: VizTracer, func: Callable, args, kwargs) -> Any:
-    # Log the call as a single event
-    start = tracer.getts()
-    try:
-        return func(*args, **kwargs)
-    finally:
-        dur = tracer.getts() - start
-        code = func.__code__
-        raw_data = {
-            "ph": "X",
-            "name": f"{code.co_name} ({code.co_filename}:{code.co_firstlineno})",
-            "ts": start,
-            "dur": dur,
-            "cat": "FEE",
-        }
-        tracer.add_raw(raw_data)
-
-
 def _sparse_wrapper(
     func: Callable, dynamic_tracer_check: bool, log_only: bool, depth: int | None = None
 ) -> Callable:
@@ -149,7 +131,21 @@ def _sparse_wrapper(
         elif local_tracer._started and (
             local_tracer.log_sparse or local_tracer.log_only
         ):
-            return _log_sparse_call(local_tracer, func, args, kwargs)
+            # Log the call as a single event
+            start = local_tracer.getts()
+            try:
+                return func(*args, **kwargs)
+            finally:
+                dur = local_tracer.getts() - start
+                code = func.__code__
+                raw_data = {
+                    "ph": "X",
+                    "name": f"{code.co_name} ({code.co_filename}:{code.co_firstlineno})",
+                    "ts": start,
+                    "dur": dur,
+                    "cat": "FEE",
+                }
+                local_tracer.add_raw(raw_data)
         elif local_tracer.enable:
             # The call is made from the module inside, so if `trace_self=False` it will be ignored.
             # To avoid this behavior, we need to reset the counter `ignore_stack_depth`` and then
@@ -159,10 +155,6 @@ def _sparse_wrapper(
             return func(*args, **kwargs)
 
     return wrapper
-
-
-def _log_sparse_wrapper(func: Callable, dynamic_tracer_check: bool = False) -> Callable:
-    return _sparse_wrapper(func, dynamic_tracer_check, log_only=False)
 
 
 @overload
@@ -195,22 +187,9 @@ def log_sparse(
         )
     if func is None:
         return functools.partial(
-            _log_sparse_wrapper, dynamic_tracer_check=dynamic_tracer_check
+            _sparse_wrapper, dynamic_tracer_check=dynamic_tracer_check, log_only=False
         )
-    return _log_sparse_wrapper(func=func, dynamic_tracer_check=dynamic_tracer_check)
-
-
-def _log_only_wrapper(
-    func: Callable, depth: int | None = None, dynamic_tracer_check: bool = False
-) -> Callable:
-    if (
-        inspect.isgeneratorfunction(func)
-        or inspect.iscoroutinefunction(func)
-        or inspect.isasyncgenfunction(func)
-    ):
-        # Their bodies run after the call returns
-        raise TypeError(f"log_only needs a regular function, not {func!r}")
-    return _sparse_wrapper(func, dynamic_tracer_check, log_only=True, depth=depth)
+    return _sparse_wrapper(func, dynamic_tracer_check, log_only=False)
 
 
 @overload
@@ -234,10 +213,17 @@ def log_only(
 ) -> Callable[..., R] | Callable[[Callable[..., R]], Callable[..., R]]:
     if depth is not None and depth <= 0:
         raise ValueError(f"depth needs to be a positive integer, not {depth}")
+
+    def decorate(func: Callable[..., R]) -> Callable[..., R]:
+        if (
+            inspect.isgeneratorfunction(func)
+            or inspect.iscoroutinefunction(func)
+            or inspect.isasyncgenfunction(func)
+        ):
+            # Their bodies run after the call returns
+            raise TypeError(f"log_only needs a regular function, not {func!r}")
+        return _sparse_wrapper(func, dynamic_tracer_check, log_only=True, depth=depth)
+
     if func is None:
-        return functools.partial(
-            _log_only_wrapper, depth=depth, dynamic_tracer_check=dynamic_tracer_check
-        )
-    return _log_only_wrapper(
-        func=func, depth=depth, dynamic_tracer_check=dynamic_tracer_check
-    )
+        return decorate
+    return decorate(func)

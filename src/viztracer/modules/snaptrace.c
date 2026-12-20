@@ -115,15 +115,16 @@ unicode_startswith(PyObject* s, const char* prefix, size_t prefix_len)
     return ret > 0;
 }
 
-// The caller holds snaptrace_mutex and fills the node before releasing it, so
-// a walker never sees a half-filled node. When the buffer is full, the oldest
-// node is moved to evicted. Freeing it can run a finalizer, which must not
-// run under the mutex, so the caller clears it after releasing the mutex.
-// evicted->ntype is EVENT_NODE if nothing was evicted.
+// The writers fill the node after releasing the mutex. Another writer can
+// only take the same node if the whole buffer wraps during the fill, which
+// takes a tiny buffer and busy threads.
 static inline struct EventNode*
-get_next_node(TracerObject* self, struct EventNode* evicted)
+get_next_node(TracerObject* self)
 {
-    struct EventNode* node = self->buffer + self->buffer_tail_idx;
+    struct EventNode* node = NULL;
+
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    node = self->buffer + self->buffer_tail_idx;
     // This is actually faster than modulo
     self->buffer_tail_idx = self->buffer_tail_idx + 1;
     if (self->buffer_tail_idx >= self->buffer_size) {
@@ -134,22 +135,13 @@ get_next_node(TracerObject* self, struct EventNode* evicted)
         if (self->buffer_head_idx >= self->buffer_size) {
             self->buffer_head_idx = 0;
         }
-        *evicted = self->buffer[self->buffer_tail_idx];
-        memset(self->buffer + self->buffer_tail_idx, 0, sizeof(struct EventNode));
+        clear_node(self->buffer + self->buffer_tail_idx);
     } else {
-        evicted->ntype = EVENT_NODE;
         self->total_entries += 1;
     }
+    SNAPTRACE_THREAD_PROTECT_END();
 
     return node;
-}
-
-static inline void
-clear_evicted_node(struct EventNode* evicted)
-{
-    if (evicted->ntype != EVENT_NODE) {
-        clear_node(evicted);
-    }
 }
 
 static void
@@ -492,8 +484,9 @@ snaptrace_threaddestructor(void* key) {
 // Return 1 and the thread info if the writer can write, 0 if it should skip
 // the event, and -1 on error. CPython doesn't call the callbacks while one
 // runs, so only the add_*() methods check if they run in another writer. A
-// callback can run in an add_*() call, and lower the flag before the add_*()
-// call ends, so add_*() calls don't count on the flag after they run Python.
+// callback can still run in an add_*() call, from a finalizer or __eq__(),
+// and lower the flag early. add_func_args() keeps its dict alive for that,
+// the others only run Python code when the buffer wraps.
 static inline int
 writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
 {
@@ -546,48 +539,45 @@ check_control(TracerObject* self)
     return 0;
 }
 
-static int
-writers_busy(TracerObject* self)
-{
-    int busy = 0;
-    // The mutex keeps the thread infos from being freed while we read them
-    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-    struct MetadataNode* node = self->metadata_head;
-    while (node) {
-        struct ThreadInfo* info = node->thread_info;
-        if (info && LOAD_FLAG(info->writing)) {
-            busy = 1;
-            break;
-        }
-        node = node->next;
-    }
-    SNAPTRACE_THREAD_PROTECT_END();
-    return busy;
-}
-
 // Return -1 if a signal handler raised while waiting. The tracer is left as
 // it was then, a writer may still be writing
 static int
 stop_collecting(TracerObject* self)
 {
     int collecting = is_collecting(self);
+    int busy = 1;
 
     set_collecting(self, 0);
 
-    while (writers_busy(self)) {
-        // Detach, as the writer may need the GIL or a stop-the-world
-        Py_BEGIN_ALLOW_THREADS
-        // Let a thread preempted in a writer run and clear its flag.
+    while (busy) {
+        busy = 0;
+        // The mutex keeps the thread infos from being freed while we read them
+        SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+        struct MetadataNode* node = self->metadata_head;
+        while (node) {
+            struct ThreadInfo* info = node->thread_info;
+            if (info && LOAD_FLAG(info->writing)) {
+                busy = 1;
+                break;
+            }
+            node = node->next;
+        }
+        SNAPTRACE_THREAD_PROTECT_END();
+        if (busy) {
+            // Detach, as the writer may need the GIL or a stop-the-world
+            Py_BEGIN_ALLOW_THREADS
+            // Let a thread preempted in a writer run and clear its flag.
 #if _WIN32
-        SwitchToThread();
+            SwitchToThread();
 #else
-        sched_yield();
+            sched_yield();
 #endif
-        Py_END_ALLOW_THREADS
-        // The writer can wait for this thread, let Ctrl-C end the wait
-        if (PyErr_CheckSignals() < 0) {
-            set_collecting(self, collecting);
-            return -1;
+            Py_END_ALLOW_THREADS
+            // The writer can wait for this thread, let Ctrl-C end the wait
+            if (PyErr_CheckSignals() < 0) {
+                set_collecting(self, collecting);
+                return -1;
+            }
         }
     }
     return 0;
@@ -625,10 +615,10 @@ snaptrace_atfork_child(void)
 // Tracing function, triggered when FEE
 // =============================================================================
 
-// The callbacks count a call of the tracer's own methods in the stack depths,
-// and uncount it when it returns, unless they ignore C functions
+// Whether the callbacks counted this C call of the tracer's own methods in the
+// stack depths, they uncount it when it returns
 static inline int
-own_call_depth(TracerObject* self)
+own_c_call_counted(TracerObject* self)
 {
     return !CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION);
 }
@@ -836,9 +826,7 @@ tracer_pyreturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObje
                 }
             }
 
-            struct EventNode evicted;
-            SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-            struct EventNode* node = get_next_node(self, &evicted);
+            struct EventNode* node = get_next_node(self);
 
             node->ntype = FEE_NODE;
             node->ts = info->stack_top->ts;
@@ -855,8 +843,6 @@ tracer_pyreturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObje
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
                 node->data.fee.asyncio_task = Py_XNewRef(info->curr_task);
             }
-            SNAPTRACE_THREAD_PROTECT_END();
-            clear_evicted_node(&evicted);
         }
         // Finish return whether to log the data
         info->stack_top = info->stack_top->prev;
@@ -914,9 +900,7 @@ tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObjec
                 return 0;
             }
 
-            struct EventNode evicted;
-            SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-            struct EventNode* node = get_next_node(self, &evicted);
+            struct EventNode* node = get_next_node(self);
 
             node->ntype = FEE_NODE;
             node->ts = info->stack_top->ts;
@@ -942,8 +926,6 @@ tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObjec
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
                 node->data.fee.asyncio_task = Py_XNewRef(info->curr_task);
             }
-            SNAPTRACE_THREAD_PROTECT_END();
-            clear_evicted_node(&evicted);
         }
         // Finish return whether to log the data
         info->stack_top = info->stack_top->prev;
@@ -1387,10 +1369,8 @@ cleanup:
 // snaptrace.Tracer methods
 // =============================================================================
 
-// stop_collecting() has stopped the writers. The mutex is still needed, so
-// an exiting thread can't free its thread info during the flush. Unlike in
-// the writers, the evicted nodes and the stack entries are freed under the
-// mutex, which a finalizer can suspend.
+// stop_collecting() has stopped the writers. The mutex keeps an exiting
+// thread from freeing its thread info during the flush.
 static void
 tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
 {
@@ -1415,9 +1395,7 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
 
         while (func_node->prev && info->curr_stack_depth > 0) {
             // Fake a FEE node to get the name
-            struct EventNode evicted;
-            struct EventNode* fee_node = get_next_node(self, &evicted);
-            clear_evicted_node(&evicted);
+            struct EventNode* fee_node = get_next_node(self);
 
             fee_node->ntype = FEE_NODE;
             fee_node->ts = func_node->ts;
@@ -1674,8 +1652,8 @@ tracer_pause(TracerObject* self, PyObject* Py_UNUSED(unused))
 
         if (!info->paused) {
             // The tracing stops before this call returns, so uncount it
-            info->ignore_stack_depth -= own_call_depth(self);
-            info->curr_stack_depth -= own_call_depth(self);
+            info->ignore_stack_depth -= own_c_call_counted(self);
+            info->curr_stack_depth -= own_c_call_counted(self);
             info->paused = 1;
 #if PY_VERSION_HEX >= 0x030C0000
             if (disable_monitoring(self) != 0) {
@@ -2084,7 +2062,6 @@ add_instant(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObjec
     PyObject* instant_args = NULL;
     PyObject* scope = NULL;
     struct EventNode* node = NULL;
-    struct EventNode evicted;
     static char* kwlist[] = {"name", "args", "scope", NULL};
     const char* allowed_scope[] = {"g", "p", "t"};
 
@@ -2116,16 +2093,13 @@ add_instant(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObjec
         Py_INCREF(scope);
     }
 
-    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-    node = get_next_node(self, &evicted);
+    node = get_next_node(self);
     node->ntype = INSTANT_NODE;
     node->tid = info->tid;
     node->ts = get_ts();
     node->data.instant.name = Py_NewRef(name);
     node->data.instant.args = Py_NewRef(instant_args);
     node->data.instant.scope = scope;
-    SNAPTRACE_THREAD_PROTECT_END();
-    clear_evicted_node(&evicted);
 
     Py_RETURN_NONE;
 }
@@ -2141,14 +2115,13 @@ add_functionarg(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyO
         return NULL;
     }
 
+    // A collection in PyDict_New() and the key's __eq__() can run Python
+    // code, see writer_enter()
     struct FunctionNode* fnode = info->stack_top;
     if (!fnode->args) {
-        // A collection here can run finalizers, which can run the callbacks
-        // and lower the flag, see writer_enter()
         fnode->args = PyDict_New();
     }
 
-    // The key's __eq__() can run Python code, see writer_enter()
     PyObject* func_args = Py_NewRef(fnode->args);
     PyDict_SetItem(func_args, key, value);
     Py_DECREF(func_args);
@@ -2163,22 +2136,18 @@ add_counter(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObjec
     PyObject* counter_args = NULL;
     static char* kwlist[] = {"name", "args", NULL};
     struct EventNode* node = NULL;
-    struct EventNode evicted;
 
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OO", kwlist,
                                      &name, &counter_args)) {
         return NULL;
     }
 
-    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-    node = get_next_node(self, &evicted);
+    node = get_next_node(self);
     node->ntype = COUNTER_NODE;
     node->tid = info->tid;
     node->ts = get_ts();
     node->data.counter.name = Py_NewRef(name);
     node->data.counter.args = Py_NewRef(counter_args);
-    SNAPTRACE_THREAD_PROTECT_END();
-    clear_evicted_node(&evicted);
 
     Py_RETURN_NONE;
 }
@@ -2192,7 +2161,6 @@ add_object(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObject
     PyObject* object_args = NULL;
     static char* kwlist[] = {"ph", "obj_id", "name", "args", NULL};
     struct EventNode* node = NULL;
-    struct EventNode evicted;
 
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OOO|O", kwlist,
                                      &ph, &id, &name, &object_args)) {
@@ -2203,8 +2171,7 @@ add_object(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObject
         object_args = Py_None;
     }
 
-    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-    node = get_next_node(self, &evicted);
+    node = get_next_node(self);
     node->ntype = OBJECT_NODE;
     node->tid = info->tid;
     node->ts = get_ts();
@@ -2212,8 +2179,6 @@ add_object(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObject
     node->data.object.id = Py_NewRef(id);
     node->data.object.name = Py_NewRef(name);
     node->data.object.args = Py_NewRef(object_args);
-    SNAPTRACE_THREAD_PROTECT_END();
-    clear_evicted_node(&evicted);
 
     Py_RETURN_NONE;
 }
@@ -2224,19 +2189,15 @@ add_raw(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObject* k
     PyObject* raw = NULL;
     static char* kwlist[] = {"raw", NULL};
     struct EventNode* node = NULL;
-    struct EventNode evicted;
 
     if (!PyArg_ParseTupleAndKeywords(args, kw, "O", kwlist, &raw)) {
         return NULL;
     }
 
-    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-    node = get_next_node(self, &evicted);
+    node = get_next_node(self);
     node->tid = info->tid;
     node->ntype = RAW_NODE;
     node->data.raw = Py_NewRef(raw);
-    SNAPTRACE_THREAD_PROTECT_END();
-    clear_evicted_node(&evicted);
 
     Py_RETURN_NONE;
 }
@@ -2307,8 +2268,8 @@ tracer_setignorestackcounter(TracerObject* self, PyObject* value)
     }
 
     // This call is counted, and uncounted when it returns
-    current_value = info->ignore_stack_depth - own_call_depth(self);
-    info->ignore_stack_depth = PyLong_AsLong(value) + own_call_depth(self);
+    current_value = info->ignore_stack_depth - own_c_call_counted(self);
+    info->ignore_stack_depth = PyLong_AsLong(value) + own_c_call_counted(self);
 
     return Py_BuildValue("i", current_value);
 }
@@ -2342,7 +2303,7 @@ tracer_log_only_enter(TracerObject* self, PyObject* depth_obj)
     }
 
     // This call is counted, and uncounted when it returns
-    int this_call = own_call_depth(self);
+    int this_call = own_c_call_counted(self);
     PyObject* saved = Py_BuildValue("ii", info->ignore_stack_depth - this_call, info->log_only_depth);
     if (saved) {
         info->ignore_stack_depth = this_call;
@@ -2374,7 +2335,7 @@ tracer_log_only_exit(TracerObject* self, PyObject* saved)
     if (!PyArg_ParseTuple(saved, "ii", &ignore_stack_depth, &log_only_depth)) {
         return NULL;
     }
-    info->ignore_stack_depth = ignore_stack_depth + own_call_depth(self);
+    info->ignore_stack_depth = ignore_stack_depth + own_c_call_counted(self);
     info->log_only_depth = log_only_depth;
     Py_RETURN_NONE;
 }

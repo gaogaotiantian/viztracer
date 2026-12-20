@@ -424,6 +424,8 @@ class TestLogOnly(BaseTmpl):
 
         with self.assertRaises(ValueError):
             VizTracer(log_only=True, log_sparse=True)
+        with self.assertRaises(ValueError):
+            log_only(depth=0)
 
     def test_pause_and_recursion(self):
         # print() pauses the tracer with log_print, which used to shift the

@@ -840,7 +840,7 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
 
             from viztracer import VizTracer
 
-            tracer = VizTracer(tracer_entries=5000, verbose=0, ignore_c_function=True)
+            tracer = VizTracer(tracer_entries=50000, verbose=0, ignore_c_function=True)
             done = threading.Event()
 
             def add_instant():

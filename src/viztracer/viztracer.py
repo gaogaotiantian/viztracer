@@ -35,22 +35,22 @@ from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
 
-def _control(method: Callable) -> Callable:
-    # A method that controls the tracer, see Tracer._control_enter()
-    @functools.wraps(method)
-    def wrapper(self: "VizTracer", *args, **kwargs):
-        self._control_enter()
-        try:
-            return method(self, *args, **kwargs)
-        finally:
-            self._control_exit()
-
-    return wrapper
-
-
 # This is the interface of the package. Almost all user should use this
 # class for the functions
 class VizTracer(Tracer):
+    @staticmethod
+    def _control(method: Callable) -> Callable:
+        # A method that controls the tracer, see Tracer._control_enter()
+        @functools.wraps(method)
+        def wrapper(self: "VizTracer", *args, **kwargs):
+            self._control_enter()
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                self._control_exit()
+
+        return wrapper
+
     def __init__(
         self,
         tracer_entries: int = 1000000,
