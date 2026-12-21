@@ -483,14 +483,14 @@ class VizTracer(Tracer):
         if not self.parsed:
             self.data = {
                 "traceEvents": self.load(self._get_pid(), self._get_process_name()),
-                "viztracer_metadata": {
-                    "version": __version__,
-                    "overflow": False,
+                "metadata": {
+                    "viztracer_version": __version__,
+                    "viztracer_overflow": False,
                 },
             }
             sync_marker = self.get_sync_marker()
             if sync_marker is not None:
-                self.data["viztracer_metadata"]["sync_marker"] = sync_marker
+                self.data["metadata"]["viztracer_sync_marker"] = sync_marker
 
             metadata_count = 0
             for d in self.data["traceEvents"]:
@@ -500,7 +500,7 @@ class VizTracer(Tracer):
                     break
             self.total_entries = len(self.data["traceEvents"]) - metadata_count
             if self.total_entries == self.tracer_entries:
-                self.data["viztracer_metadata"]["overflow"] = True
+                self.data["metadata"]["viztracer_overflow"] = True
             self.parsed = True
 
         return self.total_entries
@@ -549,13 +549,11 @@ class VizTracer(Tracer):
             with open(output_file, "wb") as f:
                 f.write(b'{"traceEvents":[')
                 result = self.dump(f, self._get_pid(), self._get_process_name())
-                metadata = {"overflow": result["overflow"]}
+                metadata = {"viztracer_overflow": result["overflow"]}
                 sync_marker = self.get_sync_marker()
                 if sync_marker is not None:
-                    metadata["sync_marker"] = sync_marker
-                f.write(
-                    b'],"viztracer_metadata":' + json.dumps(metadata).encode() + b"}"
-                )
+                    metadata["viztracer_sync_marker"] = sync_marker
+                f.write(b'],"metadata":' + json.dumps(metadata).encode() + b"}")
         else:
             if not self.parsed:
                 self.parse()

@@ -153,7 +153,7 @@ class TestReportBuilder(BaseTmpl):
             with io.StringIO() as s:
                 rb.save(output_file=s)
                 data = json.loads(s.getvalue())
-                self.assertTrue(data["viztracer_metadata"]["overflow"])
+                self.assertTrue(data["metadata"]["viztracer_overflow"])
 
             # Try to combine with an empty file
             empty_file = os.path.join(tmpdir, "empty.json")

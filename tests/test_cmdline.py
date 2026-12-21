@@ -541,7 +541,7 @@ class TestCommandLineBasic(CmdlineTmpl):
         """)
 
         def expect_sync_marker(data):
-            self.assertGreater(data["viztracer_metadata"].get("sync_marker"), 0)
+            self.assertGreater(data["metadata"].get("viztracer_sync_marker"), 0)
 
         self.template(
             [

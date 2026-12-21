@@ -84,8 +84,6 @@ def get_json(data: dict[str, Any] | str | tuple[str, dict]) -> dict[str, Any]:
             ret.pop("deviceProperties")
             ret.pop("schemaVersion")
 
-            ret["viztracer_metadata"] = {}
-
             return ret
 
     return _json_loads(json_str)
@@ -163,25 +161,25 @@ class ReportBuilder:
             for one in self.jsons:
                 self.align_events(
                     one["traceEvents"],
-                    one["viztracer_metadata"].get("sync_marker", None),
+                    one.get("metadata", {}).get("viztracer_sync_marker"),
                 )
         self.combined_json = self.jsons[0]
-        if "viztracer_metadata" not in self.combined_json:
-            self.combined_json["viztracer_metadata"] = {}
+        metadata = self.combined_json.setdefault("metadata", {})
         for one in self.jsons[1:]:
             if "traceEvents" in one:
                 self.combined_json["traceEvents"].extend(one["traceEvents"])
-            if one.get("viztracer_metadata", {}).get("overflow", False):
-                self.combined_json["viztracer_metadata"]["overflow"] = True
-            if one.get("viztracer_metadata", {}).get("baseTimeNanoseconds") is not None:
-                self.combined_json["viztracer_metadata"]["baseTimeNanoseconds"] = one[
-                    "viztracer_metadata"
-                ]["baseTimeNanoseconds"]
-            info = one.get("metadata", {}).get("viztracer_file_info")
+            one_metadata = one.get("metadata", {})
+            if one_metadata.get("viztracer_overflow", False):
+                metadata["viztracer_overflow"] = True
+            if one_metadata.get("viztracer_base_time_ns") is not None:
+                metadata["viztracer_base_time_ns"] = one_metadata[
+                    "viztracer_base_time_ns"
+                ]
+            info = one_metadata.get("viztracer_file_info")
             if info:
-                combined_info = self.combined_json.setdefault(
-                    "metadata", {}
-                ).setdefault("viztracer_file_info", {"files": {}, "functions": {}})
+                combined_info = metadata.setdefault(
+                    "viztracer_file_info", {"files": {}, "functions": {}}
+                )
                 combined_info["files"].update(info["files"])
                 combined_info["functions"].update(info["functions"])
 
@@ -216,21 +214,19 @@ class ReportBuilder:
             entries = len(self.combined_json["traceEvents"])
             same_line_print(f"Dumping trace data, total entries: {entries}")
             self.final_messages.append(("total_entries", {"total_entries": entries}))
-            if self.combined_json["viztracer_metadata"].get("overflow", False):
+            if self.combined_json["metadata"].get("viztracer_overflow", False):
                 self.final_messages.append(("overflow", {}))
 
         if display_time_unit is not None:
             self.combined_json["displayTimeUnit"] = display_time_unit
 
-        self.combined_json["viztracer_metadata"]["version"] = __version__
+        metadata = self.combined_json["metadata"]
+        metadata["viztracer_version"] = __version__
 
         if self.base_time is not None:
-            self.combined_json["viztracer_metadata"]["baseTimeNanoseconds"] = (
-                self.base_time
-            )
+            metadata["viztracer_base_time_ns"] = self.base_time
 
         if file_info:
-            metadata = self.combined_json.setdefault("metadata", {})
             info = metadata.setdefault(
                 "viztracer_file_info", {"files": {}, "functions": {}}
             )

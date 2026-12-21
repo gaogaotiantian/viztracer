@@ -261,8 +261,8 @@ class TestVizTracerBasic(BaseTmpl):
                         tracer.set_sync_marker()
                         fib(5)
                     with open(output_file) as f:
-                        metadata = json.load(f)["viztracer_metadata"]
-                    self.assertIn("sync_marker", metadata)
+                        metadata = json.load(f)["metadata"]
+                    self.assertIn("viztracer_sync_marker", metadata)
 
 
 class TestInstant(BaseTmpl):
