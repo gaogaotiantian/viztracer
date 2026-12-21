@@ -178,6 +178,12 @@ class VizUI:
             help="log only selected functions with @log_sparse",
         )
         parser.add_argument(
+            "--log_only",
+            action="store_true",
+            default=False,
+            help="trace only the calls in selected functions with @log_only",
+        )
+        parser.add_argument(
             "--log_func_args",
             action="store_true",
             default=False,
@@ -536,6 +542,7 @@ class VizUI:
             "log_print": options.log_print,
             "log_gc": options.log_gc,
             "log_sparse": options.log_sparse,
+            "log_only": options.log_only,
             "log_async": options.log_async,
             "log_audit": options.log_audit,
             "log_torch": options.log_torch,

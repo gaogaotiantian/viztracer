@@ -9,7 +9,7 @@ import os
 import tempfile
 import time
 
-from viztracer import VizTracer
+from viztracer import VizTracer, ignore_function
 
 from .base_tmpl import BaseTmpl
 
@@ -379,6 +379,42 @@ class TestTracerFeature(BaseTmpl):
         gc.collect()
         self.assertIsNone(ref())
         self.assertEqual(len(gc.callbacks), callback_num)
+
+    def test_pause_keeps_stack_depth(self):
+        # pause() used to leave its own call in the stack depth
+        def b():
+            pass
+
+        def a():
+            b()
+
+        def f():
+            print("hi")
+            a()
+
+        @ignore_function
+        def ignored():
+            b()
+
+        def g():
+            ignored()
+            a()
+
+        for kwargs, func, names in (
+            ({"log_print": True, "max_stack_depth": 3}, f, ["f", "a", "b"]),
+            ({"ignore_c_function": True}, g, ["g", "a", "b"]),
+        ):
+            with self.subTest(**kwargs):
+                with self.trace(**kwargs) as tracer:
+                    func()
+                self.assertEqual(
+                    sorted(
+                        e["name"].split(" ")[0].split(".")[-1]
+                        for e in tracer.data["traceEvents"]
+                        if e["ph"] == "X"
+                    ),
+                    sorted(names),
+                )
 
     def test_log_gc_while_tracing(self):
         import gc

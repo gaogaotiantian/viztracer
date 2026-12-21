@@ -1,12 +1,16 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
+import builtins
 import gc
 import io
+import os
+import threading
 from unittest.mock import patch
 
-from viztracer import VizTracer
+from viztracer import VizTracer, __version__
 from viztracer.event_base import _EventBase
+from viztracer.vizplugin import VizPluginBase
 
 from .base_tmpl import BaseTmpl
 
@@ -76,6 +80,63 @@ class TestInvalidOperation(BaseTmpl):
         tracer.stop()
         with self.assertRaises(ValueError):
             tracer.save(io.StringIO())
+
+
+class TestInvalidWhileTracing(BaseTmpl):
+    def test_access_buffer(self):
+        with self.trace() as tracer:
+            with self.assertRaises(RuntimeError):
+                tracer.dump(io.BytesIO(), os.getpid(), "test")
+            with self.assertRaises(RuntimeError):
+                tracer.clear()
+        tracer.clear()
+
+    def test_change_settings(self):
+        with self.trace() as tracer:
+            with self.assertRaises(RuntimeError):
+                tracer.max_stack_depth = 10
+        tracer.max_stack_depth = 10
+
+    def test_start_two_tracers(self):
+        def f():
+            pass
+
+        other = VizTracer(verbose=0, register_global=False, log_print=True)
+        with self.trace() as tracer:
+            system_print = builtins.print
+            with self.assertRaises(RuntimeError):
+                other.start()
+            # The failed start() didn't set anything up, and the first tracer
+            # keeps tracing
+            self.assertIs(builtins.print, system_print)
+            f()
+        self.assertFunctionInEvents(tracer.data, f.__qualname__)
+        other.start()
+        other.stop()
+
+    def test_overlapping_control(self):
+        in_start = threading.Event()
+        release = threading.Event()
+
+        class BlockStart(VizPluginBase):
+            def support_version(self):
+                return __version__
+
+            def message(self, m_type, payload):
+                if payload.get("when") == "pre-start":
+                    in_start.set()
+                    release.wait(5)
+                return {}
+
+        tracer = VizTracer(verbose=0, plugins=[BlockStart()])
+        thread = threading.Thread(target=tracer.start)
+        thread.start()
+        in_start.wait(5)
+        with self.assertRaises(RuntimeError):
+            tracer.stop()
+        release.set()
+        thread.join()
+        tracer.stop()
 
 
 class TestUseEventBase(BaseTmpl):

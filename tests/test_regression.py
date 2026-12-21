@@ -8,6 +8,7 @@ import multiprocessing
 import os
 import signal
 import sys
+import sysconfig
 import tempfile
 import textwrap
 import unittest
@@ -730,9 +731,11 @@ class TestThreadDestructorAfterFinalize(CmdlineTmpl):
 
 
 class TestStopWhileThreadsTracing(CmdlineTmpl):
-    # stop() flushes the unfinished calls of every thread. Without the GIL, the
-    # other threads can be in a tracing callback updating their own stacks at
-    # the same time, which used to corrupt the stacks and segfault.
+    # stop() flushes the unfinished calls of every thread, and parse() and
+    # clear() read the buffer. Other threads can be in a tracing callback or an
+    # add_*() call writing them at the same time, which used to corrupt the
+    # stacks and the buffer and segfault. With the GIL, a callback can run a
+    # repr, which can release the GIL.
     def test_stop_while_threads_tracing(self):
         script = textwrap.dedent("""
             import threading
@@ -764,6 +767,109 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             done = True
             for t in threads:
                 t.join()
+            print("done")
+            """)
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
+    def test_stop_during_repr(self):
+        script = textwrap.dedent("""
+            import threading
+            import time
+
+            from viztracer import VizTracer
+
+            in_repr = threading.Event()
+            release = threading.Event()
+
+            class Slow:
+                def __repr__(self):
+                    in_repr.set()
+                    release.wait(5)
+                    return "Slow()"
+
+            def f(x):
+                return x
+
+            def worker():
+                f(Slow())
+
+            def release_repr():
+                in_repr.wait(5)
+                # Give stop() some time to run into the repr
+                time.sleep(0.1)
+                release.set()
+
+            for log in ("log_func_args", "log_func_retval"):
+                in_repr.clear()
+                release.clear()
+                tracer = VizTracer(verbose=0, **{log: True})
+                tracer.start()
+                threads = [
+                    threading.Thread(target=worker),
+                    threading.Thread(target=release_repr),
+                ]
+                for t in threads:
+                    t.start()
+                in_repr.wait(5)
+                tracer.stop()
+                for t in threads:
+                    t.join()
+                tracer.parse()
+            print("done")
+            """)
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
+    @unittest.skipIf(
+        not sysconfig.get_config_var("Py_GIL_DISABLED"), "Only races without the GIL"
+    )
+    def test_stop_while_threads_add_events(self):
+        script = textwrap.dedent("""
+            import sys
+            import threading
+            import time
+
+            from viztracer import VizTracer
+
+            tracer = VizTracer(tracer_entries=50000, verbose=0, ignore_c_function=True)
+            done = threading.Event()
+
+            def add_instant():
+                while not done.is_set():
+                    tracer.add_instant("instant", {"n": 1}, "t")
+
+            def log_event():
+                while not done.is_set():
+                    with tracer.log_event("event"):
+                        pass
+
+            # Each kind of writer alone races more than both together
+            for add in (add_instant, log_event):
+                done.clear()
+                threads = [threading.Thread(target=add) for _ in range(6)]
+                for t in threads:
+                    t.start()
+                deadline = time.monotonic() + 3
+                for _ in range(300):
+                    tracer.start()
+                    time.sleep(0.0005)
+                    tracer.stop()
+                    tracer.parse()
+                    tracer.clear()
+                    if time.monotonic() > deadline:
+                        break
+                done.set()
+                for t in threads:
+                    t.join()
             print("done")
             """)
         self.template(
@@ -830,48 +936,57 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
         )
 
 
-class TestStopDuringRetvalRepr(CmdlineTmpl):
-    # The return callback reprs the return value while the frame is still on
-    # the tracer's stack. The repr runs Python code, which can stop the tracer
-    # and flush the unfinished calls. The callback used to clear
-    # stack_top->func before the repr, so the flush crashed on the NULL func.
-    # A return flushed this way is logged as unfinished, without a retval.
-    def test_stop_during_retval_repr(self):
+class TestControlFromRepr(CmdlineTmpl):
+    # The tracer runs the reprs of the arguments and the return values in the
+    # middle of a callback. A repr that stopped the tracer or reset its stack
+    # used to change the stack under the callback and crash. The repr can't
+    # control the tracer, pause() and resume() do nothing, and its add_*()
+    # calls are ignored.
+    def test_control_from_repr(self):
         script = textwrap.dedent("""
             from viztracer import VizTracer
 
-            class Restart:
-                def __init__(self, stop):
-                    self.stop = stop
-
+            class Control:
                 def __repr__(self):
-                    if self.stop:
-                        tracer.stop()
-                        tracer.start()
-                    return "Restart()"
+                    controls = (
+                        tracer.stop, tracer.start, tracer.parse, tracer.clear, tracer.reset_stack
+                    )
+                    for control in controls:
+                        try:
+                            control()
+                        except RuntimeError:
+                            errors.append(control.__name__)
+                    if not tracer.pause():
+                        tracer.resume()
+                        errors.append("pause")
+                    tracer.add_instant("ignored")
+                    return "Control()"
 
-            def f(stop):
-                return Restart(stop)
+            def f(x):
+                return x
 
-            tracer = VizTracer(log_func_retval=True, verbose=0)
+            errors = []
+            tracer = VizTracer(log_func_args=True, log_func_retval=True, verbose=0)
             tracer.start()
-            f(True)
-            f(True)
-            f(False)
+            f(Control())
+            f(1)
             tracer.stop()
             tracer.parse()
-            retvals = [
-                e["args"]["return_value"]
-                for e in tracer.data["traceEvents"]
-                if e.get("args") and "return_value" in e["args"]
-            ]
-            print(" ".join(retvals))
+            events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
+            print(" ".join(errors))
+            print(" ".join(e["name"].split()[0] for e in events))
+            print(" ".join(e["args"]["return_value"] for e in events))
             """)
         self.template(
             [sys.executable, "cmdline_test.py"],
             script=script,
             expected_output_file=None,
-            expected_stdout=r"Restart\(\)",
+            expected_stdout=(
+                r"^stop start parse clear reset_stack pause "
+                r"stop start parse clear reset_stack pause\r?\n"
+                r"f f\r?\n"
+                r"Control\(\) 1\r?\n$"
+            ),
         )
 
 

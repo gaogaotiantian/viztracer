@@ -70,6 +70,12 @@ def load_ipython_extension(ipython) -> None:
             default=False,
             help="log only selected functions with @log_sparse",
         )
+        @argument(
+            "--log_only",
+            action="store_true",
+            default=False,
+            help="trace only the calls in selected functions with @log_only",
+        )
         @needs_local_scope
         @cell_magic
         def viztracer(self, line, cell, local_ns) -> None:
@@ -92,6 +98,7 @@ def load_ipython_extension(ipython) -> None:
                 "log_func_args": options.log_func_args,
                 "log_print": options.log_print,
                 "log_sparse": options.log_sparse,
+                "log_only": options.log_only,
             }
             with VizTracer(**tracer_kwargs):
                 exec(code, local_ns, local_ns)

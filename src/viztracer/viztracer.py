@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import builtins
+import functools
 import gc
 import inspect
 import io
@@ -17,7 +18,7 @@ import time
 import warnings
 import weakref
 import zlib
-from typing import Any, Callable, Literal, Sequence, TextIO
+from typing import Any, BinaryIO, Callable, Literal, Sequence, TextIO
 
 from viztracer.snaptrace import Tracer
 
@@ -37,6 +38,19 @@ from .vizplugin import VizPluginBase, VizPluginManager
 # This is the interface of the package. Almost all user should use this
 # class for the functions
 class VizTracer(Tracer):
+    @staticmethod
+    def _control(method: Callable) -> Callable:
+        # A method that controls the tracer, see Tracer._control_enter()
+        @functools.wraps(method)
+        def wrapper(self: "VizTracer", *args, **kwargs):
+            self._control_enter()
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                self._control_exit()
+
+        return wrapper
+
     def __init__(
         self,
         tracer_entries: int = 1000000,
@@ -53,6 +67,7 @@ class VizTracer(Tracer):
         log_print: bool = False,
         log_gc: bool = False,
         log_sparse: bool = False,
+        log_only: bool = False,
         log_async: bool = False,
         log_torch: bool = False,
         log_audit: Sequence[str] | None = None,
@@ -79,6 +94,9 @@ class VizTracer(Tracer):
         self.log_func_args = log_func_args
         self.log_func_retval = log_func_retval
         self.log_async = log_async
+        if log_only and log_sparse:
+            raise ValueError("log_only and log_sparse can't be both set")
+        self.log_only = log_only
         self._gc_finalizer: weakref.finalize | None = None
         self.log_gc = log_gc
         self.log_print = log_print
@@ -248,6 +266,7 @@ class VizTracer(Tracer):
             "log_print": self.log_print,
             "log_gc": self.log_gc,
             "log_sparse": self.log_sparse,
+            "log_only": self.log_only,
             "log_async": self.log_async,
             "log_audit": self.log_audit,
             "log_torch": self.log_torch,
@@ -345,23 +364,28 @@ class VizTracer(Tracer):
         )
 
     def shield_ignore(self, func: Callable, *args, **kwargs):
-        prev_ignore_stack = self.setignorestackcounter(0)
+        prev_ignore_stack = None
         try:
+            prev_ignore_stack = self.setignorestackcounter(0)
             return func(*args, **kwargs)
         finally:
-            self.setignorestackcounter(prev_ignore_stack)
+            if prev_ignore_stack is not None:
+                self.setignorestackcounter(prev_ignore_stack)
 
     def set_afterfork(self, callback: Callable, *args, **kwargs) -> None:
         self._afterfork_cb = callback
         self._afterfork_args = args
         self._afterfork_kwargs = kwargs
 
+    @_control
     def start(self) -> None:
         if not self._started:
             if self.include_files is not None and self.exclude_files is not None:
                 raise Exception(
                     "include_files and exclude_files can't be both specified!"
                 )
+            # Fail before setting up anything if another tracer is tracing
+            self._claim()
             self._started = True
             try:
                 self.parsed = False
@@ -399,17 +423,20 @@ class VizTracer(Tracer):
                     install_all_hooks(self)
 
                 self._plugin_manager.event("pre-start")
-                if not self.log_sparse:
+                if self.log_sparse:
+                    self._start_sparse()
+                else:
                     self._start()
             except BaseException:
                 # Undo the partial setup, so start() can be retried
                 self.stop()
                 raise
 
+    @_control
     def stop(self, stop_option: str | None = None) -> None:
-        if self.enable:
-            self._stop(stop_option)
         if self._started:
+            # Also stops collecting the events of log_sparse
+            self._stop(stop_option)
             self._started = False
             if self.log_print:
                 self.restore_print()
@@ -422,12 +449,12 @@ class VizTracer(Tracer):
 
     def _start(self) -> None:
         # Only start the tracer, start() also sets up the tracing session
-        self.enable = True
         super().start()
+        self.enable = True
 
     def _stop(self, stop_option: str | None = None) -> None:
-        self.enable = False
         super().stop(stop_option)
+        self.enable = False
 
     def _get_pid(self) -> int:
         return self._fixed_pid or os.getpid()
@@ -435,6 +462,19 @@ class VizTracer(Tracer):
     def _get_process_name(self) -> str:
         return self.process_name or multiprocessing.current_process().name
 
+    @_control
+    def clear(self) -> None:
+        super().clear()
+
+    @_control
+    def load(self, pid: int, process_name: str) -> list[Any]:
+        return super().load(pid, process_name)
+
+    @_control
+    def dump(self, f: BinaryIO, pid: int, process_name: str) -> dict[str, Any]:
+        return super().dump(f, pid, process_name)
+
+    @_control
     def parse(self) -> int:
         # parse() is also performance sensitive. We could have a lot of entries
         # in buffer, so try not to add any overhead when parsing
@@ -481,6 +521,9 @@ class VizTracer(Tracer):
         file_info: bool | None = None,
         verbose: int | None = None,
     ) -> None:
+        # The buffer can only be read after the tracer stops
+        self.stop()
+
         if file_info is None:
             file_info = self.file_info
 
@@ -546,6 +589,7 @@ class VizTracer(Tracer):
                 )
                 rb.save(output_file=output_file, file_info=file_info)
 
+    @_control
     def save(
         self,
         output_file: str | None = None,
@@ -631,9 +675,14 @@ class VizTracer(Tracer):
         if enabled:
             self.start()
 
+    @_control
     def fork_save(self, output_file: str | None = None) -> multiprocessing.Process:
         if multiprocessing.get_start_method() != "fork":
             raise RuntimeError("fork_save is only supported in fork start method")
+
+        # Fork a stopped tracer. The threads writing to it don't exist in the
+        # child to finish
+        self.stop()
 
         # Fix the current pid so it won't give new pid when parsing
         self._fixed_pid = os.getpid()

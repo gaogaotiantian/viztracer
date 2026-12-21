@@ -60,6 +60,7 @@ extern PyMutex snaptrace_mutex;
 #define SNAPTRACE_IGNORE_FROZEN (1 << 7)
 #define SNAPTRACE_LOG_ASYNC (1 << 8)
 #define SNAPTRACE_TRACE_SELF (1 << 9)
+#define SNAPTRACE_LOG_ONLY (1 << 10)
 
 #define SET_FLAG(reg, flag) ((reg) |= (flag))
 #define UNSET_FLAG(reg, flag) ((reg) &= (~(flag)))
@@ -86,15 +87,16 @@ struct ThreadInfo {
     int paused;
     int curr_stack_depth;
     int ignore_stack_depth;
+    // With log_only, the calls are only traced below this depth, see
+    // tracer_log_only_enter(). 0 outside of @log_only
+    int log_only_depth;
     unsigned long tid;
     struct FunctionNode* stack_top;
     PyObject* curr_task;
     PyFrameObject* curr_task_frame;
     struct MetadataNode* metadata_node;
-#ifdef Py_GIL_DISABLED
-    // Non-zero while this thread is in a tracing callback, see stop_collecting()
-    int in_callback;
-#endif
+    // Non-zero while this thread writes trace data, see writer_enter()
+    int writing;
 };
 
 struct MetadataNode {
@@ -128,7 +130,32 @@ typedef struct {
     long buffer_tail_idx;
     int64_t sync_marker;
     struct MetadataNode* metadata_head;
+    // start() enabled the tracing callbacks, log_sparse doesn't
+    int tracing_calls;
 } TracerObject;
+
+static inline int
+is_collecting(TracerObject* self)
+{
+#ifdef Py_GIL_DISABLED
+    return _Py_atomic_load_int(&self->collecting);
+#else
+    return self->collecting;
+#endif
+}
+
+static inline void
+set_collecting(TracerObject* self, int collecting)
+{
+#ifdef Py_GIL_DISABLED
+    _Py_atomic_store_int(&self->collecting, collecting);
+#else
+    self->collecting = collecting;
+#endif
+}
+
+// Raise RuntimeError unless the buffer can be walked, see snaptrace.c
+int check_stopped(TracerObject* self);
 
 extern PyObject* threading_module;
 extern PyObject* json_module;

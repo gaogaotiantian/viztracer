@@ -16,6 +16,7 @@ VizTracer
                  log_print=False,\
                  log_gc=False,\
                  log_sparse=False,\
+                 log_only=False,\
                  log_async=False,\
                  log_torch=False,\
                  log_audit=None,\
@@ -217,6 +218,19 @@ VizTracer
 
         This option should be used when you are using inline tracing with ``@log_sparse``
 
+    .. py:attribute:: log_only
+        :type: bool
+        :value: False
+
+        Whether to only trace the calls in ``@log_only`` functions. It can't be set with
+        ``log_sparse``.
+
+        Setting it to ``True`` is equivalent to
+
+        .. code-block::
+
+            viztracer --log_only
+
     .. py:attribute:: log_async
         :type: bool
         :value: False
@@ -344,6 +358,8 @@ VizTracer
     .. py:method:: save(output_file=None, file_info=None, verbose=None)
 
         parse data and save report to ``output_file``. If ``output_file`` is ``None``, save to default path.
+        It stops tracing first. When VizTracer sends the report to a report server, for multiple processes,
+        it starts tracing again after saving.
     
     .. py:method:: start()
 
@@ -370,7 +386,7 @@ VizTracer
 
     .. py:method:: clear()
 
-        clear all the collected data
+        clear all the collected data. The tracer needs to be stopped
 
     .. py:method:: parse()
 
@@ -464,3 +480,27 @@ VizTracer
         Get the base time of the tracer. It's measured on every call, because on platforms
         where the timestamp clock is not adjusted by NTP, like macOS, it drifts by a few
         microseconds per second.
+
+
+Threads and tracer state
+------------------------
+
+VizTracer can be used from many threads, with these rules:
+
+* Code run by the tracer, like the ``__repr__`` of an argument or ``log_func_repr``, must not call
+  tracer APIs or block on other threads. Methods that control the tracer raise ``RuntimeError``
+  from this code. ``pause()``, ``resume()``, ``get_func_args()`` and the methods that add events,
+  like :py:meth:`add_instant`, do nothing. So a signal handler that controls the tracer, like the
+  ones ``install()`` sets, does nothing if the signal arrives while this code runs, and
+  ``log_gc`` misses the collections that run in it.
+* :py:meth:`clear`, ``load()``, ``dump()`` and ``reset_stack()`` need a stopped tracer.
+  :py:meth:`parse` and :py:meth:`save` stop it first. ``get_func_args()`` returns ``None`` while
+  stopped.
+* The settings, like ``max_stack_depth``, can't be changed while tracing.
+* Only one tracer can trace at a time in a process. Use ``viztracer.get_tracer()`` to log to it.
+* Methods that control the tracer, like :py:meth:`start`, :py:meth:`stop`, :py:meth:`save`,
+  :py:meth:`parse`, :py:meth:`clear`, ``load()`` and ``dump()``, raise ``RuntimeError`` when they
+  overlap with one in another thread, for any tracer.
+* With ``log_only``, a thread only traces the calls in its own ``@log_only`` functions.
+* Don't change the objects passed to the methods that add events until the report is written.
+* Forking from native code, or from code run by the tracer, is unsupported while tracing.

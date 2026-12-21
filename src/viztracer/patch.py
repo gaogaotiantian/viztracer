@@ -214,15 +214,25 @@ def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
         # We have to re-register exit handler here because multiprocessing clears it
         # We also want to reset the stack so it believes the current frame is the root
         tracer.register_exit()
-        tracer.clear()
-        tracer.reset_stack()
+        # The buffer can only be cleared, and the callback can only change the
+        # settings, while the tracer is stopped
+        tracer._stop()
+        try:
+            tracer.clear()
+            tracer.reset_stack()
 
-        tracer.connect_report_server()
+            tracer.connect_report_server()
 
-        if tracer._afterfork_cb:
-            tracer._afterfork_cb(
-                tracer, *tracer._afterfork_args, **tracer._afterfork_kwargs
-            )
+            if tracer._afterfork_cb:
+                tracer._afterfork_cb(
+                    tracer, *tracer._afterfork_args, **tracer._afterfork_kwargs
+                )
+        finally:
+            if tracer._started:
+                if tracer.log_sparse:
+                    tracer._start_sparse()
+                else:
+                    tracer._start()
 
     from multiprocessing.util import register_after_fork  # type: ignore
 

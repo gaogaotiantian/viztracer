@@ -678,6 +678,9 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OlO", kwlist, &file, &pid, &process_name)) {
         return NULL;
     }
+    if (check_stopped(self) < 0) {
+        return NULL;
+    }
     if (!PyUnicode_Check(process_name)) {
         PyErr_SetString(PyExc_TypeError, "process_name must be a string");
         return NULL;
