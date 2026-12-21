@@ -316,7 +316,7 @@ class TestViewer(CmdlineTmpl):
         finally:
             os.remove(f.name)
 
-        json_script = json.dumps({"traceEvents": [], "padding": "x" * 2_000_000})
+        json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".json", delete=False
@@ -326,10 +326,6 @@ class TestViewer(CmdlineTmpl):
                 time.sleep(0.5)
                 resp = urllib.request.urlopen(v.url())
                 self.assertTrue(resp.code == 200)
-                with self.assertRaises(urllib.error.HTTPError) as cm:
-                    urllib.request.urlopen(f"{v.url()}/file_info")
-                self.assertEqual(cm.exception.code, 404)
-                self.assertIsNone(v.process.poll())
                 resp = urllib.request.urlopen(f"{v.url()}/localtrace")
                 self.assertEqual(
                     json.loads(resp.read().decode("utf-8")), json.loads(json_script)

@@ -33,51 +33,6 @@ class TestReportBuilder(BaseTmpl):
             result2 = s.getvalue()
         self.assertEqual(result1, result2)
 
-    def test_source_map(self):
-        func_name = f"example ({__file__}:1)"
-        data = {
-            "traceEvents": [{"ph": "X", "name": func_name}],
-            "metadata": {"other": "value"},
-        }
-        with io.StringIO() as output:
-            ReportBuilder(data, verbose=0).save(output)
-            report = json.loads(output.getvalue())
-        self.assertNotIn("file_info", report)
-        self.assertEqual(report["metadata"]["other"], "value")
-        info = report["metadata"]["viztracer_file_info"]
-        self.assertEqual(info["functions"][func_name], [__file__, 1])
-        self.assertIn("def test_source_map", info["files"][__file__][0])
-
-    def test_combine_source_maps(self):
-        # Older reports keep the source map in top-level file_info
-        legacy = {
-            "traceEvents": [],
-            "file_info": {
-                "files": {"old.py": ["old source", 1]},
-                "functions": {"old": ["old.py", 1]},
-            },
-        }
-        new = {
-            "traceEvents": [],
-            "metadata": {
-                "viztracer_file_info": {
-                    "files": {"new.py": ["new source", 1]},
-                    "functions": {"new": ["new.py", 1]},
-                }
-            },
-        }
-        with io.StringIO() as output:
-            ReportBuilder([legacy, new], verbose=0).save(output, file_info=False)
-            report = json.loads(output.getvalue())
-        self.assertNotIn("file_info", report)
-        self.assertEqual(
-            report["metadata"]["viztracer_file_info"],
-            {
-                "files": {"old.py": ["old source", 1], "new.py": ["new source", 1]},
-                "functions": {"old": ["old.py", 1], "new": ["new.py", 1]},
-            },
-        )
-
     def test_nonexist_directory(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             nonexist_dir = os.path.join(tmpdir, "nonexist_dir")

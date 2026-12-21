@@ -157,7 +157,7 @@ function updateCodeSection() {
     resizeCodeSection();
 
     codeNode.innerHTML = "Unable to locate the source code";
-    var file_info = (json_data["metadata"] || {})["viztracer_file_info"] || json_data["file_info"];
+    var file_info = json_data["metadata"]["viztracer_file_info"];
     var file_data = file_info["functions"][funcName];
     if (file_data) {
       var file_name = file_data[0];

@@ -177,22 +177,13 @@ class ReportBuilder:
                 self.combined_json["viztracer_metadata"]["baseTimeNanoseconds"] = one[
                     "viztracer_metadata"
                 ]["baseTimeNanoseconds"]
-
-        # Source maps live in metadata.viztracer_file_info so Perfetto's trace
-        # processor keeps them. Reports from older versions use top-level file_info.
-        file_info: dict[str, dict] = {"files": {}, "functions": {}}
-        for one in self.jsons:
-            for info in (
-                one.pop("file_info", None),
-                one.get("metadata", {}).get("viztracer_file_info"),
-            ):
-                if info:
-                    file_info["files"].update(info["files"])
-                    file_info["functions"].update(info["functions"])
-        if file_info["files"] or file_info["functions"]:
-            self.combined_json.setdefault("metadata", {})["viztracer_file_info"] = (
-                file_info
-            )
+            info = one.get("metadata", {}).get("viztracer_file_info")
+            if info:
+                combined_info = self.combined_json.setdefault(
+                    "metadata", {}
+                ).setdefault("viztracer_file_info", {"files": {}, "functions": {}})
+                combined_info["files"].update(info["files"])
+                combined_info["functions"].update(info["functions"])
 
     def align_events(
         self, original_events: list[dict[str, Any]], sync_marker: float | None = None
