@@ -118,10 +118,16 @@ unicode_startswith(PyObject* s, const char* prefix, size_t prefix_len)
 // The writers fill the node after releasing the mutex. Another writer can
 // only take the same node if the whole buffer wraps during the fill, which
 // takes a tiny buffer and busy threads.
+//
+// When the buffer is full, the oldest node is dropped. Its references are
+// released after the mutex, as a dealloc can block and suspend the critical
+// section, and the next writer would take the node while it's cleared.
 static inline struct EventNode*
 get_next_node(TracerObject* self)
 {
     struct EventNode* node = NULL;
+    struct EventNode dropped;
+    int full = 0;
 
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
     node = self->buffer + self->buffer_tail_idx;
@@ -135,11 +141,19 @@ get_next_node(TracerObject* self)
         if (self->buffer_head_idx >= self->buffer_size) {
             self->buffer_head_idx = 0;
         }
-        clear_node(self->buffer + self->buffer_tail_idx);
+        struct EventNode* oldest = self->buffer + self->buffer_tail_idx;
+        dropped = *oldest;
+        // The next writer doesn't set every field of the node
+        memset(&oldest->data, 0, sizeof(oldest->data));
+        full = 1;
     } else {
         self->total_entries += 1;
     }
     SNAPTRACE_THREAD_PROTECT_END();
+
+    if (full) {
+        clear_node(&dropped);
+    }
 
     return node;
 }

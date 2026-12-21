@@ -879,6 +879,52 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             expected_stdout="done",
         )
 
+    @unittest.skipIf(
+        not sysconfig.get_config_var("Py_GIL_DISABLED"), "Only races without the GIL"
+    )
+    def test_threads_overflow_buffer(self):
+        # A writer that finds the buffer full drops the oldest node. Clearing it
+        # could suspend the critical section, and another writer took the node
+        # while it was cleared, which crashed parse()
+        script = textwrap.dedent("""
+            import threading
+            import time
+
+            from viztracer import VizTracer
+
+            tracer = VizTracer(tracer_entries=100000, verbose=0)
+            done = threading.Event()
+
+            def f():
+                pass
+
+            def worker():
+                while not done.is_set():
+                    f()
+                    tracer.log_instant("instant", {"n": 1})
+
+            threads = [threading.Thread(target=worker) for _ in range(3)]
+            tracer.start()
+            for t in threads:
+                t.start()
+            for _ in range(20):
+                time.sleep(0.1)
+                tracer.stop()
+                tracer.parse()
+                tracer.start()
+            tracer.stop()
+            done.set()
+            for t in threads:
+                t.join()
+            print("done")
+            """)
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
     @unittest.skipIf(sys.platform == "win32", "os.fork() is not available on Windows")
     def test_fork_while_threads_tracing(self):
         # Other threads can be in a tracing callback when the process forks.
