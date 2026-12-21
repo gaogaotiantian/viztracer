@@ -145,7 +145,7 @@ class VizTracer(Tracer):
                 self.report_endpoint = endpoint
 
         self._exiting = False
-        self._prev_sigterm_handler: Any = None
+        self._sigterm_received = False
         self._exit_finalizer: multiprocessing.util.Finalize | None = None
         if register_global:
             self.register_global()
@@ -704,40 +704,46 @@ class VizTracer(Tracer):
         if self._exit_finalizer is not None:
             # The trace is saved, don't save it again at exit
             self._exit_finalizer.cancel()
-        # The process is exiting after exit_routine(), keep the handler so it
-        # ignores the SIGTERM that a pool keeps sending to its workers
+        # register_exit() only replaces the default action. A SIGTERM after the
+        # trace is saved, e.g. one a pool keeps sending to its workers, then
+        # terminates the process like it does untraced
         if (
-            not self._exiting
-            and threading.current_thread() is threading.main_thread()
+            threading.current_thread() is threading.main_thread()
             and signal.getsignal(signal.SIGTERM) == self._sigterm_handler
         ):
-            # The previous handler is None if it was not set from Python
-            signal.signal(signal.SIGTERM, self._prev_sigterm_handler or signal.SIG_DFL)
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
     def _sigterm_handler(self, signum, frame) -> None:
-        # Exit through SystemExit so the trace can be saved.
-        # For multiprocessing.pool, it's possible we receive SIGTERM
-        # in util._exit_function(), but before tracer.exit_routine()
-        # executes. In this case, we can just let the exit finish
-        # Pool re-sends SIGTERM, so it can also arrive after exit_routine().
-        # In a forked child, SystemExit raised then could skip os._exit()
-        # and run the parent's code
+        # Exit through SystemExit so the trace can be saved, exit_routine()
+        # then terminates the process by SIGTERM.
+        # If the process is already exiting, e.g. a pool worker receives
+        # SIGTERM in util._exit_function() or while saving, let the exit
+        # finish. In a forked child, SystemExit raised then could skip
+        # os._exit() and run the parent's code
+        self._sigterm_received = True
         exit_funcs = (self.exit_routine, multiprocessing.util._exit_function)  # type: ignore[attr-defined]
         if not self._exiting and not frame_stack_has_func(frame, exit_funcs):
+            # Save the trace before the interpreter waits for the non-daemon
+            # threads. Not every exit path runs the exit finalizer before that,
+            # e.g. multiprocessing children on 3.14+
+            try:
+                threading._register_atexit(self._exit_finalizer)  # type: ignore[attr-defined]
+            except RuntimeError:  # pragma: no cover
+                # The interpreter is shutting down, the finalizer runs at exit
+                pass
             sys.exit(0)
 
     def register_exit(self) -> None:
         # Save the trace when the process exits, including on SIGTERM.
         # The CLI and the child processes we trace call this.
         self.cwd = os.getcwd()
-        # signal.signal() only works on the main thread
+        # signal.signal() only works on the main thread. Keep SIG_IGN or a
+        # handler that is already set, so SIGTERM works like it does untraced
         if (
             threading.current_thread() is threading.main_thread()
-            and signal.getsignal(signal.SIGTERM) != self._sigterm_handler
+            and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
         ):
-            self._prev_sigterm_handler = signal.signal(
-                signal.SIGTERM, self._sigterm_handler
-            )
+            signal.signal(signal.SIGTERM, self._sigterm_handler)
         prev_finalizer = self._exit_finalizer
         self._exit_finalizer = multiprocessing.util.Finalize(
             self, self.exit_routine, exitpriority=-1
@@ -763,6 +769,16 @@ class VizTracer(Tracer):
                     self.save()
             finally:
                 self.terminate()
+            # Coverage can't record a process that dies by SIGTERM
+            if (  # pragma: no cover
+                self._sigterm_received
+                and threading.current_thread() is threading.main_thread()
+            ):
+                # The trace of a SIGTERM is saved. Die by SIGTERM like the
+                # untraced program would, with the same exit status, instead of
+                # waiting for the non-daemon threads on shutdown.
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                os.kill(os.getpid(), signal.SIGTERM)
 
     def enable_thread_tracing(self) -> None:
         if sys.version_info < (3, 12):

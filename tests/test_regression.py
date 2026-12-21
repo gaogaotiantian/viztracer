@@ -192,21 +192,49 @@ class TestIssue21(CmdlineTmpl):
 class TestTermCaught(CmdlineTmpl):
     @unittest.skipIf(sys.platform == "win32", "windows does not have graceful term")
     def test_term(self):
+        # The trace is saved, then the process dies by SIGTERM like plain
+        # python, without waiting for the non-daemon thread. SIGTERM arrives
+        # in the main thread's sleep, or after it returned
         script = textwrap.dedent("""
+            import threading
             import time
-            a = []
-            a.append(1)
-            print("ready", flush=True)
-            for i in range(10):
-                time.sleep(1)
-        """)
 
-        self.template(
-            ["viztracer", "-o", "term.json", "cmdline_test.py"],
-            expected_output_file="term.json",
-            script=script,
-            send_sig=(signal.SIGTERM, "ready"),
+
+            def loop():
+                while True:
+                    time.sleep(0.1)
+
+
+            threading.Thread(target=loop).start()
+            print("ready", flush=True)
+        """)
+        inline_script = (
+            textwrap.dedent("""
+                from viztracer import VizTracer
+                tracer = VizTracer(output_file="term.json", verbose=0)
+                tracer.register_exit()
+                tracer.start()
+            """)
+            + script
         )
+        cmdline = ["viztracer", "-o", "term.json", "cmdline_test.py"]
+        inline = [sys.executable, "cmdline_test.py"]
+        for cmd, code, main_returned in (
+            (cmdline, script, False),
+            (inline, inline_script, False),
+            (cmdline, script, True),
+            (inline, inline_script, True),
+        ):
+            with self.subTest(cmd=cmd[0], main_returned=main_returned):
+                result = self.template(
+                    cmd,
+                    expected_output_file="term.json",
+                    script=code if main_returned else code + "time.sleep(60)\n",
+                    send_sig=(signal.SIGTERM, "ready"),
+                    success=False,
+                    check_func=lambda data: self.assertIn("traceEvents", data),
+                )
+                self.assertEqual(result.returncode, -signal.SIGTERM)
 
 
 class TestIssue42(BaseTmpl):

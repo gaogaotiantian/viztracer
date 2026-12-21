@@ -60,3 +60,18 @@ class TestUtil(BaseTmpl):
         # Windows pid starts from 4
         if sys.platform == "win32":
             self.assertFalse(pid_exists(2))
+
+    def test_frame_stack_has_func(self):
+        frame_stack_has_func = viztracer.util.frame_stack_has_func
+
+        def outer():
+            return inner()
+
+        def inner():
+            frame = sys._getframe()
+            return (
+                frame_stack_has_func(frame, (outer,)),
+                frame_stack_has_func(frame, (viztracer.util.size_fmt,)),
+            )
+
+        self.assertEqual(outer(), (True, False))

@@ -883,20 +883,23 @@ class TestMultiprocessing(CmdlineTmpl):
             tracer.exit_routine()
             # Pool can send SIGTERM again after the worker saved its trace
             os.kill(os.getpid(), signal.SIGTERM)
-            print("survived")
         """)
 
-        self.template(
+        # After the trace is saved, SIGTERM terminates the process by default
+        result = self.template(
             [sys.executable, "cmdline_test.py"],
             expected_output_file="result.json",
             script=script,
-            expected_stdout="survived",
+            success=False,
+            check_func=lambda data: self.assertIn("traceEvents", data),
         )
+        self.assertEqual(result.returncode, -signal.SIGTERM)
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_sigterm_in_exit_function(self):
         # A SIGTERM during multiprocessing's exit hook should let it finish
-        # and save the trace, not exit before viztracer's finalizer runs
+        # and save the trace, not exit before viztracer's finalizer runs.
+        # Then the process dies by SIGTERM
         script = textwrap.dedent("""
             import os
             import signal
@@ -906,11 +909,53 @@ class TestMultiprocessing(CmdlineTmpl):
             Finalize(None, os.kill, args=(os.getpid(), signal.SIGTERM), exitpriority=0)
         """)
 
-        self.template(
+        result = self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
             script=script,
+            success=False,
+            check_func=lambda data: self.assertIn("traceEvents", data),
         )
+        self.assertEqual(result.returncode, -signal.SIGTERM)
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_sigterm_handler_kept(self):
+        for handler, expected in (
+            ("signal.SIG_IGN", "alive"),
+            ("lambda signum, frame: sys.exit(3)", "exitcode 3"),
+        ):
+            with self.subTest(handler=handler):
+                script = textwrap.dedent(f"""
+                    import multiprocessing
+                    import signal
+                    import sys
+                    import time
+
+
+                    def child(ready):
+                        ready.set()
+                        time.sleep(60)
+
+
+                    if __name__ == "__main__":
+                        # A worker keeps the SIGTERM handler set before it started, like untraced
+                        signal.signal(signal.SIGTERM, {handler})
+                        ready = multiprocessing.Event()
+                        p = multiprocessing.get_context("fork").Process(target=child, args=(ready,))
+                        p.start()
+                        ready.wait()
+                        p.terminate()
+                        p.join(1)
+                        print("alive" if p.is_alive() else f"exitcode {{p.exitcode}}", flush=True)
+                        p.kill()
+                """)
+
+                self.template(
+                    ["viztracer", "-o", "result.json", "cmdline_test.py"],
+                    expected_output_file="result.json",
+                    script=script,
+                    expected_stdout=expected,
+                )
 
     def test_multiprosessing_stack_depth(self):
         script = textwrap.dedent("""
