@@ -169,6 +169,15 @@ class TestReportBuilder(BaseTmpl):
                     10,
                 )
 
+            rb = ReportBuilder([empty_file, file_path1], verbose=0, align=True)
+            with io.StringIO() as s:
+                rb.save(output_file=s)
+                data = json.loads(s.getvalue())
+                self.assertEqual(
+                    len([e for e in data["traceEvents"] if e["name"] == "list.append"]),
+                    10,
+                )
+
 
 class TestReportBuilderCmdline(CmdlineTmpl):
     @package_matrix(

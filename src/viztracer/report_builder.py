@@ -195,7 +195,9 @@ class ReportBuilder:
         This function will change the timestamp in place, and return the original list
         """
         if sync_marker is None:
-            offset_ts = min((event["ts"] for event in original_events if "ts" in event))
+            offset_ts = min(
+                (event["ts"] for event in original_events if "ts" in event), default=0
+            )
         else:
             offset_ts = sync_marker
 
