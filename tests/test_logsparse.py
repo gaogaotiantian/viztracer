@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import functools
+import json
 import multiprocessing
 import os
 import sys
@@ -58,13 +59,36 @@ class TestLogSparse(CmdlineTmpl):
         self.assertEqual(function_names, target)
 
     def test_basic(self):
-        self.template(
-            ["viztracer", "-o", "result.json", "--log_sparse", "cmdline_test.py"],
-            script=self.script_basic,
-            expected_output_file="result.json",
-            expected_entries=1,
-            check_func=functools.partial(self.check_func, target=["f"]),
-        )
+        def check_report(data):
+            self.check_func(data, target=["f"])
+            info = data["metadata"]["viztracer_file_info"]
+            name = next(e["name"] for e in data["traceEvents"] if e["ph"] == "X")
+            path, lineno = info["functions"][name]
+            self.assertIn("def f():", info["files"][path][0])
+            self.assertGreater(lineno, 0)
+            with open("result.json", encoding="utf-8") as f:
+                pairs = json.load(f, object_pairs_hook=list)
+            metadata = [value for key, value in pairs if key == "metadata"]
+            self.assertEqual(len(metadata), 1)
+            self.assertEqual(
+                sum(key == "viztracer_file_info" for key, _ in metadata[0]), 1
+            )
+
+        for extra in ([], ["--ignore_multiprocess"]):
+            self.template(
+                [
+                    "viztracer",
+                    "-o",
+                    "result.json",
+                    "--log_sparse",
+                    *extra,
+                    "cmdline_test.py",
+                ],
+                script=self.script_basic,
+                expected_output_file="result.json",
+                expected_entries=1,
+                check_func=check_report,
+            )
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             script=self.script_basic,

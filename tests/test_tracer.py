@@ -2,14 +2,17 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import asyncio
+import copy
 import gzip
 import io
 import json
 import os
 import tempfile
 import time
+from unittest.mock import patch
 
-from viztracer import VizTracer, ignore_function
+from viztracer import VizTracer, __version__, ignore_function
+from viztracer.report_builder import ReportBuilder
 
 from .base_tmpl import BaseTmpl
 
@@ -56,6 +59,99 @@ class TestTracer(BaseTmpl):
                 self.assertFunctionInEvents(data, "foo")
                 self.assertFunctionInEvents(data, 'odd"é\n.append')
 
+    def test_saved_report_matches_builder(self):
+        missing_source = compile("def missing(): pass\nmissing()", "<missing>", "exec")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for parsed in (False, True):
+                for file_info in (False, True):
+                    for suffix in (".json", ".json.gz"):
+                        with self.subTest(
+                            parsed=parsed, file_info=file_info, suffix=suffix
+                        ):
+                            tracer = VizTracer(tracer_entries=20, verbose=0)
+                            tracer.start()
+                            fib(7)
+                            exec(missing_source, {})
+                            tracer.add_raw(
+                                {"ph": "X", "name": "unknown", "ts": 1, "dur": 1}
+                            )
+                            tracer.add_instant("é\ud800")
+                            tracer.set_sync_marker()
+                            tracer.stop()
+                            if parsed:
+                                tracer.parse()
+                                tracer.data["metadata"]["custom"] = {"label": "é\ud800"}
+                                if suffix == ".json.gz":
+                                    tracer.data["metadata"]["viztracer_file_info"] = {
+                                        "files": {"old.py": ["old\n", 1]},
+                                        "functions": {"old (old.py:1)": ["old.py", 1]},
+                                    }
+                                metadata = copy.deepcopy(tracer.data["metadata"])
+                            else:
+                                metadata = {
+                                    "viztracer_version": __version__,
+                                    "viztracer_overflow": True,
+                                    "viztracer_sync_marker": tracer.get_sync_marker(),
+                                }
+                            path = os.path.join(tmpdir, "report" + suffix)
+                            tracer.save(path, file_info=file_info)
+                            opener = gzip.open if suffix.endswith(".gz") else open
+                            with opener(path, "rt", encoding="utf-8") as f:
+                                report = json.load(f)
+                            if parsed:
+                                self.assertEqual(tracer.data["metadata"], metadata)
+                                self.assertEqual(
+                                    report["metadata"]["custom"], metadata["custom"]
+                                )
+                                if file_info and suffix == ".json.gz":
+                                    # Saving with file info replaces the old source map
+                                    metadata["viztracer_file_info"] = {
+                                        "files": {},
+                                        "functions": {},
+                                    }
+                            expected = {
+                                "traceEvents": copy.deepcopy(report["traceEvents"]),
+                                "metadata": metadata,
+                            }
+                            builder = ReportBuilder(
+                                expected,
+                                verbose=0,
+                                base_time=report["metadata"]["viztracer_base_time_ns"],
+                            )
+                            builder.prepare_json(file_info=file_info)
+                            self.assertEqual(report, builder.combined_json)
+                            self.assertEqual(list(report), list(builder.combined_json))
+                            self.assertEqual(
+                                list(report["metadata"]),
+                                list(builder.combined_json["metadata"]),
+                            )
+                            self.assertTrue(report["metadata"]["viztracer_overflow"])
+                            if file_info:
+                                self.assertNotIn(
+                                    "<missing>",
+                                    report["metadata"]["viztracer_file_info"]["files"],
+                                )
+
+    def test_socket_save_leaves_file_info_to_server(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "socket.json")
+            tracer = VizTracer(ignore_multiprocess=False, verbose=0, output_file=path)
+            tracer.start()
+            fib(5)
+            tracer.stop()
+            with patch.object(
+                ReportBuilder,
+                "get_source_from_filename",
+                side_effect=AssertionError("source read in child"),
+            ):
+                tracer.save(file_info=True)
+            with open(path, encoding="utf-8") as f:
+                report = json.load(f)
+            self.assertIn(
+                fib.__code__.co_filename,
+                report["metadata"]["viztracer_file_info"]["files"],
+            )
+
     def test_dump_fileobj(self):
         # dump() writes the buffer of a stopped tracer that has not been
         # parsed, so drive the tracer directly instead of using self.trace()
@@ -68,7 +164,11 @@ class TestTracer(BaseTmpl):
         tracer = VizTracer(verbose=0)
 
         tracer.start()
+        tracer.add_raw({"ph": "X", "name": name, "ts": 1, "dur": 1})
+        tracer.add_raw({"ph": "X", "name": "synthetic", "ts": 1, "dur": 1})
         foo()
+        tracer.add_raw({"ph": "X", "name": name, "ts": 1, "dur": 1})
+        tracer.add_raw({"ph": "i", "name": "instant", "ts": 1})
         tracer.stop()
         buf = io.BytesIO()
         result = tracer.dump(buf, os.getpid(), "custom process")
@@ -84,9 +184,9 @@ class TestTracer(BaseTmpl):
         )
         self.assertFalse(result["overflow"])
         foo_events = [e for e in events if e["name"] == name]
-        self.assertEqual(len(foo_events), 1)
-        self.assertEqual(foo_events[0]["ph"], "X")
-        self.assertEqual(result["functions"], functions)
+        self.assertEqual(len(foo_events), 3)
+        self.assertTrue(all(event["ph"] == "X" for event in foo_events))
+        self.assertEqual(result["functions"], {**functions, "synthetic": None})
 
         # dump() accepts any binary writable object, e.g. a gzip file
         tracer.start()

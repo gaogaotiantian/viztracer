@@ -547,7 +547,6 @@ class VizUI:
             "log_audit": options.log_audit,
             "log_torch": options.log_torch,
             "pid_suffix": options.pid_suffix,
-            "file_info": False,
             "register_global": True,
             "report_endpoint": options.report_endpoint,
             "plugins": options.plugins,

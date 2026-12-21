@@ -79,6 +79,9 @@ class TestReportBuilder(BaseTmpl):
             _ = ReportBuilder(["/nosuchfile"])
             _ = ReportBuilder(["/nosuchfile1", "nosuchfile2"])
 
+        with self.assertRaisesRegex(Exception, "Only html, json and gz"):
+            ReportBuilder({"traceEvents": []}).save("result.invalid")
+
         with tempfile.TemporaryDirectory() as tmpdir, chdir(tmpdir):
             with self.assertRaises(ValueError):
                 rb = ReportBuilder([])

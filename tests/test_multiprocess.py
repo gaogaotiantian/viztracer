@@ -81,6 +81,20 @@ class TestSubprocess(CmdlineTmpl):
             for entry in data["traceEvents"]:
                 pids.add(entry["pid"])
             self.assertEqual(len(pids), 4)
+            info = data["metadata"]["viztracer_file_info"]
+            child_files = [path for path in info["files"] if path.endswith("child.py")]
+            self.assertEqual(len(child_files), 1)
+            self.assertIn("def fib(n):", info["files"][child_files[0]][0])
+            self.assertTrue(
+                any(loc[0] == child_files[0] for loc in info["functions"].values())
+            )
+            with open("result.json", encoding="utf-8") as f:
+                pairs = json.load(f, object_pairs_hook=list)
+            metadata = [value for key, value in pairs if key == "metadata"]
+            self.assertEqual(len(metadata), 1)
+            self.assertEqual(
+                sum(key == "viztracer_file_info" for key, _ in metadata[0]), 1
+            )
 
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],

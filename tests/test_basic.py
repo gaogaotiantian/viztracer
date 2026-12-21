@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import builtins
+import gzip
 import json
 import multiprocessing
 import os
@@ -186,6 +187,9 @@ class TestVizTracerBasic(BaseTmpl):
                 tracer.stop()
                 tracer.save(path)
                 self.assertFileExists(path)
+                if path.endswith(".gz"):
+                    with gzip.open(path, "rt", encoding="utf-8") as f:
+                        self.assertIn("traceEvents", json.load(f))
 
     def test_save_report(self):
         tracer = VizTracer(tracer_entries=10)
@@ -427,28 +431,37 @@ class TestDecorator(BaseTmpl):
             fib(1)
         self.assertEventNumber(tracer.data, 1)
 
-        for decorator in (log_sparse, log_only):
-            with self.subTest(decorator=decorator.__name__):
+        for decorator, options in (
+            (log_sparse, {"log_sparse": True}),
+            (log_only, {"log_sparse": True}),
+            (log_only, {"log_only": True}),
+        ):
+            with self.subTest(decorator=decorator.__name__, options=options):
 
                 @decorator(dynamic_tracer_check=True)
                 def sparse(fail):
                     if fail:
                         raise ValueError
 
-                with self.trace(log_sparse=True) as tracer:
-                    with self.assertRaises(ValueError):
-                        sparse(True)
-                    sparse(False)
-                    fib(1)
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    path = os.path.join(tmpdir, "sparse.json")
+                    with VizTracer(verbose=0, output_file=path, **options):
+                        with self.assertRaises(ValueError):
+                            sparse(True)
+                        sparse(False)
+                        fib(1)
+                    with open(path, encoding="utf-8") as f:
+                        report = json.load(f)
                 # Both sparse calls are logged and fib() is not
-                self.assertEqual(
-                    [
-                        "sparse" in e["name"]
-                        for e in tracer.data["traceEvents"]
-                        if e["ph"] == "X"
-                    ],
-                    [True, True],
-                )
+                names = [e["name"] for e in report["traceEvents"] if e["ph"] == "X"]
+                self.assertEqual(["sparse" in name for name in names], [True, True])
+                code = sparse.__wrapped__.__code__
+                info = report["metadata"]["viztracer_file_info"]
+                for name in names:
+                    self.assertEqual(
+                        info["functions"][name], [code.co_filename, code.co_firstlineno]
+                    )
+                self.assertIn(code.co_filename, info["files"])
 
         with tempfile.TemporaryDirectory() as tmp_dir:
 
