@@ -135,6 +135,9 @@ def patch_subprocess(viz_args: list[str]) -> None:
                 cmd_args = []
             if cmd_args and "python" in os.path.basename(cmd_args[0]):
                 new_args = build_command(cmd_args)
+            elif cmd_args and os.path.basename(cmd_args[0]) == "viztracer":
+                # Like `python -m viztracer`, the viztracer script traces itself
+                new_args = None
             elif cmd_args and is_python_entry(cmd_args[0]):
                 new_args = [
                     "python",

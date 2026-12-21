@@ -204,6 +204,27 @@ class TestSubprocess(CmdlineTmpl):
                 check_func=check_func,
             )
 
+    def test_viztracer_entry(self):
+        script = textwrap.dedent("""
+            import subprocess
+            import sys
+            subprocess.run(["viztracer", "-o", sys.argv[1], "child.py"], check=True)
+        """)
+
+        def check_func(data):
+            pids = {entry["pid"] for entry in data["traceEvents"]}
+            self.assertEqual(len(pids), 1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, "result.json")
+            child_output_path = os.path.join(tmpdir, "child.json")
+            self.template(
+                ["viztracer", "-o", output_path, "cmdline_test.py", child_output_path],
+                expected_output_file=[output_path, child_output_path],
+                script=script,
+                check_func=check_func,
+            )
+
     def test_subprocess_shell_true(self):
         script = textwrap.dedent("""
             import os
