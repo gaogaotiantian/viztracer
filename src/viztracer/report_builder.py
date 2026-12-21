@@ -163,7 +163,7 @@ class ReportBuilder:
             for one in self.jsons:
                 self.align_events(
                     one["traceEvents"],
-                    one["viztracer_metadata"].get("sync_marker", None),
+                    one.get("viztracer_metadata", {}).get("sync_marker", None),
                 )
         self.combined_json = self.jsons[0]
         if "viztracer_metadata" not in self.combined_json:
@@ -197,7 +197,9 @@ class ReportBuilder:
         This function will change the timestamp in place, and return the original list
         """
         if sync_marker is None:
-            offset_ts = min((event["ts"] for event in original_events if "ts" in event))
+            offset_ts = min(
+                (event["ts"] for event in original_events if "ts" in event), default=0
+            )
         else:
             offset_ts = sync_marker
 
