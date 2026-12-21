@@ -156,6 +156,11 @@ VizTracer will generate a ``result.json`` by default, which could be opened with
 
     vizviewer result.json
 
+For older reports with source information in the top-level ``file_info`` field,
+re-combine the report to make that information available in the current viewer::
+
+    viztracer --combine old_report.json -o updated_report.json
+
 You can also display all the files in a directory and open the reports in browser too. This is helpful
 when you have many files in one directory and want to check some or all of them.
 

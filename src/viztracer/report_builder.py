@@ -177,15 +177,22 @@ class ReportBuilder:
                 self.combined_json["viztracer_metadata"]["baseTimeNanoseconds"] = one[
                     "viztracer_metadata"
                 ]["baseTimeNanoseconds"]
-            if "file_info" in one:
-                if "file_info" not in self.combined_json:
-                    self.combined_json["file_info"] = {"files": {}, "functions": {}}
-                self.combined_json["file_info"]["files"].update(
-                    one["file_info"]["files"]
-                )
-                self.combined_json["file_info"]["functions"].update(
-                    one["file_info"]["functions"]
-                )
+
+        # Source maps live in metadata.viztracer_file_info so Perfetto's trace
+        # processor keeps them. Reports from older versions use top-level file_info.
+        file_info: dict[str, dict] = {"files": {}, "functions": {}}
+        for one in self.jsons:
+            for info in (
+                one.pop("file_info", None),
+                one.get("metadata", {}).get("viztracer_file_info"),
+            ):
+                if info:
+                    file_info["files"].update(info["files"])
+                    file_info["functions"].update(info["functions"])
+        if file_info["files"] or file_info["functions"]:
+            self.combined_json.setdefault("metadata", {})["viztracer_file_info"] = (
+                file_info
+            )
 
     def align_events(
         self, original_events: list[dict[str, Any]], sync_marker: float | None = None
@@ -232,11 +239,13 @@ class ReportBuilder:
             )
 
         if file_info:
-            if "file_info" not in self.combined_json:
-                self.combined_json["file_info"] = {"files": {}, "functions": {}}
+            metadata = self.combined_json.setdefault("metadata", {})
+            info = metadata.setdefault(
+                "viztracer_file_info", {"files": {}, "functions": {}}
+            )
             pattern = re.compile(r".*\((.*):([0-9]*)\)")
-            file_dict = self.combined_json["file_info"]["files"]
-            func_dict = self.combined_json["file_info"]["functions"]
+            file_dict = info["files"]
+            func_dict = info["functions"]
             for event in self.combined_json["traceEvents"]:
                 if event["ph"] == "X":
                     if event["name"] not in func_dict:

@@ -469,9 +469,17 @@ class TestCommandLineBasic(CmdlineTmpl):
         script = "import calendar"
 
         def check_func(data):
-            self.assertIn("<frozen importlib._bootstrap>", data["file_info"]["files"])
+            self.assertIn(
+                "<frozen importlib._bootstrap>",
+                data["metadata"]["viztracer_file_info"]["files"],
+            )
             self.assertGreater(
-                len(data["file_info"]["files"]["<frozen importlib._bootstrap>"]), 0
+                len(
+                    data["metadata"]["viztracer_file_info"]["files"][
+                        "<frozen importlib._bootstrap>"
+                    ]
+                ),
+                0,
             )
 
         self.template(
