@@ -283,7 +283,8 @@ VizTracer
         :type: bool
         :value: False
 
-        Whether save the file_info in the report.
+        Whether to save source information in the report under
+        ``metadata.viztracer_file_info``.
     
     .. py:attribute:: register_global
         :type: bool

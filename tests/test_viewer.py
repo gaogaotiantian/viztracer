@@ -179,7 +179,7 @@ class TestViewer(CmdlineTmpl):
 
     @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
     def test_custom_port(self):
-        json_script = '{"file_info": {}, "traceEvents": []}'
+        json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".json", delete=False
@@ -189,8 +189,6 @@ class TestViewer(CmdlineTmpl):
                 time.sleep(0.5)
                 resp = urllib.request.urlopen(v.url())
                 self.assertTrue(resp.code == 200)
-                resp = urllib.request.urlopen(f"{v.url()}/file_info")
-                self.assertEqual(json.loads(resp.read().decode("utf-8")), {})
                 resp = urllib.request.urlopen(f"{v.url()}/localtrace")
                 self.assertEqual(
                     json.loads(resp.read().decode("utf-8")), json.loads(json_script)
@@ -200,7 +198,8 @@ class TestViewer(CmdlineTmpl):
 
     @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
     def test_json(self):
-        json_script = '{"file_info": {}, "traceEvents": []}'
+        # The server streams the trace without parsing it first.
+        json_script = '{"traceEvents": ['
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".json", delete=False
@@ -210,18 +209,14 @@ class TestViewer(CmdlineTmpl):
                 time.sleep(0.5)
                 resp = urllib.request.urlopen(v.url())
                 self.assertTrue(resp.code == 200)
-                resp = urllib.request.urlopen(f"{v.url()}/file_info")
-                self.assertEqual(json.loads(resp.read().decode("utf-8")), {})
                 resp = urllib.request.urlopen(f"{v.url()}/localtrace")
-                self.assertEqual(
-                    json.loads(resp.read().decode("utf-8")), json.loads(json_script)
-                )
+                self.assertEqual(resp.read().decode("utf-8"), json_script)
         finally:
             os.remove(f.name)
 
     @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
     def test_gz(self):
-        json_script = '{"file_info": {}, "traceEvents": []}'
+        json_script = '{"traceEvents": []}'
         with tempfile.TemporaryDirectory() as tmpdir:
             filename = os.path.join(tmpdir, "test.json.gz")
             with gzip.open(filename, "wt") as f:
@@ -230,8 +225,6 @@ class TestViewer(CmdlineTmpl):
                 time.sleep(0.5)
                 resp = urllib.request.urlopen(v.url())
                 self.assertTrue(resp.code == 200)
-                resp = urllib.request.urlopen(f"{v.url()}/file_info")
-                self.assertEqual(json.loads(resp.read().decode("utf-8")), {})
                 resp = urllib.request.urlopen(f"{v.url()}/localtrace")
                 self.assertEqual(
                     json.loads(gzip.decompress(resp.read()).decode("utf-8")),
@@ -255,7 +248,7 @@ class TestViewer(CmdlineTmpl):
 
     @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
     def test_use_external_processor(self):
-        json_script = '{"file_info": {}, "traceEvents": []}'
+        json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".json", delete=False
@@ -290,7 +283,7 @@ class TestViewer(CmdlineTmpl):
 
     @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
     def test_port_in_use_error(self):
-        json_script = '{"file_info": {}, "traceEvents": []}'
+        json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".json", delete=False
@@ -323,7 +316,7 @@ class TestViewer(CmdlineTmpl):
         finally:
             os.remove(f.name)
 
-        json_script = '{"file_info": {}, "traceEvents": []}'
+        json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".json", delete=False
@@ -337,14 +330,16 @@ class TestViewer(CmdlineTmpl):
                 self.assertEqual(
                     json.loads(resp.read().decode("utf-8")), json.loads(json_script)
                 )
-                resp = urllib.request.urlopen(f"{v.url()}/file_info")
-                self.assertEqual(json.loads(resp.read().decode("utf-8")), {})
-                v.wait()
+                resp = urllib.request.urlopen(v.url())
+                self.assertEqual(resp.code, 200)
+                resp.read()
+                v.wait(timeout=5)
+                self.assertEqual(v.process.returncode, 0)
         finally:
             os.remove(f.name)
 
     def test_once_timeout(self):
-        json_script = '{"file_info": {}, "traceEvents": []}'
+        json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".json", delete=False
@@ -389,7 +384,7 @@ class TestViewer(CmdlineTmpl):
             os.remove(f.name)
 
     def test_vizviewer_info(self):
-        json_script = '{"file_info": {}, "traceEvents": []}'
+        json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", suffix=".json", delete=False

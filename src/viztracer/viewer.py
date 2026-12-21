@@ -5,7 +5,6 @@ import argparse
 import atexit
 import contextlib
 import functools
-import gzip
 import html
 import http.server
 import io
@@ -76,14 +75,6 @@ class PerfettoHandler(HttpHandler):
             self.end_headers()
             self.wfile.write(json.dumps(info).encode("utf-8"))
             self.wfile.flush()
-        elif self.path.endswith("file_info"):
-            self.send_response(200)
-            self.send_header("Content-type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(self.server_thread.file_info).encode("utf-8"))
-            self.wfile.flush()
-            # Since v1.1, file_info is the last request from the frontend
-            self.server.trace_served = True
         elif self.path.endswith("localtrace"):
             # self.directory is used after 3.8
             # os.getcwd() is used on 3.6
@@ -91,7 +82,8 @@ class PerfettoHandler(HttpHandler):
             with chdir_temp(self.directory):
                 filename = os.path.basename(self.server_thread.path)
                 self.path = f"/{urllib.parse.quote(filename, errors='surrogatepass')}"
-                return super().do_GET()
+                super().do_GET()
+                self.server.trace_served = True
         else:
             self.directory = os.path.join(os.path.dirname(__file__), "web_dist")
             with chdir_temp(self.directory):
@@ -108,8 +100,8 @@ class HtmlHandler(HttpHandler):
         with chdir_temp(self.directory):
             filename = os.path.basename(self.server_thread.path)
             self.path = f"/{urllib.parse.quote(filename, errors='surrogatepass')}"
+            super().do_GET()
             self.server.trace_served = True
-            return super().do_GET()
 
 
 class DirectoryHandler(HttpHandler):
@@ -268,8 +260,11 @@ class ExternalProcessorProcess:
 
 
 class VizViewerTCPServer(socketserver.TCPServer):
+    timed_out = False
+
     def handle_timeout(self) -> None:
         self.trace_served = True
+        self.timed_out = True
         return super().handle_timeout()
 
 
@@ -292,7 +287,6 @@ class ServerThread(threading.Thread):
         self.use_external_procesor = use_external_processor
         self.externel_processor_process: ExternalProcessorProcess | None = None
         self.fg_data: list[dict[str, Any]] | None = None
-        self.file_info = None
         self.httpd: VizViewerTCPServer | None = None
         self.last_active = time.time()
         self.retcode: int | None = None
@@ -316,20 +310,10 @@ class ServerThread(threading.Thread):
 
         Handler: Callable[..., HttpHandler]
         if filename.endswith("json") or filename.endswith("gz"):
-            trace_data = None
             if self.use_external_procesor:
                 Handler = functools.partial(ExternalProcessorHandler, self)
                 self.externel_processor_process = ExternalProcessorProcess(self.path)
             else:
-                if filename.endswith("gz"):
-                    with gzip.open(
-                        self.path, "rt", encoding="utf-8", errors="ignore"
-                    ) as f:
-                        trace_data = json.load(f)
-                else:
-                    with open(self.path, encoding="utf-8", errors="ignore") as f:
-                        trace_data = json.load(f)
-                self.file_info = trace_data.get("file_info", {})
                 Handler = functools.partial(PerfettoHandler, self)
         elif filename.endswith("html"):
             Handler = functools.partial(HtmlHandler, self)
@@ -353,6 +337,10 @@ class ServerThread(threading.Thread):
             if self.once:
                 self.httpd.timeout = self.timeout
                 while not self.httpd.__dict__.get("trace_served", False):
+                    self.httpd.handle_request()
+                # Allow the frontend to fetch late assets before shutting down.
+                self.httpd.timeout = 1
+                while not self.httpd.timed_out:
                     self.httpd.handle_request()
             else:
                 self.httpd.serve_forever()

@@ -177,15 +177,13 @@ class ReportBuilder:
                 self.combined_json["viztracer_metadata"]["baseTimeNanoseconds"] = one[
                     "viztracer_metadata"
                 ]["baseTimeNanoseconds"]
-            if "file_info" in one:
-                if "file_info" not in self.combined_json:
-                    self.combined_json["file_info"] = {"files": {}, "functions": {}}
-                self.combined_json["file_info"]["files"].update(
-                    one["file_info"]["files"]
-                )
-                self.combined_json["file_info"]["functions"].update(
-                    one["file_info"]["functions"]
-                )
+            info = one.get("metadata", {}).get("viztracer_file_info")
+            if info:
+                combined_info = self.combined_json.setdefault(
+                    "metadata", {}
+                ).setdefault("viztracer_file_info", {"files": {}, "functions": {}})
+                combined_info["files"].update(info["files"])
+                combined_info["functions"].update(info["functions"])
 
     def align_events(
         self, original_events: list[dict[str, Any]], sync_marker: float | None = None
@@ -232,11 +230,13 @@ class ReportBuilder:
             )
 
         if file_info:
-            if "file_info" not in self.combined_json:
-                self.combined_json["file_info"] = {"files": {}, "functions": {}}
+            metadata = self.combined_json.setdefault("metadata", {})
+            info = metadata.setdefault(
+                "viztracer_file_info", {"files": {}, "functions": {}}
+            )
             pattern = re.compile(r".*\((.*):([0-9]*)\)")
-            file_dict = self.combined_json["file_info"]["files"]
-            func_dict = self.combined_json["file_info"]["functions"]
+            file_dict = info["files"]
+            func_dict = info["functions"]
             for event in self.combined_json["traceEvents"]:
                 if event["ph"] == "X":
                     if event["name"] not in func_dict:
