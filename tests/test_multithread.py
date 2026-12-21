@@ -61,6 +61,38 @@ class TestMultithread(BaseTmpl):
         ]
         self.assertIn("named-thread", thread_names)
 
+    def test_pause_per_thread(self):
+        def worker_call():
+            pass
+
+        def call_while_paused():
+            pass
+
+        def call_after_resume():
+            pass
+
+        for options in ({}, {"ignore_c_function": True}):
+            with self.subTest(options=options):
+                paused = threading.Event()
+
+                def worker():
+                    paused.wait()
+                    worker_call()
+
+                with self.trace(**options) as tracer:
+                    thread = threading.Thread(target=worker)
+                    thread.start()
+                    tracer.pause()
+                    paused.set()
+                    call_while_paused()
+                    thread.join()
+                    tracer.resume()
+                    call_after_resume()
+
+                self.assertFunctionInEvents(tracer.data, "worker_call")
+                self.assertFunctionInEvents(tracer.data, "call_after_resume")
+                self.assertFunctionNotInEvents(tracer.data, "call_while_paused")
+
     def test_with_small_buffer(self):
         with self.trace(tracer_entries=300) as tracer:
             thread1 = MyThread()

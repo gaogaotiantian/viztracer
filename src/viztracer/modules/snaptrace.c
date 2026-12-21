@@ -1651,17 +1651,10 @@ tracer_pause(TracerObject* self, PyObject* Py_UNUSED(unused))
         }
 
         if (!info->paused) {
-            // The tracing stops before this call returns, so uncount it
-            info->ignore_stack_depth -= own_c_call_counted(self);
-            info->curr_stack_depth -= own_c_call_counted(self);
+            // Only this thread pauses. Its events take the ignored path in
+            // the callbacks, which also keeps the call and return of
+            // pause() and resume() balanced.
             info->paused = 1;
-#if PY_VERSION_HEX >= 0x030C0000
-            if (disable_monitoring(self) != 0) {
-                return NULL;
-            }
-#else
-            PyEval_SetProfile(NULL, NULL);
-#endif
             Py_RETURN_TRUE;
         }
     }
@@ -1686,13 +1679,6 @@ tracer_resume(TracerObject* self, PyObject* Py_UNUSED(unused))
 
         if (info->paused) {
             info->paused = 0;
-#if PY_VERSION_HEX >= 0x030C0000
-            if (enable_monitoring(self) != 0) {
-                return NULL;
-            }
-#else
-            PyEval_SetProfile(tracer_tracefunc, (PyObject*)self);
-#endif
         }
     }
 
