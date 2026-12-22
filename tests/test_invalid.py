@@ -96,6 +96,10 @@ class TestInvalidOperation(BaseTmpl):
         tracer.stop()
         with self.assertRaises(ValueError):
             tracer.save(io.StringIO())
+        with self.assertRaisesRegex(ValueError, "output_file should be a string"):
+            tracer.save_report(123)
+        with self.assertRaisesRegex(ValueError, "Only json and gz are supported"):
+            tracer.save_report("invalid.txt")
 
 
 class TestInvalidWhileTracing(BaseTmpl):

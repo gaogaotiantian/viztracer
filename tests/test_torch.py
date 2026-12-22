@@ -73,6 +73,68 @@ class TestTorch(CmdlineTmpl):
                 script=script,
                 check_func=check_func,
             )
+
+            script = """
+                import json
+                from unittest.mock import patch
+                from viztracer import VizTracer
+                from viztracer.vizplugin import VizPluginBase
+
+                class MetadataPlugin(VizPluginBase):
+                    def support_version(self):
+                        return '0.10.5'
+                    def message(self, kind, payload):
+                        if kind == 'event' and payload['when'] == 'pre-save':
+                            def handle(data):
+                                assert data == {'traceEvents': [], 'metadata': {}}
+                                data['traceEvents'].append(
+                                    {'ph': 'i', 'name': 'plugin-event', 'ts': 1}
+                                )
+                                data['metadata']['plugin_key'] = 'plugin-value'
+                            return {'action': 'handle_data', 'handler': handle}
+                        if kind == 'command' and payload['cmd_type'] == 'terminate':
+                            return {'success': True}
+                        return {}
+
+                class FakeProfile:
+                    def __init__(self, **kwargs):
+                        pass
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        pass
+                    def export_chrome_trace(self, path):
+                        with open(path, 'w') as f:
+                            json.dump({
+                                'schemaVersion': 1,
+                                'deviceProperties': [],
+                                'trace_id': 'test',
+                                'traceEvents': [{'ph': 'i', 'name': 'fake', 'ts': 0}],
+                                'afterTraceEvents': 'kept',
+                                'traceName': 'test',
+                            }, f)
+
+                with patch('torch.profiler.profile', FakeProfile):
+                    for mode in ('single', 'server'):
+                        tracer = VizTracer(
+                            log_torch=True, verbose=0, plugins=[MetadataPlugin()],
+                            ignore_multiprocess=mode != 'server',
+                            output_file='result.json',
+                        )
+                        tracer.start()
+                        tracer.stop()
+                        tracer.save()
+                        with open('result.json') as f:
+                            report = json.load(f)
+                        tracer.terminate()
+                        assert set(report) == {
+                            'trace_id', 'traceEvents', 'afterTraceEvents', 'metadata'
+                        }
+                        assert report['afterTraceEvents'] == 'kept'
+                        assert report['metadata']['plugin_key'] == 'plugin-value'
+                        assert any(e['name'] == 'plugin-event' for e in report['traceEvents'])
+            """
+            self.template([sys.executable, "cmdline_test.py"], script=script)
         else:
             script = """
                 from viztracer import VizTracer

@@ -8,10 +8,10 @@ import selectors
 import socket
 import subprocess
 import sys
-import zlib
+from typing import BinaryIO
 
-from .report_builder import ReportBuilder
-from .util import safe_print, same_line_print
+from .report_writer import ReportWriter
+from .util import print_report_messages, safe_print, same_line_print
 
 
 class ReportServer:
@@ -24,7 +24,7 @@ class ReportServer:
     ) -> None:
         self._host = None
         self._port = None
-        self.payloads: list[dict] = []
+        self.fragments: list[tuple[BinaryIO, dict]] = []
         self.output_file = output_file
         self.minimize_memory = minimize_memory
         self.verbose = verbose
@@ -122,6 +122,8 @@ class ReportServer:
         return f"{self._host}:{self._port}"
 
     def collect(self):
+        import tempfile  # Avoid changing the traced program's import state.
+
         self._socket.listen()
         print(f"Report server started at {self.endpoint}", flush=True)
         sel = selectors.DefaultSelector()
@@ -169,7 +171,12 @@ class ReportServer:
                 for key, _ in events:
                     if key.fileobj is self._socket:
                         conn, _ = self._socket.accept()
-                        sel.register(conn, selectors.EVENT_READ)
+                        conn.setblocking(False)
+                        sel.register(
+                            conn,
+                            selectors.EVENT_READ,
+                            {"file": None, "separator": None},
+                        )
                         # One-line ack so the tracer knows the server accepted
                         conn.sendall(b"\n")
                         if main_conn is None:
@@ -184,50 +191,97 @@ class ReportServer:
                             sel.unregister(sys.stdin)
                             const_count -= 1
                     else:
+                        conn = key.fileobj
+                        state = key.data
+                        data = b""
                         try:
-                            self._recv_info(key.fileobj)
-                        except KeyboardInterrupt:  # pragma: no cover
-                            raise
-                        except Exception:
-                            pass
+                            try:
+                                data = conn.recv(1 << 20)
+                            except OSError:
+                                # A dropped connection has no complete report.
+                                data = b""
+                            if data:
+                                if state["file"] is None:
+                                    directory = os.path.dirname(
+                                        os.path.abspath(self.output_file)
+                                    )
+                                    os.makedirs(directory, exist_ok=True)
+                                    state["file"] = tempfile.TemporaryFile(
+                                        dir=directory
+                                    )
+                                spool = state["file"]
+                                if state["separator"] is None:
+                                    offset = data.find(b"\0")
+                                    if offset >= 0:
+                                        state["separator"] = spool.tell() + offset
+                                spool.write(data)
+                                continue
+                            self._finish_fragment(state)
                         finally:
-                            sel.unregister(key.fileobj)
-                            key.fileobj.close()
-                            if key.fileobj is main_conn:
-                                main_reported = True
+                            if not data:
+                                sel.unregister(conn)
+                                conn.close()
+                                if state["file"] is not None:
+                                    state["file"].close()
+                                if conn is main_conn:
+                                    main_reported = True
         except KeyboardInterrupt:
             pass
         finally:
+            for key in list(sel.get_map().values()):
+                if key.fileobj is not self._socket and key.fileobj is not sys.stdin:
+                    key.fileobj.close()
+                    if key.data["file"] is not None:
+                        key.data["file"].close()
             if self.verbose > 0:
                 same_line_print("")
             sel.close()
 
-    def _recv_info(self, conn: socket.socket) -> None:
-        buffer = bytearray()
-        conn.settimeout(10)
-        while d := conn.recv(1 << 20):
-            buffer += d
-        if not buffer:
-            # The client closed without a report, e.g. a forked child that
-            # reconnected
+    def _finish_fragment(self, state: dict) -> None:
+        spool = state["file"]
+        separator = state["separator"]
+        if spool is None or separator is None or separator == 0:
             return
+        spool.seek(separator + 1)
         try:
-            data = json.loads(zlib.decompress(buffer).decode().strip())
-            if "output_file" in data:
-                self.output_file = data["output_file"]
-            if "payload" in data:
-                self.payloads.append(json.loads(data["payload"]))
-        except Exception as exc:  # pragma: no cover
-            if self.verbose > 0:
-                safe_print(f"Failed to receive report data: {exc}")
+            fragment = json.load(spool)
+        except (ValueError, UnicodeDecodeError):
+            return
+        if "output_file" in fragment:
+            self.output_file = fragment.pop("output_file")
+        spool.truncate(separator)
+        spool.seek(0)
+        self.fragments.append((spool, fragment))
+        state["file"] = None
 
     def save(self) -> None:
-        if not self.payloads:
+        if not self.fragments:
             if self.verbose > 0:
                 safe_print("No reports collected, nothing to save.")
             return
-        builder = ReportBuilder(
-            self.payloads, minimize_memory=self.minimize_memory, verbose=self.verbose
-        )
-
-        builder.save(output_file=self.output_file)
+        try:
+            output_file = os.path.abspath(self.output_file)
+            os.makedirs(os.path.dirname(output_file), exist_ok=True)
+            if self.verbose > 0:
+                same_line_print("Combining trace data")
+            with ReportWriter(output_file) as writer:
+                for spool, metadata in self.fragments:
+                    with spool:
+                        writer.add_file(spool, metadata)
+            if self.verbose > 0:
+                same_line_print(
+                    f"Dumping trace data, total entries: {writer.total_events}"
+                )
+                messages: list[tuple[str, dict]] = [
+                    ("total_entries", {"total_entries": writer.total_events})
+                ]
+                if {**(writer.metadata or {}), **writer.plugin_metadata}.get(
+                    "viztracer_overflow"
+                ):
+                    messages.append(("overflow", {}))
+                messages.append(("view_command", {"output_file": output_file}))
+                print_report_messages(messages, self.verbose)
+        finally:
+            for spool, _ in self.fragments:
+                spool.close()
+            self.fragments.clear()

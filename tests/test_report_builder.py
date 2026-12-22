@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
+import gzip
 import io
 import json
 import os
@@ -32,6 +33,42 @@ class TestReportBuilder(BaseTmpl):
             rb.save(s)
             result2 = s.getvalue()
         self.assertEqual(result1, result2)
+        with io.StringIO() as output:
+            ReportBuilder([{"traceEvents": []}], verbose=0).save(
+                output, file_info=False
+            )
+            self.assertEqual(json.loads(output.getvalue())["traceEvents"], [])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "overflow.json.gz")
+            ReportBuilder(
+                {"traceEvents": [], "metadata": {"viztracer_overflow": True}}, verbose=1
+            ).save(path)
+            with gzip.open(path, "rt", encoding="utf-8") as f:
+                self.assertTrue(json.load(f)["metadata"]["viztracer_overflow"])
+
+    def test_torch_trace_conversion(self):
+        trace = {
+            "schemaVersion": 1,
+            "deviceProperties": [],
+            "trace_id": "sample",
+            "baseTimeNanoseconds": 1_000_000,
+            "traceEvents": [
+                {"ph": "M", "name": "process_name", "ts": 10},
+                {"ph": "X", "name": "work", "ts": 100, "dur": 1},
+            ],
+            "traceName": "sample",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "torch.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(trace, f)
+            source = (path, {"type": "torch", "base_offset": [(2_000_000, 500_000)]})
+            with io.StringIO() as output:
+                ReportBuilder([source], verbose=0).save(output, file_info=False)
+                result = json.loads(output.getvalue())
+        self.assertEqual(list(result), ["trace_id", "traceEvents", "metadata"])
+        self.assertEqual(result["traceEvents"][0], {"ph": "M", "name": "process_name"})
+        self.assertEqual(result["traceEvents"][1]["ts"], 600)
 
     def test_nonexist_directory(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -91,6 +128,12 @@ class TestReportBuilder(BaseTmpl):
             with self.assertRaises(ValueError):
                 rb = ReportBuilder([])
                 rb.save()
+            with open("input.json", "w", encoding="utf-8") as f:
+                f.write("{}")
+            with self.assertRaisesRegex(ValueError, "Unknown report type"):
+                ReportBuilder([("input.json", {"type": "unknown"})], verbose=0).save(
+                    io.StringIO()
+                )
 
     def test_too_many_entry(self):
         json_path = os.path.join(os.path.dirname(__file__), "data", "multithread.json")

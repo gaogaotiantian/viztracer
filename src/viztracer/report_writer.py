@@ -4,6 +4,7 @@
 import gzip
 import json
 import re
+import shutil
 from types import TracebackType
 from typing import Any, BinaryIO, cast
 
@@ -13,16 +14,101 @@ from . import __version__
 from .report_builder import ReportBuilder
 
 
-class ReportWriter:
+class FragmentWriter:
+    """Write comma-separated events and collect their metadata."""
+
+    def __init__(self, file: BinaryIO) -> None:
+        self.file = file
+        self.first = True
+        self.metadata: dict[str, Any] | None = None
+        self.plugin_metadata: dict[str, Any] = {}
+        self.functions: dict[str, list | None] = {}
+        self.total_events = 0
+        self.extra: dict[str, Any] = {}
+
+    @staticmethod
+    def load_torch(path: str, base_times: list[tuple[int, int]]) -> dict:
+        with open(path, encoding="utf-8") as f:
+            trace = json.load(f)
+        epoch_0, base_0 = base_times[0]  # Epoch and tracer base time, in ns.
+        epoch_1, base_1 = base_times[-1]  # Interpolate their clock drift.
+        drift = (base_1 - base_0) / (epoch_1 - epoch_0) if epoch_1 > epoch_0 else 0
+        torch_offset = trace.get("baseTimeNanoseconds", 0)  # Zero before torch 2.4.
+        offset_diff = (torch_offset - base_0) / 1000
+        epoch_diff = (torch_offset - epoch_0) / 1000
+        for event in trace["traceEvents"]:
+            if "ts" in event:
+                event["ts"] += offset_diff - (epoch_diff + event["ts"]) * drift
+            if event["ph"] == "M":
+                event.pop("ts", None)  # Avoid overwriting process and thread names.
+        for key in (
+            "baseTimeNanoseconds",
+            "displayTimeUnit",
+            "traceName",
+            "deviceProperties",
+            "schemaVersion",
+        ):
+            trace.pop(key, None)
+        return trace
+
+    def _separator(self) -> None:
+        if self.first:
+            self.first = False
+        else:
+            self.file.write(b",")
+
+    def _add_metadata(self, metadata: dict, functions: dict) -> None:
+        if self.metadata is None:
+            self.metadata = dict(metadata)
+        else:  # Other metadata, including the sync marker, stays from the first.
+            if metadata.get("viztracer_overflow", False):
+                self.metadata["viztracer_overflow"] = True
+            if metadata.get("viztracer_base_time_ns") is not None:
+                self.metadata["viztracer_base_time_ns"] = metadata[
+                    "viztracer_base_time_ns"
+                ]
+        for name, location in functions.items():
+            if location is not None or name not in self.functions:
+                self.functions[name] = location
+
+    def add_dump(
+        self, tracer: Tracer, pid: int, process_name: str, metadata: dict
+    ) -> dict:
+        self._separator()
+        result = tracer.dump(self.file, pid, process_name)
+        metadata = {"viztracer_overflow": result["overflow"], **metadata}
+        self._add_metadata(metadata, result["functions"])
+        self.total_events += result["event_count"]
+        return result
+
+    def add_events(self, events: list[dict], metadata: dict) -> None:
+        functions: dict[str, None] = {}
+        for event in events:
+            self._separator()
+            self.file.write(json.dumps(event).encode("utf-8"))
+            if event["ph"] == "X":
+                functions[event["name"]] = None
+        self.total_events += len(events)
+        self._add_metadata(metadata, functions)
+
+    def add_file(self, source: BinaryIO, fragment: dict) -> None:
+        if self.first:
+            self.extra = fragment.get("extra", {})
+        self._separator()
+        shutil.copyfileobj(source, self.file, length=1024 * 1024)
+        self.total_events += fragment["total_events"]
+        self._add_metadata(fragment["metadata"], fragment["functions"])
+        self.plugin_metadata.update(fragment.get("plugin_metadata", {}))
+
+
+class ReportWriter(FragmentWriter):
     """Stream trace fragments into a JSON or gzip report."""
 
     def __init__(self, path: str, file_info: bool = True) -> None:
-        self.file = gzip.open(path, "wb") if path.endswith(".gz") else open(path, "wb")
-        self.file.write(b'{"traceEvents":[')
+        file = gzip.open(path, "wb") if path.endswith(".gz") else open(path, "wb")
+        super().__init__(cast(BinaryIO, file))
         self.file_info = file_info
-        self.first = True
-        self.metadata: dict[str, Any] | None = None
-        self.functions: dict[str, list | None] = {}
+        self.file.write(b'{"traceEvents":[')
 
     def __enter__(self) -> "ReportWriter":
         return self
@@ -35,7 +121,11 @@ class ReportWriter:
     ) -> None:
         try:
             if exc_type is None:
-                metadata = {"viztracer_version": __version__, **(self.metadata or {})}
+                metadata = {
+                    "viztracer_version": __version__,
+                    **(self.metadata or {}),
+                    **self.plugin_metadata,
+                }
                 if self.file_info:
                     files: dict[str, list] = {}
                     functions = {}
@@ -57,40 +147,12 @@ class ReportWriter:
                         "files": files,
                         "functions": functions,
                     }
-                self.file.write(b'],"metadata":')
+                self.file.write(b"]")
+                if self.extra:
+                    extra = json.dumps(self.extra).encode("utf-8")
+                    self.file.write(b"," + extra[1:-1])
+                self.file.write(b',"metadata":')
                 self.file.write(json.dumps(metadata).encode("utf-8"))
                 self.file.write(b"}")
         finally:
             self.file.close()
-
-    def _separator(self) -> None:
-        if self.first:
-            self.first = False
-        else:
-            self.file.write(b",")
-
-    def _add_metadata(self, metadata: dict, functions: dict) -> None:
-        if self.metadata is None:
-            self.metadata = dict(metadata)
-        if self.file_info:
-            for name, location in functions.items():
-                if location is not None or name not in self.functions:
-                    self.functions[name] = location
-
-    def add_dump(
-        self, tracer: Tracer, pid: int, process_name: str, metadata: dict
-    ) -> dict:
-        self._separator()
-        result = tracer.dump(cast(BinaryIO, self.file), pid, process_name)
-        metadata = {"viztracer_overflow": result["overflow"], **metadata}
-        self._add_metadata(metadata, result["functions"])
-        return result
-
-    def add_events(self, events: list[dict], metadata: dict) -> None:
-        functions: dict[str, None] = {}
-        for event in events:
-            self._separator()
-            self.file.write(json.dumps(event).encode("utf-8"))
-            if self.file_info and event["ph"] == "X":
-                functions[event["name"]] = None
-        self._add_metadata(metadata, functions)

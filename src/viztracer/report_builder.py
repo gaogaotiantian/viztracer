@@ -15,7 +15,7 @@ except ImportError:
     json = stdlib_json  # type: ignore
 
 from . import __version__
-from .util import color_print, safe_print, same_line_print
+from .util import print_report_messages, same_line_print
 
 
 def _json_loads(json_str: str) -> dict[str, Any]:
@@ -49,41 +49,12 @@ def get_json(data: dict[str, Any] | str | tuple[str, dict]) -> dict[str, Any]:
         with open(data, encoding="utf-8") as f:
             json_str = f.read()
     elif isinstance(data, tuple):
+        from .report_writer import FragmentWriter
+
         path, args = data
         if args["type"] == "torch":
-            with open(path, encoding="utf-8") as f:
-                json_str = f.read()
-            ret = _json_loads(json_str)
-            # base_offset is a list of (epoch_ns, base_time_ns) samples. The base
-            # time drifts slowly on some platforms, so we interpolate between the
-            # first and the last sample, like torch does for its own clock.
-            base_offset = args["base_offset"]
-            epoch_0, base_0 = base_offset[0]
-            epoch_1, base_1 = base_offset[-1]
-            drift = (base_1 - base_0) / (epoch_1 - epoch_0) if epoch_1 > epoch_0 else 0
-            # torch 2.4.0+ uses baseTimeNanoseconds to store the offset
-            # before that they simply use the absolute timestamp which is
-            # equivalent to baseTimeNanoseconds = 0
-            torch_offset = ret.get("baseTimeNanoseconds", 0)
-            # convert to us
-            offset_diff = (torch_offset - base_0) / 1000
-            epoch_diff = (torch_offset - epoch_0) / 1000
-
-            for event in ret["traceEvents"]:
-                if "ts" in event:
-                    event["ts"] += offset_diff - (epoch_diff + event["ts"]) * drift
-                if event["ph"] == "M":
-                    # Pop metadata timestamp so it won't overwrite
-                    # process and thread names
-                    event.pop("ts", None)
-
-            ret.pop("baseTimeNanoseconds", None)
-            ret.pop("displayTimeUnit", None)
-            ret.pop("traceName")
-            ret.pop("deviceProperties")
-            ret.pop("schemaVersion")
-
-            return ret
+            return FragmentWriter.load_torch(path, args["base_offset"])
+        raise ValueError("Unknown report type")
 
     return _json_loads(json_str)
 
@@ -308,47 +279,4 @@ class ReportBuilder:
                 ("view_command", {"output_file": os.path.abspath(output_file)})
             )
 
-        self.print_messages()
-
-    def print_messages(self):
-        if self.verbose > 0:
-            same_line_print("")
-            for msg_type, msg_args in self.final_messages:
-                if msg_type == "overflow":
-                    safe_print("")
-                    color_print(
-                        "WARNING",
-                        (
-                            "Circular buffer is full, you lost some early data, "
-                            "but you still have the most recent data."
-                        ),
-                    )
-                    color_print(
-                        "WARNING",
-                        '    If you need more buffer, use "viztracer --tracer_entries <entry_number>"',
-                    )
-                    color_print(
-                        "WARNING",
-                        "    Or, you can try the filter options to filter out some data you don't need",
-                    )
-                    color_print("WARNING", "    use --quiet to shut me up")
-                    safe_print("")
-                elif msg_type == "total_entries":
-                    safe_print(f"Total Entries: {msg_args['total_entries']}")
-                elif msg_type == "view_command":
-                    report_abspath = os.path.abspath(msg_args["output_file"])
-                    safe_print("Use the following command to open the report:")
-                    if " " in report_abspath:
-                        color_print("OKGREEN", f'vizviewer "{report_abspath}"')
-                    else:
-                        color_print("OKGREEN", f"vizviewer {report_abspath}")
-                elif msg_type == "invalid_json":
-                    safe_print("")
-                    color_print(
-                        "WARNING",
-                        "Found and ignored invalid json file, you may lost some process data.",
-                    )
-                    color_print("WARNING", "Invalid json file:")
-                    for msg in msg_args["paths"]:
-                        color_print("WARNING", f"    {msg}")
-                    safe_print("")
+        print_report_messages(self.final_messages, self.verbose)
