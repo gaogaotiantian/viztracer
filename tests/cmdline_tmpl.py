@@ -4,6 +4,7 @@
 import json
 import logging
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -54,13 +55,22 @@ class CmdlineTmpl(BaseTmpl):
             env={"PYTHONFAULTHANDLER": "1", **os.environ},
         )
         if isinstance(wait, str):
-            # Not line by line, progress messages don't end with a newline
+            # Not line by line, progress messages don't end with a newline.
+            # POSIX only, select() doesn't take pipes on Windows
+            deadline = time.monotonic() + timeout
             output = b""
-            while data := p.stdout.read1():
-                output += data
-                if wait.encode() in output:
-                    time.sleep(0.5)
-                    break
+            while wait.encode() not in output and time.monotonic() < deadline:
+                if select.select([p.stdout], [], [], 0.1)[0]:
+                    if not (data := os.read(p.stdout.fileno(), 4096)):
+                        break
+                    output += data
+            if wait.encode() not in output:
+                p.kill()
+                p.wait()
+                p.stdout.close()
+                p.stderr.close()
+                self.fail(f"{wait!r} not in stdout: {output!r}")
+            time.sleep(0.5)
         elif isinstance(wait, (int, float)):
             time.sleep(wait)
 
