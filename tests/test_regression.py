@@ -1067,6 +1067,37 @@ class TestControlFromRepr(CmdlineTmpl):
         )
 
 
+class TestManyTracers(CmdlineTmpl):
+    # Every tracer owns a thread-local storage key, and a process only has about
+    # 1024 of them. Deallocated tracers used to leak their key, so creating more
+    # tracers than that killed the process. A thread that outlives the tracers
+    # it was traced by used to write into their freed memory when it exited.
+    def test_many_tracers(self):
+        script = """
+            from concurrent.futures import ThreadPoolExecutor
+
+            from viztracer import VizTracer
+
+            def work():
+                tracer.add_instant("work")
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                for _ in range(1100):
+                    tracer = VizTracer(verbose=0, register_global=False)
+                    tracer.start()
+                    executor.submit(work).result()
+                    tracer.stop()
+                del tracer
+            print("done")
+            """
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
+
 class TestMethodDescriptorWrongType(BaseTmpl):
     # Calling a method descriptor with self of the wrong type used to fail
     # binding it in the CALL callback, which turned the TypeError of the call
