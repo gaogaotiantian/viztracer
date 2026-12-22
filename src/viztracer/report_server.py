@@ -2,7 +2,6 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
-import errno
 import json
 import os
 import selectors
@@ -10,7 +9,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
 
 from .report_writer import ReportWriter
 from .util import print_report_messages, safe_print, same_line_print
@@ -199,16 +197,7 @@ class ReportServer:
                     events = sel.select()
                 for key, _ in events:
                     if key.fileobj is self._socket:
-                        try:
-                            conn, _ = self._socket.accept()
-                        except OSError as exc:  # pragma: no cover
-                            # Only when the hard limit stops _raise_fd_limit()
-                            if exc.errno not in (errno.EMFILE, errno.ENFILE):
-                                raise
-                            # Out of file descriptors. The connection waits
-                            # in the backlog until a traced process finishes.
-                            time.sleep(0.1)
-                            continue
+                        conn, _ = self._socket.accept()
                         conn.setblocking(False)
                         sel.register(
                             conn,
