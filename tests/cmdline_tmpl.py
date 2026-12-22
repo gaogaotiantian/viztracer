@@ -54,8 +54,11 @@ class CmdlineTmpl(BaseTmpl):
             env={"PYTHONFAULTHANDLER": "1", **os.environ},
         )
         if isinstance(wait, str):
-            for line in iter(p.stdout.readline, b""):
-                if wait in line.decode("utf-8"):
+            # Not line by line, progress messages don't end with a newline
+            output = b""
+            while data := p.stdout.read1():
+                output += data
+                if wait.encode() in output:
                     time.sleep(0.5)
                     break
         elif isinstance(wait, (int, float)):

@@ -56,7 +56,8 @@ multiprocessing and concurrent.futures
 --------------------------------------
 
 VizTracer supports ``multiprocessing`` and ``concurrent.futures``, and it will make the main process wait for all the other processes to finish
-so the report can include all processes. You can skip the waiting using Ctrl+C.
+so the report can include all processes. You can skip the waiting using Ctrl+C or SIGTERM, the report then leaves out
+the processes that haven't finished.
 
 .. code-block::
 
