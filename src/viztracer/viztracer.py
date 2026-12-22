@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import builtins
+import contextlib
 import functools
 import gc
 import inspect
@@ -290,7 +291,7 @@ class VizTracer(Tracer):
             self.terminate()
             builtins.__dict__.pop("__viz_tracer__", None)
 
-    def connect_report_server(self) -> None:
+    def connect_report_server(self) -> bool:
         assert self.report_endpoint is not None
         if (old_socket_file := self.report_socket_file) is not None:
             self.report_socket_file = None
@@ -298,15 +299,31 @@ class VizTracer(Tracer):
                 old_socket_file.close()
             except Exception:  # pragma: no cover
                 pass
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        # Don't inherit socket.setdefaulttimeout() from the traced program
-        sock.settimeout(None)
         addr, port = self.report_endpoint.split(":")
-        sock.connect((addr, int(port)))
-        self.report_socket_file = sock.makefile("rwb")
-        sock.close()
-        # Read and discard the server's ack, which confirms the server accepted us
-        self.report_socket_file.readline()
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                # Don't inherit socket.setdefaulttimeout() from the traced program
+                sock.settimeout(None)
+                sock.connect((addr, int(port)))
+                self.report_socket_file = sock.makefile("rwb")
+            # The server's ack confirms the server accepted us
+            if not self.report_socket_file.readline():
+                raise ConnectionResetError("the report server closed the connection")
+        except OSError as e:
+            # Tracing should never prevent the program from running. The report
+            # server could be gone, e.g. the parent process already finished.
+            if self.report_socket_file is not None:
+                self.report_socket_file.close()
+                self.report_socket_file = None
+            # Not print(), which could be overloaded by log_print in a forked child.
+            # A broken stderr should not stop the program either.
+            with contextlib.suppress(OSError):
+                sys.stderr.write(
+                    f"viztracer: failed to connect to the report server at "
+                    f"{self.report_endpoint} ({e}). Running without tracing.\n"
+                )
+            return False
+        return True
 
     def clean_report_server_process(self) -> None:
         if self.report_server_process is None:
@@ -417,7 +434,10 @@ class VizTracer(Tracer):
                         )
 
                     if self.report_socket_file is None:
-                        self.connect_report_server()
+                        if not self.connect_report_server():
+                            # The program should still run, just untraced
+                            self.stop()
+                            return
 
                 if not self.ignore_multiprocess or self.log_audit is not None:
                     install_all_hooks(self)
