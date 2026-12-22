@@ -192,9 +192,94 @@ class TestReportServer(CmdlineTmpl):
             tracer.start()
             tracer.report_server_process.kill()
             tracer.report_server_process.wait()
-            with self.assertRaises(RuntimeError):
-                tracer.exit_routine()
+            tracer.exit_routine()
             self.assertTrue(pl.terminated)
+
+    def test_trace_not_saved(self):
+        # The CLI fails with a clear error, not a traceback, if it loses the trace
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_dir = os.path.join(tmpdir, "output")
+            cases = {
+                "server killed": (
+                    [],
+                    textwrap.dedent("""
+                    from viztracer import get_tracer
+                    get_tracer().report_server_process.kill()
+                """),
+                ),
+                # The report server can't create the directory
+                "write failed": (
+                    ["-o", os.path.join(output_dir, "result.json")],
+                    f"open({output_dir!r}, 'w').close()\n",
+                ),
+            }
+            if sys.platform != "win32":
+                # Like daemons and sandboxes, this closes the report socket too
+                cases["fds closed"] = ([], "import os\nos.closerange(3, 1024)\n")
+            for name, (args, script) in cases.items():
+                with self.subTest(name):
+                    result = self.template(
+                        ["viztracer", *args, "cmdline_test.py"],
+                        script=script,
+                        success=False,
+                        expected_output_file=None,
+                        expected_stderr="Failed to save the trace",
+                    )
+                    self.assertNotIn("Traceback", result.stderr.decode())
+
+    @unittest.skipIf(sys.platform == "win32", "No RLIMIT_NOFILE on Windows")
+    def test_many_processes(self):
+        # The report server holds a connection for each traced process that is
+        # alive, more than the soft limit of file descriptors here
+        import resource
+
+        script = textwrap.dedent("""
+            import multiprocessing as mp
+
+            def leaf(barrier):
+                barrier.wait(60)
+
+            def mid(barrier):
+                leaves = [mp.Process(target=leaf, args=(barrier,)) for _ in range(10)]
+                for p in leaves:
+                    p.start()
+                for p in leaves:
+                    p.join()
+
+            if __name__ == "__main__":
+                barrier = mp.Barrier(61)
+                mids = [mp.Process(target=mid, args=(barrier,)) for _ in range(6)]
+                for p in mids:
+                    p.start()
+                barrier.wait(60)
+                for p in mids:
+                    p.join()
+        """)
+
+        def limit_fds():
+            _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_file = os.path.join(tmpdir, "script.py")
+            output_file = os.path.join(tmpdir, "result.json")
+            with open(script_file, "w") as f:
+                f.write(script)
+            result = subprocess.run(
+                cmd_with_coverage(
+                    [sys.executable, "-m", "viztracer", "-o", output_file, script_file]
+                ),
+                preexec_fn=limit_fds,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(0, result.returncode, result.stdout)
+            with open(output_file) as f:
+                pids = {event["pid"] for event in json.load(f)["traceEvents"]}
+            self.assertEqual(67, len(pids))
 
     def test_report_server_down(self):
         with tempfile.TemporaryDirectory() as tmpdir:

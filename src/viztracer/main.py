@@ -615,7 +615,10 @@ class VizUI:
             verbose=self.verbose,
             endpoint=self.options.report_server,
         )
-        server.run()
+        try:
+            server.run()
+        except OSError as exc:
+            return False, f"Report server failed: {exc}"
         return True, None
 
     def run_code(
@@ -629,6 +632,16 @@ class VizUI:
                 self.init_kwargs["process_name"] = "python -c"
             else:
                 self.init_kwargs["process_name"] = sys.argv[0]
+
+        # Don't run the program if we can't save its trace. With a report
+        # endpoint, the report server writes the report.
+        if (
+            options.report_endpoint is None
+            and os.getenv("VIZTRACER_REPORT_SERVER_ENDPOINT") is None
+            and not options.patch_only
+            and (err_msg := self.check_output_file(self.ofile)) is not None
+        ):
+            return False, err_msg
 
         tracer = VizTracer(**self.init_kwargs)
 
@@ -649,6 +662,25 @@ class VizUI:
             tracer.stop(stop_option="flush_as_finish")
 
         return True, None
+
+    @staticmethod
+    def check_output_file(output_file: str) -> str | None:
+        output_file = os.path.abspath(output_file)
+        if os.path.isdir(output_file):
+            return f"Can't write the report to {output_file}, it's a directory"
+        # The directories that don't exist yet are created when saving
+        directory = os.path.dirname(output_file)
+        while not os.path.isdir(directory):
+            # A missing Windows drive is its own parent
+            if os.path.exists(directory) or directory == os.path.dirname(directory):
+                return f"Can't write the report to {output_file}, {directory} is not a directory"
+            directory = os.path.dirname(directory)
+        # The report server also writes temporary files in the directory
+        if not os.access(directory, os.W_OK | os.X_OK) or (
+            os.path.exists(output_file) and not os.access(output_file, os.W_OK)
+        ):
+            return f"Can't write the report to {output_file}, permission denied"
+        return None
 
     def _set_sys_path(self, path: str) -> None:
         # Replace the entry python added for viztracer itself, so call this before
@@ -953,6 +985,19 @@ def main():
         # functions, and --log_exit should trace the atexit callbacks.
         atexit._run_exitfuncs()
         # An os.fork() child of the script returns here too
+        # Coverage saves its data in atexit._run_exitfuncs() too
+        if (
+            ui.tracer is not None
+            and ui.tracer.exit_save_failed
+            and os.getpid() == ui.parent_pid
+        ):  # pragma: no cover
+            # Fail if the trace is lost, unless the program already failed
+            exc = sys.exception()
+            if exc is None or (
+                isinstance(exc, SystemExit)
+                and (exc.code is None or (isinstance(exc.code, int) and exc.code == 0))
+            ):
+                sys.exit(1)
         if (
             ui.tracer is not None and ui.options.open and os.getpid() == ui.parent_pid
         ):  # pragma: no cover

@@ -111,6 +111,7 @@ class ReportServer:
     def run(self) -> None:
         if self._socket is None:
             raise RuntimeError("ReportServer has been cleared")
+        self._raise_fd_limit()
         self._socket.bind((self._host, self._port))
         self._host, self._port = self._socket.getsockname()
         try:
@@ -120,6 +121,23 @@ class ReportServer:
             if self._spool_dir is not None:
                 shutil.rmtree(self._spool_dir, ignore_errors=True)
                 self._spool_dir = None
+
+    @staticmethod
+    def _raise_fd_limit() -> None:
+        # The server holds a connection for each traced process that is alive
+        try:
+            import resource
+        except ImportError:  # pragma: no cover
+            return  # Windows
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # macOS refuses an unlimited soft limit, 10240 is its OPEN_MAX
+        for limit in (hard, 10240):
+            if soft < limit <= hard:
+                try:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+                    return
+                except (OSError, ValueError):  # pragma: no cover
+                    pass
 
     def clear(self) -> None:
         if self._socket is not None:
