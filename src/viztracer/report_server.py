@@ -5,10 +5,10 @@
 import json
 import os
 import selectors
+import shutil
 import socket
 import subprocess
 import sys
-from typing import BinaryIO
 
 from .report_writer import ReportWriter
 from .util import print_report_messages, safe_print, same_line_print
@@ -24,7 +24,11 @@ class ReportServer:
     ) -> None:
         self._host = None
         self._port = None
-        self.fragments: list[tuple[BinaryIO, dict]] = []
+        # Finished reports are (spool path, trailer). The spools live in
+        # _spool_dir and are closed, so the server only holds file
+        # descriptors for the processes that are still sending.
+        self.fragments: list[tuple[str, dict]] = []
+        self._spool_dir: str | None = None
         self.output_file = output_file
         self.minimize_memory = minimize_memory
         self.verbose = verbose
@@ -109,8 +113,13 @@ class ReportServer:
             raise RuntimeError("ReportServer has been cleared")
         self._socket.bind((self._host, self._port))
         self._host, self._port = self._socket.getsockname()
-        self.collect()
-        self.save()
+        try:
+            self.collect()
+            self.save()
+        finally:
+            if self._spool_dir is not None:
+                shutil.rmtree(self._spool_dir, ignore_errors=True)
+                self._spool_dir = None
 
     def clear(self) -> None:
         if self._socket is not None:
@@ -175,7 +184,7 @@ class ReportServer:
                         sel.register(
                             conn,
                             selectors.EVENT_READ,
-                            {"file": None, "separator": None},
+                            {"file": None, "path": None, "separator": None},
                         )
                         # One-line ack so the tracer knows the server accepted
                         conn.sendall(b"\n")
@@ -202,13 +211,18 @@ class ReportServer:
                                 data = b""
                             if data:
                                 if state["file"] is None:
-                                    directory = os.path.dirname(
-                                        os.path.abspath(self.output_file)
+                                    if self._spool_dir is None:
+                                        directory = os.path.dirname(
+                                            os.path.abspath(self.output_file)
+                                        )
+                                        os.makedirs(directory, exist_ok=True)
+                                        self._spool_dir = tempfile.mkdtemp(
+                                            prefix=".viztracer_", dir=directory
+                                        )
+                                    fd, state["path"] = tempfile.mkstemp(
+                                        dir=self._spool_dir
                                     )
-                                    os.makedirs(directory, exist_ok=True)
-                                    state["file"] = tempfile.TemporaryFile(
-                                        dir=directory
-                                    )
+                                    state["file"] = os.fdopen(fd, "w+b")
                                 spool = state["file"]
                                 if state["separator"] is None:
                                     offset = data.find(b"\0")
@@ -250,8 +264,8 @@ class ReportServer:
         if "output_file" in fragment:
             self.output_file = fragment.pop("output_file")
         spool.truncate(separator)
-        spool.seek(0)
-        self.fragments.append((spool, fragment))
+        spool.close()
+        self.fragments.append((state["path"], fragment))
         state["file"] = None
 
     def save(self) -> None:
@@ -265,9 +279,10 @@ class ReportServer:
             if self.verbose > 0:
                 same_line_print("Combining trace data")
             with ReportWriter(output_file) as writer:
-                for spool, metadata in self.fragments:
-                    with spool:
+                for path, metadata in self.fragments:
+                    with open(path, "rb") as spool:
                         writer.add_file(spool, metadata)
+                    os.remove(path)
             if self.verbose > 0:
                 same_line_print(
                     f"Dumping trace data, total entries: {writer.total_events}"
@@ -282,6 +297,4 @@ class ReportServer:
                 messages.append(("view_command", {"output_file": output_file}))
                 print_report_messages(messages, self.verbose)
         finally:
-            for spool, _ in self.fragments:
-                spool.close()
             self.fragments.clear()
