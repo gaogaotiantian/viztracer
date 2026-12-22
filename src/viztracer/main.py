@@ -97,7 +97,7 @@ class VizUI:
             "--quiet",
             action="store_true",
             default=False,
-            help="stop VizTracer from printing anything",
+            help="stop VizTracer from printing anything except when it waits for child processes",
         )
         parser.add_argument(
             "--trace_self", action="store_true", default=False, help=argparse.SUPPRESS

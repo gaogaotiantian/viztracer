@@ -683,7 +683,7 @@ class VizTracer(Tracer):
                     while line := self.report_server_process.stdout.readline():
                         if line.startswith(b"\r"):
                             line = line.strip(b"\n")
-                        safe_print(line.decode(), end="")
+                        safe_print(line.decode(), end="", flush=True)
                 self.report_server_process.wait()
                 if self.report_server_process.returncode != 0:
                     raise RuntimeError(
@@ -762,6 +762,10 @@ class VizTracer(Tracer):
                 # The interpreter is shutting down, the finalizer runs at exit
                 pass
             sys.exit(0)
+        elif self.report_server_process is not None and self.report_socket_file is None:
+            # save() sent our report and waits for the children's. Stop
+            # waiting like Ctrl+C does, exit_routine() then dies by SIGTERM
+            self.report_server_process.send_signal(signal.SIGINT)
 
     def _sigurg_handler(self, signum, frame) -> None:
         # Does nothing, but a Python handler makes SIGURG interrupt a blocking

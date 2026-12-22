@@ -6,6 +6,7 @@ import json
 import os
 import selectors
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -152,6 +153,15 @@ class ReportServer:
         main_reported = False
         unfinished_children = 0
 
+        def hold_sigint(hold: bool) -> None:
+            # The tracer that started us sends SIGINT to stop waiting for its
+            # children. Only take it while we wait for them, so it can't drop
+            # the tracer's own report or cut the saved file short.
+            if self._parent_pid is not None and sys.platform != "win32":
+                how = signal.SIG_BLOCK if hold else signal.SIG_UNBLOCK
+                signal.pthread_sigmask(how, {signal.SIGINT})
+
+        hold_sigint(True)
         try:
             while True:
                 if main_reported:
@@ -159,16 +169,17 @@ class ReportServer:
                         # No active connections
                         break
                     else:
-                        if (
-                            len(sel.get_map()) - const_count != unfinished_children
-                            and self.verbose > 0
-                        ):
+                        # Print even with --quiet so that waiting for a
+                        # child that never exits doesn't look like a hang
+                        if len(sel.get_map()) - const_count != unfinished_children:
                             unfinished_children = len(sel.get_map()) - const_count
                             same_line_print(
                                 f"Waiting for {unfinished_children} connections to send reports. "
                                 "Ctrl+C to ignore and dump now."
                             )
+                    hold_sigint(False)
                     events = sel.select()
+                    hold_sigint(True)
                 elif main_conn is None and self._parent_pid is not None:
                     if os.getppid() != self._parent_pid:
                         # The tracer that started this server died before it
@@ -238,6 +249,7 @@ class ReportServer:
         except KeyboardInterrupt:
             pass
         finally:
+            hold_sigint(True)
             for key in list(sel.get_map().values()):
                 if (
                     key.fileobj is not self._socket and key.fileobj is not sys.stdin
@@ -245,7 +257,7 @@ class ReportServer:
                     key.fileobj.close()
                     if key.data["file"] is not None:
                         key.data["file"].close()
-            if self.verbose > 0:
+            if self.verbose > 0 or unfinished_children:
                 same_line_print("")
             sel.close()
 
