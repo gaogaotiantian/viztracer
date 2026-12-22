@@ -712,13 +712,15 @@ class VizTracer(Tracer):
             # The trace is saved, don't save it again at exit
             self._exit_finalizer.cancel()
         # register_exit() only replaces the default action. A SIGTERM after the
-        # trace is saved, e.g. one a pool keeps sending to its workers, then
-        # terminates the process like it does untraced
-        if (
-            threading.current_thread() is threading.main_thread()
-            and signal.getsignal(signal.SIGTERM) == self._sigterm_handler
-        ):
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        # trace is saved then terminates the process like it does untraced
+        if threading.current_thread() is threading.main_thread():
+            if signal.getsignal(signal.SIGTERM) == self._sigterm_handler:
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            if (
+                hasattr(signal, "SIGURG")
+                and signal.getsignal(signal.SIGURG) == self._sigurg_handler
+            ):
+                signal.signal(signal.SIGURG, signal.SIG_DFL)
 
     def _sigterm_handler(self, signum, frame) -> None:
         # Exit through SystemExit so the trace can be saved, exit_routine()
@@ -740,17 +742,25 @@ class VizTracer(Tracer):
                 pass
             sys.exit(0)
 
+    def _sigurg_handler(self, signum, frame) -> None:
+        # Does nothing, but a Python handler makes SIGURG interrupt a blocking
+        # wait, see patch_multiprocessing_pool()
+        pass
+
     def register_exit(self) -> None:
         # Save the trace when the process exits, including on SIGTERM.
         # The CLI and the child processes we trace call this.
         self.cwd = os.getcwd()
         # signal.signal() only works on the main thread. Keep SIG_IGN or a
         # handler that is already set, so SIGTERM works like it does untraced
-        if (
-            threading.current_thread() is threading.main_thread()
-            and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
-        ):
-            signal.signal(signal.SIGTERM, self._sigterm_handler)
+        if threading.current_thread() is threading.main_thread():
+            if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+                signal.signal(signal.SIGTERM, self._sigterm_handler)
+            if (
+                hasattr(signal, "SIGURG")
+                and signal.getsignal(signal.SIGURG) == signal.SIG_DFL
+            ):
+                signal.signal(signal.SIGURG, self._sigurg_handler)
         prev_finalizer = self._exit_finalizer
         self._exit_finalizer = multiprocessing.util.Finalize(
             self, self.exit_routine, exitpriority=-1

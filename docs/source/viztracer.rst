@@ -377,15 +377,18 @@ VizTracer
         action, it also sets a ``SIGTERM`` handler that saves the report and then terminates the
         process by ``SIGTERM`` like an untraced one, skipping the remaining exit cleanup.
         ``SIG_IGN`` or a ``SIGTERM`` handler you set before is kept, and a handler you set after
-        replaces it.
+        replaces it. If ``SIGURG`` has the default action, it sets a ``SIGURG`` handler that does
+        nothing. ``multiprocessing.Pool.terminate()`` sends ``SIGURG`` every second to a worker that
+        hasn't exited yet, to wake it up to handle ``SIGTERM``. A ``SIGURG`` handler you set in a
+        pool worker runs then, and with ``SIG_IGN`` the worker can't be woken up.
         ``viztracer`` and the processes it traces call it for you.
         See :ref:`generic multi process support <generic_multi_process>`.
 
     .. py:method:: terminate()
 
         terminate the plugins, and undo :py:meth:`register_exit`: restore the previous ``SIGTERM``
-        handler and don't save the report at exit. Call it after :py:meth:`save`. ``with VizTracer()``
-        calls it for you, even if :py:meth:`save` raises.
+        and ``SIGURG`` handlers and don't save the report at exit. Call it after :py:meth:`save`.
+        ``with VizTracer()`` calls it for you, even if :py:meth:`save` raises.
 
     .. py:method:: clear()
 
