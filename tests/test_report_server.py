@@ -197,25 +197,35 @@ class TestReportServer(CmdlineTmpl):
 
     def test_trace_not_saved(self):
         # The CLI fails with a clear error, not a traceback, if it loses the trace
-        scripts = {
-            "server killed": textwrap.dedent("""
-                from viztracer import get_tracer
-                get_tracer().report_server_process.kill()
-            """),
-        }
-        if sys.platform != "win32":
-            # Like daemons and sandboxes, this closes the report socket too
-            scripts["fds closed"] = "import os\nos.closerange(3, 1024)\n"
-        for name, script in scripts.items():
-            with self.subTest(name):
-                result = self.template(
-                    ["viztracer", "cmdline_test.py"],
-                    script=script,
-                    success=False,
-                    expected_output_file=None,
-                    expected_stderr="Failed to save the trace",
-                )
-                self.assertNotIn("Traceback", result.stderr.decode())
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_dir = os.path.join(tmpdir, "output")
+            cases = {
+                "server killed": (
+                    [],
+                    textwrap.dedent("""
+                    from viztracer import get_tracer
+                    get_tracer().report_server_process.kill()
+                """),
+                ),
+                # The report server can't create the directory
+                "write failed": (
+                    ["-o", os.path.join(output_dir, "result.json")],
+                    f"open({output_dir!r}, 'w').close()\n",
+                ),
+            }
+            if sys.platform != "win32":
+                # Like daemons and sandboxes, this closes the report socket too
+                cases["fds closed"] = ([], "import os\nos.closerange(3, 1024)\n")
+            for name, (args, script) in cases.items():
+                with self.subTest(name):
+                    result = self.template(
+                        ["viztracer", *args, "cmdline_test.py"],
+                        script=script,
+                        success=False,
+                        expected_output_file=None,
+                        expected_stderr="Failed to save the trace",
+                    )
+                    self.assertNotIn("Traceback", result.stderr.decode())
 
     @unittest.skipIf(sys.platform == "win32", "No RLIMIT_NOFILE on Windows")
     def test_many_processes(self):

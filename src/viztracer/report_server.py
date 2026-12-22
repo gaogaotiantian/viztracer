@@ -201,7 +201,8 @@ class ReportServer:
                     if key.fileobj is self._socket:
                         try:
                             conn, _ = self._socket.accept()
-                        except OSError as exc:
+                        except OSError as exc:  # pragma: no cover
+                            # Only when the hard limit stops _raise_fd_limit()
                             if exc.errno not in (errno.EMFILE, errno.ENFILE):
                                 raise
                             # Out of file descriptors. The connection waits

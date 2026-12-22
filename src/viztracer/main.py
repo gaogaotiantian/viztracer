@@ -670,12 +670,11 @@ class VizUI:
             return f"Can't write the report to {output_file}, it's a directory"
         # The directories that don't exist yet are created when saving
         directory = os.path.dirname(output_file)
-        while not os.path.exists(directory):
-            if (parent := os.path.dirname(directory)) == directory:
-                return f"Can't write the report to {output_file}, {directory} doesn't exist"
-            directory = parent
-        if not os.path.isdir(directory):
-            return f"Can't write the report to {output_file}, {directory} is not a directory"
+        while not os.path.isdir(directory):
+            # A missing Windows drive is its own parent
+            if os.path.exists(directory) or directory == os.path.dirname(directory):
+                return f"Can't write the report to {output_file}, {directory} is not a directory"
+            directory = os.path.dirname(directory)
         # The report server also writes temporary files in the directory
         if not os.access(directory, os.W_OK | os.X_OK) or (
             os.path.exists(output_file) and not os.access(output_file, os.W_OK)
@@ -986,11 +985,12 @@ def main():
         # functions, and --log_exit should trace the atexit callbacks.
         atexit._run_exitfuncs()
         # An os.fork() child of the script returns here too
+        # Coverage saves its data in atexit._run_exitfuncs() too
         if (
             ui.tracer is not None
             and ui.tracer.exit_save_failed
             and os.getpid() == ui.parent_pid
-        ):
+        ):  # pragma: no cover
             # Fail if the trace is lost, unless the program already failed
             exc = sys.exception()
             if exc is None or (

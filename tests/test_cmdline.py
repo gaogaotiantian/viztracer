@@ -225,7 +225,12 @@ class TestCommandLineBasic(CmdlineTmpl):
         with tempfile.TemporaryDirectory() as tmpdir:
             directory = os.path.join(tmpdir, "result.json")
             os.mkdir(directory)
-            outputs = {directory: "it's a directory"}
+            not_directory = os.path.join(tmpdir, "file")
+            open(not_directory, "w").close()
+            outputs = {
+                directory: "it's a directory",
+                os.path.join(not_directory, "result.json"): "is not a directory",
+            }
             if sys.platform != "win32" and os.geteuid() != 0:
                 read_only = os.path.join(tmpdir, "read_only")
                 os.mkdir(read_only, 0o555)
