@@ -118,6 +118,11 @@ unicode_startswith(PyObject* s, const char* prefix, size_t prefix_len)
 // The writers fill the node after releasing the mutex. Another writer can
 // only take the same node if the whole buffer wraps during the fill, which
 // takes a tiny buffer and busy threads.
+//
+// When the buffer is full, the oldest node is dropped. It's the next node to
+// be taken, so it's emptied before its references are released: a dealloc can
+// run Python code, or block and suspend the critical section, and the next
+// writer can take the node then.
 static inline struct EventNode*
 get_next_node(TracerObject* self)
 {
@@ -135,7 +140,11 @@ get_next_node(TracerObject* self)
         if (self->buffer_head_idx >= self->buffer_size) {
             self->buffer_head_idx = 0;
         }
-        clear_node(self->buffer + self->buffer_tail_idx);
+        struct EventNode* oldest = self->buffer + self->buffer_tail_idx;
+        struct EventNode dropped = *oldest;
+        // The next writer doesn't set every field of the node
+        memset(&oldest->data, 0, sizeof(oldest->data));
+        clear_node(&dropped);
     } else {
         self->total_entries += 1;
     }

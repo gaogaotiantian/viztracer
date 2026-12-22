@@ -907,6 +907,55 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             expected_stdout="done",
         )
 
+    def test_threads_overflow_buffer(self):
+        # A writer that finds the buffer full drops the oldest node, which is the
+        # next one to be taken. Releasing its references can run a __del__, or
+        # block and suspend the critical section without the GIL. Another writer
+        # took the node then, and the rest of the clear wiped its new event,
+        # which crashed parse(). log_sparse keeps the __del__ untraced.
+        script = textwrap.dedent("""
+            import sys
+            import threading
+            import time
+
+            from viztracer import VizTracer
+
+            # Switch threads in the middle of a __del__ on GIL builds
+            sys.setswitchinterval(1e-6)
+            tracer = VizTracer(tracer_entries=100000, verbose=0, log_sparse=True)
+            done = threading.Event()
+
+            class Finalized:
+                def __del__(self):
+                    sum(range(20))
+
+            def worker():
+                while not done.is_set():
+                    tracer.log_instant("instant", {"n": 1})
+                    tracer.log_instant("instant", {"obj": Finalized()})
+
+            threads = [threading.Thread(target=worker) for _ in range(3)]
+            tracer.start()
+            for t in threads:
+                t.start()
+            for _ in range(20):
+                time.sleep(0.1)
+                tracer.stop()
+                tracer.parse()
+                tracer.start()
+            tracer.stop()
+            done.set()
+            for t in threads:
+                t.join()
+            print("done")
+            """)
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
     @unittest.skipIf(sys.platform == "win32", "os.fork() is not available on Windows")
     def test_fork_while_threads_tracing(self):
         # Other threads can be in a tracing callback when the process forks.
