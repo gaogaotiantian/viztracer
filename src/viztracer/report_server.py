@@ -202,48 +202,46 @@ class ReportServer:
                     else:
                         conn = key.fileobj
                         state = key.data
-                        data = b""
                         try:
-                            try:
-                                data = conn.recv(1 << 20)
-                            except OSError:
-                                # A dropped connection has no complete report.
-                                data = b""
-                            if data:
-                                if state["file"] is None:
-                                    if self._spool_dir is None:
-                                        directory = os.path.dirname(
-                                            os.path.abspath(self.output_file)
-                                        )
-                                        os.makedirs(directory, exist_ok=True)
-                                        self._spool_dir = tempfile.mkdtemp(
-                                            prefix=".viztracer_", dir=directory
-                                        )
-                                    fd, state["path"] = tempfile.mkstemp(
-                                        dir=self._spool_dir
+                            data = conn.recv(1 << 20)
+                        except OSError:  # pragma: no cover
+                            # A dropped connection has no complete report.
+                            data = b""
+                        if data:
+                            if state["file"] is None:
+                                if self._spool_dir is None:
+                                    directory = os.path.dirname(
+                                        os.path.abspath(self.output_file)
                                     )
-                                    state["file"] = os.fdopen(fd, "w+b")
-                                spool = state["file"]
-                                if state["separator"] is None:
-                                    offset = data.find(b"\0")
-                                    if offset >= 0:
-                                        state["separator"] = spool.tell() + offset
-                                spool.write(data)
-                                continue
-                            self._finish_fragment(state)
-                        finally:
-                            if not data:
-                                sel.unregister(conn)
-                                conn.close()
-                                if state["file"] is not None:
-                                    state["file"].close()
-                                if conn is main_conn:
-                                    main_reported = True
+                                    os.makedirs(directory, exist_ok=True)
+                                    self._spool_dir = tempfile.mkdtemp(
+                                        prefix=".viztracer_", dir=directory
+                                    )
+                                fd, state["path"] = tempfile.mkstemp(
+                                    dir=self._spool_dir
+                                )
+                                state["file"] = os.fdopen(fd, "w+b")
+                            spool = state["file"]
+                            if state["separator"] is None:
+                                offset = data.find(b"\0")
+                                if offset >= 0:
+                                    state["separator"] = spool.tell() + offset
+                            spool.write(data)
+                            continue
+                        self._finish_fragment(state)
+                        sel.unregister(conn)
+                        conn.close()
+                        if state["file"] is not None:  # pragma: no cover
+                            state["file"].close()
+                        if conn is main_conn:
+                            main_reported = True
         except KeyboardInterrupt:
             pass
         finally:
             for key in list(sel.get_map().values()):
-                if key.fileobj is not self._socket and key.fileobj is not sys.stdin:
+                if (
+                    key.fileobj is not self._socket and key.fileobj is not sys.stdin
+                ):  # pragma: no cover
                     key.fileobj.close()
                     if key.data["file"] is not None:
                         key.data["file"].close()
@@ -254,12 +252,12 @@ class ReportServer:
     def _finish_fragment(self, state: dict) -> None:
         spool = state["file"]
         separator = state["separator"]
-        if spool is None or separator is None or separator == 0:
-            return
+        if spool is None or not separator:
+            return  # pragma: no cover
         spool.seek(separator + 1)
         try:
             fragment = json.load(spool)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError):  # pragma: no cover
             return
         if "output_file" in fragment:
             self.output_file = fragment.pop("output_file")

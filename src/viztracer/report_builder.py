@@ -39,30 +39,17 @@ def _json_dumps(obj: Any) -> str:
     return ret
 
 
-def get_json(data: dict[str, Any] | str | tuple[str, dict]) -> dict[str, Any]:
-    # This function will return a json object if data is already json object
-    # or a opened file or a file path
+def get_json(data: dict[str, Any] | str) -> dict[str, Any]:
     if isinstance(data, dict):
-        # This is an object already
         return data
-    elif isinstance(data, str):
-        with open(data, encoding="utf-8") as f:
-            json_str = f.read()
-    elif isinstance(data, tuple):
-        from .report_writer import FragmentWriter
-
-        path, args = data
-        if args["type"] == "torch":
-            return FragmentWriter.load_torch(path, args["base_offset"])
-        raise ValueError("Unknown report type")
-
-    return _json_loads(json_str)
+    with open(data, encoding="utf-8") as f:
+        return _json_loads(f.read())
 
 
 class ReportBuilder:
     def __init__(
         self,
-        data: Sequence[str | dict | tuple[str, dict]] | dict[str, Any],
+        data: Sequence[str | dict] | dict[str, Any],
         verbose: int = 1,
         align: bool = False,
         minimize_memory: bool = False,
@@ -85,8 +72,6 @@ class ReportBuilder:
             for path in data:
                 if isinstance(path, dict):
                     continue
-                if isinstance(path, tuple):
-                    path = path[0]
                 if not isinstance(path, str):
                     raise TypeError("Path should be a string")
                 if not os.path.exists(path):

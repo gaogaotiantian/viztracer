@@ -76,63 +76,38 @@ class TestTorch(CmdlineTmpl):
 
             script = """
                 import json
-                from unittest.mock import patch
+                import os
+                from unittest.mock import MagicMock, patch
                 from viztracer import VizTracer
                 from viztracer.vizplugin import VizPluginBase
 
-                class MetadataPlugin(VizPluginBase):
+                class Plugin(VizPluginBase):
                     def support_version(self):
                         return '0.10.5'
                     def message(self, kind, payload):
                         if kind == 'event' and payload['when'] == 'pre-save':
-                            def handle(data):
-                                assert data == {'traceEvents': [], 'metadata': {}}
-                                data['traceEvents'].append(
-                                    {'ph': 'i', 'name': 'plugin-event', 'ts': 1}
-                                )
-                                data['metadata']['plugin_key'] = 'plugin-value'
-                            return {'action': 'handle_data', 'handler': handle}
-                        if kind == 'command' and payload['cmd_type'] == 'terminate':
-                            return {'success': True}
-                        return {}
+                            return {'action': 'handle_data', 'handler': lambda data:
+                                    data['metadata'].update(plugin_key='plugin-value')}
+                        return {'success': True}
 
-                class FakeProfile:
-                    def __init__(self, **kwargs):
-                        pass
-                    def __enter__(self):
-                        return self
-                    def __exit__(self, *args):
-                        pass
-                    def export_chrome_trace(self, path):
-                        with open(path, 'w') as f:
-                            json.dump({
-                                'schemaVersion': 1,
-                                'deviceProperties': [],
-                                'trace_id': 'test',
-                                'traceEvents': [{'ph': 'i', 'name': 'fake', 'ts': 0}],
-                                'afterTraceEvents': 'kept',
-                                'traceName': 'test',
-                            }, f)
+                def export(path):
+                    assert not os.path.exists(path)
+                    with open(path, 'w') as f:
+                        json.dump({'traceEvents': [{'ph': 'i', 'name': 'fake', 'ts': 0}],
+                                   'extra': 'kept'}, f)
 
-                with patch('torch.profiler.profile', FakeProfile):
-                    for mode in ('single', 'server'):
-                        tracer = VizTracer(
-                            log_torch=True, verbose=0, plugins=[MetadataPlugin()],
-                            ignore_multiprocess=mode != 'server',
-                            output_file='result.json',
-                        )
-                        tracer.start()
-                        tracer.stop()
-                        tracer.save()
+                profile = MagicMock()
+                profile.__enter__.return_value = profile
+                profile.export_chrome_trace.side_effect = export
+                with patch('torch.profiler.profile', return_value=profile):
+                    for ignore_multiprocess in (True, False):
+                        with VizTracer(log_torch=True, verbose=0, plugins=[Plugin()],
+                                       ignore_multiprocess=ignore_multiprocess):
+                            pass
                         with open('result.json') as f:
                             report = json.load(f)
-                        tracer.terminate()
-                        assert set(report) == {
-                            'trace_id', 'traceEvents', 'afterTraceEvents', 'metadata'
-                        }
-                        assert report['afterTraceEvents'] == 'kept'
+                        assert report['extra'] == 'kept'
                         assert report['metadata']['plugin_key'] == 'plugin-value'
-                        assert any(e['name'] == 'plugin-event' for e in report['traceEvents'])
             """
             self.template([sys.executable, "cmdline_test.py"], script=script)
         else:

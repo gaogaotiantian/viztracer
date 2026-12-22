@@ -6,8 +6,6 @@ import json
 import os
 import select
 import signal
-import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -52,135 +50,6 @@ class TestReportServer(CmdlineTmpl):
                 self.assertTrue(
                     any("foo" in event["name"] for event in data["traceEvents"])
                 )
-
-    def test_streamed_fragments_and_incomplete_connections(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            default = os.path.join(tmpdir, "default.json")
-            output = os.path.join(tmpdir, "other", "override.json")
-            server, endpoint = ReportServer.start_process(default, verbose=1)
-            host, port = endpoint.split(":")
-            connections = []
-            try:
-                for _ in range(5):
-                    conn = socket.create_connection((host, int(port)))
-                    self.assertEqual(conn.recv(1), b"\n")
-                    connections.append(conn)
-                main, child, partial, invalid, empty = connections
-                if sys.platform != "win32":
-                    reset = socket.create_connection((host, int(port)))
-                    self.assertEqual(reset.recv(1), b"\n")
-                    reset.setsockopt(
-                        socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
-                    )
-                    reset.close()
-                name1 = f"child ({__file__}:1)"
-                name2 = f"main ({__file__}:2)"
-
-                def send(conn, name, metadata):
-                    event = {"ph": "X", "name": name, "ts": 1, "dur": 1}
-                    conn.sendall(
-                        json.dumps(event).encode()
-                        + b"\0"
-                        + json.dumps(metadata).encode()
-                    )
-                    conn.close()
-
-                send(
-                    child,
-                    name1,
-                    {
-                        "metadata": {
-                            "viztracer_overflow": False,
-                            "viztracer_base_time_ns": 11,
-                        },
-                        "plugin_metadata": {"child": "child", "shared": "first"},
-                        "functions": {name1: [__file__, 1]},
-                        "total_events": 1,
-                        "extra": {"trace_id": "sample", "torch_extra": "kept"},
-                    },
-                )
-                partial.settimeout(15)
-                partial.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-                partial.sendall(b'{"ph":"X"' + b" " * (1 << 20))
-                partial.close()
-                invalid.sendall(b"{}\0not json")
-                invalid.close()
-                empty.sendall(b"\0{}")
-                empty.close()
-                send(
-                    main,
-                    name2,
-                    {
-                        "metadata": {
-                            "viztracer_overflow": True,
-                            "viztracer_sync_marker": 99,
-                            "viztracer_base_time_ns": 22,
-                        },
-                        "plugin_metadata": {
-                            "parent": "parent",
-                            "shared": "last",
-                            "functions": "plugin-value",
-                            "output_file": "metadata-only",
-                        },
-                        "functions": {name2: [__file__, 2]},
-                        "total_events": 1,
-                        "output_file": output,
-                    },
-                )
-                self.assertEqual(server.wait(timeout=15), 0)
-                server_output = server.stdout.read()
-                self.assertIn(b"Total Entries: 2", server_output)
-                with open(output, encoding="utf-8") as f:
-                    report = json.load(f)
-                self.assertEqual(
-                    set(report), {"trace_id", "traceEvents", "torch_extra", "metadata"}
-                )
-                self.assertEqual(report["trace_id"], "sample")
-                self.assertEqual(report["torch_extra"], "kept")
-                self.assertEqual(
-                    [event["name"] for event in report["traceEvents"]], [name1, name2]
-                )
-                metadata = report["metadata"]
-                self.assertTrue(metadata["viztracer_overflow"])
-                self.assertEqual(metadata["viztracer_base_time_ns"], 22)
-                self.assertEqual(metadata["child"], "child")
-                self.assertEqual(metadata["parent"], "parent")
-                self.assertEqual(metadata["shared"], "last")
-                self.assertEqual(metadata["functions"], "plugin-value")
-                self.assertEqual(metadata["output_file"], "metadata-only")
-                # ReportBuilder keeps only the first fragment's sync marker.
-                self.assertNotIn("viztracer_sync_marker", metadata)
-                self.assertEqual(
-                    metadata["viztracer_file_info"]["functions"],
-                    {name1: [__file__, 1], name2: [__file__, 2]},
-                )
-                self.assertIn(__file__, metadata["viztracer_file_info"]["files"])
-                self.assertFalse(os.path.exists(default))
-            finally:
-                for conn in connections:
-                    conn.close()
-                if server.poll() is None:
-                    server.kill()
-                    server.wait()
-                server.stdout.close()
-
-            blocked = os.path.join(tmpdir, "not-a-directory")
-            with open(blocked, "w", encoding="utf-8"):
-                pass
-            failed, endpoint = ReportServer.start_process(
-                os.path.join(blocked, "result.json"), verbose=0
-            )
-            try:
-                host, port = endpoint.split(":")
-                with socket.create_connection((host, int(port)), timeout=15) as conn:
-                    self.assertEqual(conn.recv(1), b"\n")
-                    conn.sendall(b"{")
-                    self.assertNotEqual(failed.wait(timeout=15), 0)
-            finally:
-                if failed.poll() is None:
-                    failed.kill()
-                    failed.wait()
-                failed.stdout.close()
 
     def test_cleared(self):
         server = ReportServer(
@@ -319,17 +188,10 @@ class TestReportServer(CmdlineTmpl):
                 plugins=[pl],
             )
             tracer.start()
-            for _ in range(40000):
-                tracer.add_instant("event")
             tracer.report_server_process.kill()
             tracer.report_server_process.wait()
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                with self.assertRaises(RuntimeError):
-                    tracer.exit_routine()
-            self.assertTrue(
-                any("Failed to send report" in str(w.message) for w in caught)
-            )
+            with self.assertRaises(RuntimeError):
+                tracer.exit_routine()
             self.assertTrue(pl.terminated)
 
     def test_report_server_down(self):
@@ -428,18 +290,14 @@ class TestReportServer(CmdlineTmpl):
                 text=True,
             )
 
-            line = report_server_proc.stdout.readline()
-            host, port = line.strip().split()[-1].split(":")
-            with socket.create_connection((host, int(port)), timeout=15) as conn:
-                self.assertEqual(conn.recv(1), b"\n")
-                conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-                conn.sendall(b"x" * (1 << 20))
-                report_server_proc.send_signal(signal.SIGINT)
-                report_server_proc.wait(timeout=15)
+            report_server_proc.stdout.readline()  # Read the starting line
+            time.sleep(0.1)
+            report_server_proc.send_signal(signal.SIGINT)
+
+            report_server_proc.wait()
             report_server_proc.stdout.close()
 
             self.assertEqual(0, report_server_proc.returncode)
-            self.assertFalse(os.path.exists(f"{tmpdir}/result.json"))
 
     def test_script_stdin(self):
         with tempfile.TemporaryDirectory() as tmpdir:

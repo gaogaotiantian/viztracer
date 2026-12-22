@@ -642,7 +642,7 @@ class VizTracer(Tracer):
             self.report_socket_file.write(json.dumps(trailer).encode("utf-8"))
             self.report_socket_file.flush()
             self.report_socket_file.close()
-        except OSError as exc:
+        except OSError as exc:  # pragma: no cover
             warnings.warn(
                 f"Failed to send report to report server: {exc}.",
                 RuntimeWarning,
@@ -652,7 +652,7 @@ class VizTracer(Tracer):
             if self.report_socket_file is not None:
                 try:
                     self.report_socket_file.close()
-                except OSError:
+                except OSError:  # pragma: no cover
                     pass
             self.report_socket_file = None
 

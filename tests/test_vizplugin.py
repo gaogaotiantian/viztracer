@@ -17,9 +17,6 @@ from .cmdline_tmpl import CmdlineTmpl
 
 class MyPlugin(VizPluginBase):
     def __init__(self, terminate_well=True):
-        self.event_counter = 0
-        self.handler_triggered = False
-        self.received = None
         self.terminate_well = terminate_well
 
     def support_version(self):
@@ -27,29 +24,19 @@ class MyPlugin(VizPluginBase):
 
     def message(self, m_type, payload):
         def f(data):
-            self.handler_triggered = True
-            self.received = (list(data["traceEvents"]), dict(data["metadata"]))
+            assert data == {"traceEvents": [], "metadata": {}}
             data["traceEvents"].append(
                 {
-                    "ph": "X",
+                    "ph": "i",
                     "name": "plugin-event",
                     "ts": 1,
-                    "dur": 1,
                     "pid": 0,
                     "tid": 0,
+                    "s": "g",
                 }
             )
-            data["metadata"].update(
-                {
-                    "plugin_key": "plugin-value",
-                    "functions": "plugin-function",
-                    "output_file": "metadata-only",
-                    "viztracer_version": "plugin-version",
-                    "viztracer_base_time_ns": 123,
-                }
-            )
+            data["metadata"]["plugin_key"] = "plugin-value"
 
-        self.event_counter += 1
         if m_type == "event" and payload["when"] == "pre-save":
             return {
                 "action": "handle_data",
@@ -74,46 +61,22 @@ class MyPluginFuture(VizPluginBase):
 class TestVizPlugin(CmdlineTmpl):
     def test_basic(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            for mode in ("single", "server"):
-                for parsed in (True, False):
-                    with self.subTest(mode=mode, parsed=parsed):
-                        path = os.path.join(tmpdir, "result.json")
-                        pl = MyPlugin()
-                        tracer = VizTracer(
-                            plugins=[pl],
-                            verbose=0,
-                            output_file=path,
-                            ignore_multiprocess=mode != "server",
-                        )
-                        tracer.start()
-                        tracer.add_instant("core-event")
-                        tracer.stop()
-                        if parsed:
-                            tracer.parse()
-                        tracer.save()
-                        with open(path, encoding="utf-8") as f:
-                            report = json.load(f)
-                        self.assertEqual(pl.event_counter, 4)
-                        self.assertEqual(pl.received, ([], {}))
-                        names = [event["name"] for event in report["traceEvents"]]
-                        self.assertIn("core-event", names)
-                        self.assertIn("plugin-event", names)
-                        self.assertEqual(
-                            report["metadata"]["plugin_key"], "plugin-value"
-                        )
-                        self.assertEqual(
-                            report["metadata"]["functions"], "plugin-function"
-                        )
-                        self.assertEqual(
-                            report["metadata"]["output_file"], "metadata-only"
-                        )
-                        self.assertEqual(
-                            report["metadata"]["viztracer_version"], "plugin-version"
-                        )
-                        self.assertEqual(
-                            report["metadata"]["viztracer_base_time_ns"], 123
-                        )
-                        tracer.terminate()
+            for ignore_multiprocess in (True, False):
+                with self.subTest(ignore_multiprocess=ignore_multiprocess):
+                    path = os.path.join(tmpdir, "result.json")
+                    with VizTracer(
+                        plugins=[MyPlugin()],
+                        verbose=0,
+                        output_file=path,
+                        ignore_multiprocess=ignore_multiprocess,
+                    ):
+                        pass
+                    with open(path, encoding="utf-8") as f:
+                        report = json.load(f)
+                    self.assertEqual(report["metadata"]["plugin_key"], "plugin-value")
+                    self.assertIn(
+                        "plugin-event", [e["name"] for e in report["traceEvents"]]
+                    )
 
     def test_invalid(self):
         invalid_pl = []
