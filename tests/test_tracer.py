@@ -101,6 +101,10 @@ class TestTracer(BaseTmpl):
                         else:
                             self.assertNotIn("viztracer_file_info", metadata)
 
+    def test_missing_frozen_source(self):
+        for name in ("<frozen invalid", "<frozen does_not_exist>", "<frozen sys>"):
+            self.assertIsNone(ReportWriter.get_source_from_filename(name))
+
     def test_socket_save_leaves_file_info_to_server(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "socket.json")

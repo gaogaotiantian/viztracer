@@ -104,7 +104,7 @@ class FragmentWriter:
             self._separator()
             while size:
                 chunk = source.read(min(size, 1024 * 1024))
-                if not chunk:
+                if not chunk:  # pragma: no cover
                     raise EOFError("Trace file was truncated while combining")
                 self.file.write(chunk)
                 size -= len(chunk)
