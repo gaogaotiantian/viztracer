@@ -412,10 +412,45 @@ get_thread_info(TracerObject* self)
     return info;
 }
 
+// Detach info from its tracer and free what it owns, except the struct itself.
+// Call with the GIL and snaptrace_mutex held. Everything is taken out of info
+// before anything is freed: freeing a Python object can run arbitrary code and
+// let other threads in, and they must not find a half-freed info. Calling it
+// again on the same info does nothing.
+static void
+snaptrace_releasethreadinfo(struct ThreadInfo* info)
+{
+    struct FunctionNode* node = info->stack_top;
+    PyObject* curr_task = info->curr_task;
+    PyObject* curr_task_frame = (PyObject*)info->curr_task_frame;
+
+    if (info->metadata_node) {
+        info->metadata_node->thread_info = NULL;
+        info->metadata_node = NULL;
+    }
+    info->stack_top = NULL;
+    info->curr_task = NULL;
+    info->curr_task_frame = NULL;
+
+    if (node) {
+        while (node->prev) {
+            node = node->prev;
+        }
+    }
+    while (node) {
+        struct FunctionNode* next = node->next;
+        Py_XDECREF(node->args);
+        Py_XDECREF(node->func);
+        PyMem_FREE(node);
+        node = next;
+    }
+    Py_XDECREF(curr_task);
+    Py_XDECREF(curr_task_frame);
+}
+
 static void
 snaptrace_threaddestructor(void* key) {
     struct ThreadInfo* info = key;
-    struct FunctionNode* tmp = NULL;
     if (info) {
         // A thread can exit after the interpreter is gone -- for example a
         // native thread pool that outlives Py_FinalizeEx() and is joined by a
@@ -428,26 +463,7 @@ snaptrace_threaddestructor(void* key) {
         }
         PyGILState_STATE state = PyGILState_Ensure();
         SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-        info->paused = 0;
-        info->curr_stack_depth = 0;
-        info->ignore_stack_depth = 0;
-        info->tid = 0;
-        if (info->stack_top) {
-            while (info->stack_top->prev) {
-                info->stack_top = info->stack_top->prev;
-            }
-            while (info->stack_top) {
-                tmp = info->stack_top;
-                Py_CLEAR(tmp->args);
-                Py_CLEAR(tmp->func);
-                info->stack_top = info->stack_top->next;
-                PyMem_FREE(tmp);
-            }
-        }
-        info->stack_top = NULL;
-        Py_CLEAR(info->curr_task);
-        Py_CLEAR(info->curr_task_frame);
-        info->metadata_node->thread_info = NULL;
+        snaptrace_releasethreadinfo(info);
         PyMem_FREE(info);
         SNAPTRACE_THREAD_PROTECT_END();
         PyGILState_Release(state);
@@ -2426,8 +2442,26 @@ static PyMethodDef Tracer_methods[] = {
 static PyObject* 
 Tracer_New(PyTypeObject* type, PyObject* args, PyObject* kwargs)
 {
+    // Create the key here rather than in __init__, which can run more than
+    // once or fail early, so that every Tracer owns exactly one key
+#if _WIN32
+    DWORD tls_index = TlsAlloc();
+    if (tls_index == TLS_OUT_OF_INDEXES) {
+#else
+    pthread_key_t thread_key;
+    if (pthread_key_create(&thread_key, snaptrace_threaddestructor)) {
+#endif
+        PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to create the thread-local storage key");
+        return NULL;
+    }
+
     TracerObject* self = (TracerObject*) type->tp_alloc(type, 0);
     if (self) {
+#if _WIN32
+        self->dwTlsIndex = tls_index;
+#else
+        self->thread_key = thread_key;
+#endif
         set_collecting(self, 0);
         self->total_entries = 0;
         self->check_flags = 0;
@@ -2443,6 +2477,12 @@ Tracer_New(PyTypeObject* type, PyObject* args, PyObject* kwargs)
         self->buffer_tail_idx = 0;
         self->sync_marker = 0;
         self->metadata_head = NULL;
+    } else {
+#if _WIN32
+        TlsFree(tls_index);
+#else
+        pthread_key_delete(thread_key);
+#endif
     }
 
     return (PyObject*) self;
@@ -2470,18 +2510,6 @@ Tracer_Init(TracerObject* self, PyObject* args, PyObject* kwargs)
         return -1;
     }
 
-#if _WIN32
-    if ((self->dwTlsIndex = TlsAlloc()) == TLS_OUT_OF_INDEXES) {
-        printf("Error on TLS!\n");
-        exit(-1);
-    }
-#else
-    if (pthread_key_create(&self->thread_key, snaptrace_threaddestructor)) {
-        perror("Failed to create Tss_Key");
-        exit(-1);
-    }
-#endif
-
     return 0;
 }
 
@@ -2501,6 +2529,30 @@ Tracer_dealloc(TracerObject* self)
     Py_XDECREF(self->include_files);
     Py_XDECREF(self->exclude_files);
     PyMem_FREE(self->buffer);
+
+    // A thread that exits later must not reach this tracer through its info,
+    // so detach all of them before the MetadataNodes are freed. Only the
+    // current thread's info can be freed here: another thread may be exiting
+    // and already have handed its info to snaptrace_threaddestructor(), which
+    // frees it. The infos of threads that exit after the key is deleted leak,
+    // but they no longer own anything.
+    struct ThreadInfo* curr_info = find_thread_info(self);
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    for (struct MetadataNode* node = self->metadata_head; node; node = node->next) {
+        if (node->thread_info) {
+            snaptrace_releasethreadinfo(node->thread_info);
+        }
+    }
+    if (curr_info) {
+        snaptrace_releasethreadinfo(curr_info);
+        PyMem_FREE(curr_info);
+    }
+    SNAPTRACE_THREAD_PROTECT_END();
+#if _WIN32
+    TlsFree(self->dwTlsIndex);
+#else
+    pthread_key_delete(self->thread_key);
+#endif
 
     struct MetadataNode* node = self->metadata_head;
     struct MetadataNode* prev = NULL;
