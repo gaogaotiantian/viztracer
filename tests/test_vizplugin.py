@@ -4,6 +4,9 @@
 
 import builtins
 import io
+import json
+import os
+import tempfile
 from contextlib import redirect_stdout
 
 from viztracer import VizTracer
@@ -14,8 +17,6 @@ from .cmdline_tmpl import CmdlineTmpl
 
 class MyPlugin(VizPluginBase):
     def __init__(self, terminate_well=True):
-        self.event_counter = 0
-        self.handler_triggered = False
         self.terminate_well = terminate_well
 
     def support_version(self):
@@ -23,9 +24,19 @@ class MyPlugin(VizPluginBase):
 
     def message(self, m_type, payload):
         def f(data):
-            self.handler_triggered = True
+            assert data == {"traceEvents": [], "metadata": {}}
+            data["traceEvents"].append(
+                {
+                    "ph": "i",
+                    "name": "plugin-event",
+                    "ts": 1,
+                    "pid": 0,
+                    "tid": 0,
+                    "s": "g",
+                }
+            )
+            data["metadata"]["plugin_key"] = "plugin-value"
 
-        self.event_counter += 1
         if m_type == "event" and payload["when"] == "pre-save":
             return {
                 "action": "handle_data",
@@ -49,13 +60,23 @@ class MyPluginFuture(VizPluginBase):
 
 class TestVizPlugin(CmdlineTmpl):
     def test_basic(self):
-        pl = MyPlugin()
-        tracer = VizTracer(plugins=[pl], verbose=0)
-        tracer.start()
-        tracer.stop()
-        tracer.save()
-        self.assertEqual(pl.event_counter, 4)
-        self.assertEqual(pl.handler_triggered, True)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for ignore_multiprocess in (True, False):
+                with self.subTest(ignore_multiprocess=ignore_multiprocess):
+                    path = os.path.join(tmpdir, "result.json")
+                    with VizTracer(
+                        plugins=[MyPlugin()],
+                        verbose=0,
+                        output_file=path,
+                        ignore_multiprocess=ignore_multiprocess,
+                    ):
+                        pass
+                    with open(path, encoding="utf-8") as f:
+                        report = json.load(f)
+                    self.assertEqual(report["metadata"]["plugin_key"], "plugin-value")
+                    self.assertIn(
+                        "plugin-event", [e["name"] for e in report["traceEvents"]]
+                    )
 
     def test_invalid(self):
         invalid_pl = []

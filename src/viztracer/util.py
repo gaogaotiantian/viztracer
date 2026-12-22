@@ -80,6 +80,50 @@ def same_line_print(s: str, width: int = 80, **kwargs) -> None:
     safe_print(f"\r{s}", end=_same_line_print_end, flush=True, **kwargs)
 
 
+def print_report_messages(messages: list[tuple[str, dict]], verbose: int) -> None:
+    if verbose > 0:
+        same_line_print("")
+        for msg_type, msg_args in messages:
+            if msg_type == "overflow":
+                safe_print("")
+                color_print(
+                    "WARNING",
+                    (
+                        "Circular buffer is full, you lost some early data, "
+                        "but you still have the most recent data."
+                    ),
+                )
+                color_print(
+                    "WARNING",
+                    '    If you need more buffer, use "viztracer --tracer_entries <entry_number>"',
+                )
+                color_print(
+                    "WARNING",
+                    "    Or, you can try the filter options to filter out some data you don't need",
+                )
+                color_print("WARNING", "    use --quiet to shut me up")
+                safe_print("")
+            elif msg_type == "total_entries":
+                safe_print(f"Total Entries: {msg_args['total_entries']}")
+            elif msg_type == "view_command":
+                report_abspath = os.path.abspath(msg_args["output_file"])
+                safe_print("Use the following command to open the report:")
+                if " " in report_abspath:
+                    color_print("OKGREEN", f'vizviewer "{report_abspath}"')
+                else:
+                    color_print("OKGREEN", f"vizviewer {report_abspath}")
+            elif msg_type == "invalid_json":
+                safe_print("")
+                color_print(
+                    "WARNING",
+                    "Found and ignored invalid json file, you may lost some process data.",
+                )
+                color_print("WARNING", "Invalid json file:")
+                for msg in msg_args["paths"]:
+                    color_print("WARNING", f"    {msg}")
+                safe_print("")
+
+
 def unique_file_name(exec_name: str) -> str:
     # Get the base name of the executable
     filename = os.path.basename(exec_name)

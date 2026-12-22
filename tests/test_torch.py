@@ -73,6 +73,43 @@ class TestTorch(CmdlineTmpl):
                 script=script,
                 check_func=check_func,
             )
+
+            script = """
+                import json
+                import os
+                from unittest.mock import MagicMock, patch
+                from viztracer import VizTracer
+                from viztracer.vizplugin import VizPluginBase
+
+                class Plugin(VizPluginBase):
+                    def support_version(self):
+                        return '0.10.5'
+                    def message(self, kind, payload):
+                        if kind == 'event' and payload['when'] == 'pre-save':
+                            return {'action': 'handle_data', 'handler': lambda data:
+                                    data['metadata'].update(plugin_key='plugin-value')}
+                        return {'success': True}
+
+                def export(path):
+                    assert not os.path.exists(path)
+                    with open(path, 'w') as f:
+                        json.dump({'traceEvents': [{'ph': 'i', 'name': 'fake', 'ts': 0}],
+                                   'extra': 'kept'}, f)
+
+                profile = MagicMock()
+                profile.__enter__.return_value = profile
+                profile.export_chrome_trace.side_effect = export
+                with patch('torch.profiler.profile', return_value=profile):
+                    for ignore_multiprocess in (True, False):
+                        with VizTracer(log_torch=True, verbose=0, plugins=[Plugin()],
+                                       ignore_multiprocess=ignore_multiprocess):
+                            pass
+                        with open('result.json') as f:
+                            report = json.load(f)
+                        assert report['extra'] == 'kept'
+                        assert report['metadata']['plugin_key'] == 'plugin-value'
+            """
+            self.template([sys.executable, "cmdline_test.py"], script=script)
         else:
             script = """
                 from viztracer import VizTracer

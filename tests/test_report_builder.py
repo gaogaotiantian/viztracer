@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
+import gzip
 import io
 import json
 import os
@@ -157,11 +158,12 @@ class TestReportBuilder(BaseTmpl):
                 for _ in range(10):
                     a.append(1)
 
-            rb = ReportBuilder([file_path1, file_path2], verbose=0)
-            with io.StringIO() as s:
-                rb.save(output_file=s)
-                data = json.loads(s.getvalue())
-                self.assertTrue(data["metadata"]["viztracer_overflow"])
+            with open(file_path1, encoding="utf-8") as f:
+                first_report = json.load(f)
+            output = os.path.join(tmpdir, "combined.json.gz")
+            ReportBuilder([first_report, file_path2], verbose=1).save(output)
+            with gzip.open(output, "rt", encoding="utf-8") as f:
+                self.assertTrue(json.load(f)["metadata"]["viztracer_overflow"])
 
             # Try to combine with an empty file
             empty_file = os.path.join(tmpdir, "empty.json")

@@ -166,13 +166,16 @@ class TestTracer(BaseTmpl):
         tracer.start()
         tracer.add_raw({"ph": "X", "name": name, "ts": 1, "dur": 1})
         tracer.add_raw({"ph": "X", "name": "synthetic", "ts": 1, "dur": 1})
+        tracer.add_raw({"ph": "X", "name": "nul\0name", "ts": 1, "dur": 1})
         foo()
         tracer.add_raw({"ph": "X", "name": name, "ts": 1, "dur": 1})
         tracer.add_raw({"ph": "i", "name": "instant", "ts": 1})
         tracer.stop()
         buf = io.BytesIO()
         result = tracer.dump(buf, os.getpid(), "custom process")
+        self.assertNotIn(b"\0", buf.getvalue())
         events = json.loads(b"[" + buf.getvalue() + b"]")
+        self.assertEqual(result["event_count"], len(events))
 
         # dump() writes the same metadata events as load()
         metadata = [e for e in events if e["name"] == "process_name"]
@@ -186,7 +189,9 @@ class TestTracer(BaseTmpl):
         foo_events = [e for e in events if e["name"] == name]
         self.assertEqual(len(foo_events), 3)
         self.assertTrue(all(event["ph"] == "X" for event in foo_events))
-        self.assertEqual(result["functions"], {**functions, "synthetic": None})
+        self.assertEqual(
+            result["functions"], {**functions, "synthetic": None, "nul\0name": None}
+        )
 
         # dump() accepts any binary writable object, e.g. a gzip file
         tracer.start()

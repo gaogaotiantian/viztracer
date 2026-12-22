@@ -17,8 +17,7 @@ import threading
 import time
 import warnings
 import weakref
-import zlib
-from typing import Any, BinaryIO, Callable, Literal, Sequence, TextIO
+from typing import Any, BinaryIO, Callable, Literal, Sequence, cast
 
 from viztracer.snaptrace import Tracer
 
@@ -28,9 +27,8 @@ from .patch import (
     uninstall_all_hooks,
     unpatch_multiprocessing_pool,
 )
-from .report_builder import ReportBuilder
 from .report_server import ReportServer
-from .report_writer import ReportWriter
+from .report_writer import FragmentWriter, ReportWriter
 from .util import frame_stack_has_func, safe_print, same_line_print
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
@@ -518,79 +516,72 @@ class VizTracer(Tracer):
 
     def save_report(
         self,
-        output_file: str | TextIO,
+        output_file: str,
         file_info: bool | None = None,
         verbose: int | None = None,
     ) -> None:
         # The buffer can only be read after the tracer stops
         self.stop()
-
+        if not isinstance(output_file, str):
+            raise ValueError("output_file should be a string")
         if file_info is None:
             file_info = self.file_info
+        output_file = os.path.abspath(output_file)
+        if not output_file.endswith((".json", ".gz")):
+            raise ValueError("Only json and gz are supported")
+        os.makedirs(os.path.dirname(output_file), exist_ok=True)
+        with ReportWriter(output_file, file_info=file_info) as writer:
+            self._write_fragment(writer)
 
-        if verbose is None:
-            verbose = self.verbose
-
-        if isinstance(output_file, str):
-            output_file = os.path.abspath(output_file)
-            if not output_file.endswith((".json", ".gz")):
-                raise ValueError("Only json and gz are supported")
-            if not os.path.isdir(os.path.dirname(output_file)):
-                os.makedirs(os.path.dirname(output_file), exist_ok=True)
-
-        if isinstance(output_file, str) and not self.log_torch:
-            with ReportWriter(output_file, file_info=file_info) as writer:
-                if self.parsed:
-                    self._plugin_manager.event("pre-save")
-                    metadata = dict(self.data["metadata"])
-                    metadata["viztracer_base_time_ns"] = self.get_base_time()
-                    writer.add_events(self.data["traceEvents"], metadata)
-                else:
-                    metadata = {}
-                    sync_marker = self.get_sync_marker()
-                    if sync_marker is not None:
-                        metadata["viztracer_sync_marker"] = sync_marker
-                    metadata["viztracer_base_time_ns"] = self.get_base_time()
-                    result = writer.add_dump(
-                        self, self._get_pid(), self._get_process_name(), metadata
-                    )
-                    self.total_entries = result["total_entries"]
-                    if self._plugin_manager.has_plugin:
-                        self.data = {"traceEvents": []}
-                        self._plugin_manager.event("pre-save")
-                        writer.add_events(self.data["traceEvents"], {})
-        else:
-            if not self.parsed:
-                self.parse()
-
+    def _plugin_data(self) -> dict[str, Any]:
+        previous = self.data
+        self.data = {"traceEvents": [], "metadata": {}}
+        try:
             self._plugin_manager.event("pre-save")
+            return self.data
+        finally:
+            self.data = previous
 
-            if self.log_torch and self.torch_profile is not None:
-                import tempfile
+    def _read_torch_trace(self) -> dict[str, Any]:
+        import tempfile
 
-                with tempfile.NamedTemporaryFile(suffix=".json") as tmpfile:
-                    self.torch_profile.export_chrome_trace(tmpfile.name)
-                    rb = ReportBuilder(
-                        [
-                            (
-                                tmpfile.name,
-                                {"type": "torch", "base_offset": self.torch_base_times},
-                            ),
-                            self.data,
-                        ],
-                        0,
-                        minimize_memory=self.minimize_memory,
-                        base_time=self.get_base_time(),
-                    )
-                    rb.save(output_file=output_file, file_info=file_info)
-            else:
-                rb = ReportBuilder(
-                    self.data,
-                    0,
-                    minimize_memory=self.minimize_memory,
-                    base_time=self.get_base_time(),
-                )
-                rb.save(output_file=output_file, file_info=file_info)
+        assert self.torch_profile is not None
+
+        # torch writes the file itself, which Windows doesn't allow while a
+        # NamedTemporaryFile still holds it open
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "torch.json")
+            self.torch_profile.export_chrome_trace(path)
+            return FragmentWriter.load_torch(path, self.torch_base_times)
+
+    def _write_fragment(self, writer: FragmentWriter) -> None:
+        if self.log_torch and self.torch_profile is not None:
+            trace = self._read_torch_trace()
+            writer.extra = {
+                key: value
+                for key, value in trace.items()
+                if key not in ("traceEvents", "metadata")
+            }
+            writer.add_events(trace["traceEvents"], trace.get("metadata", {}))
+
+        if self.parsed:
+            metadata = dict(self.data["metadata"])
+            metadata["viztracer_base_time_ns"] = self.get_base_time()
+            writer.add_events(self.data["traceEvents"], metadata)
+        else:
+            metadata = {}
+            sync_marker = self.get_sync_marker()
+            if sync_marker is not None:
+                metadata["viztracer_sync_marker"] = sync_marker
+            metadata["viztracer_base_time_ns"] = self.get_base_time()
+            result = writer.add_dump(
+                self, self._get_pid(), self._get_process_name(), metadata
+            )
+            self.total_entries = result["total_entries"]
+        if self._plugin_manager.has_plugin:
+            plugin_data = self._plugin_data()
+            writer.add_events(plugin_data["traceEvents"], {})
+            writer.plugin_metadata.update(plugin_data["metadata"])
 
     @_control
     def save(
@@ -625,9 +616,6 @@ class VizTracer(Tracer):
             enabled = True
             self.stop()
 
-        payload = io.StringIO()
-        self.save_report(output_file=payload, file_info=False, verbose=verbose)
-
         if output_file is None:
             output_file = self.output_file
 
@@ -637,21 +625,35 @@ class VizTracer(Tracer):
                 output_file = ".".join(output_file_parts)
 
         try:
-            data = {"payload": payload.getvalue()}
+            writer = FragmentWriter(cast(BinaryIO, self.report_socket_file))
+            self._write_fragment(writer)
+            trailer = {
+                "metadata": writer.metadata or {},
+                "functions": writer.functions,
+                "total_events": writer.total_events,
+            }
+            if writer.plugin_metadata:
+                trailer["plugin_metadata"] = writer.plugin_metadata
+            if writer.extra:
+                trailer["extra"] = writer.extra
             if self.report_server_process is not None:
-                data["output_file"] = output_file
-            self.report_socket_file.write(
-                zlib.compress(json.dumps(data).encode("utf-8"))
-            )
+                trailer["output_file"] = output_file
+            self.report_socket_file.write(b"\0")  # JSON escapes NUL.
+            self.report_socket_file.write(json.dumps(trailer).encode("utf-8"))
             self.report_socket_file.flush()
             self.report_socket_file.close()
-        except Exception as exc:
+        except OSError as exc:  # pragma: no cover
             warnings.warn(
                 f"Failed to send report to report server: {exc}.",
                 RuntimeWarning,
                 2,
             )
         finally:
+            if self.report_socket_file is not None:
+                try:
+                    self.report_socket_file.close()
+                except OSError:  # pragma: no cover
+                    pass
             self.report_socket_file = None
 
         if self.report_server_process is not None:

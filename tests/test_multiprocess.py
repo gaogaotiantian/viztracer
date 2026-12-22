@@ -82,6 +82,7 @@ class TestSubprocess(CmdlineTmpl):
                 pids.add(entry["pid"])
             self.assertEqual(len(pids), 4)
             info = data["metadata"]["viztracer_file_info"]
+            self.assertTrue(any("cmdline_test.py" in path for path in info["files"]))
             child_files = [path for path in info["files"] if path.endswith("child.py")]
             self.assertEqual(len(child_files), 1)
             self.assertIn("def fib(n):", info["files"][child_files[0]][0])
@@ -560,6 +561,12 @@ class TestMultiprocessing(CmdlineTmpl):
                 check_func(data)
 
     def test_multiprocessing_entry_limit(self):
+        def check_report(data):
+            metadata = data["metadata"]
+            self.assertTrue(metadata["viztracer_overflow"])
+            self.assertIsInstance(metadata["viztracer_base_time_ns"], int)
+            self.assertTrue(metadata["viztracer_file_info"]["functions"])
+
         result = self.template(
             [
                 "viztracer",
@@ -572,6 +579,7 @@ class TestMultiprocessing(CmdlineTmpl):
             expected_output_file="result.json",
             script=file_multiprocessing,
             expected_entries=20,
+            check_func=check_report,
             concurrency="multiprocessing",
         )
         self.assertIn("buffer is full", result.stdout.decode())

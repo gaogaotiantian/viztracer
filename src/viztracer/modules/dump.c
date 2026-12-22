@@ -650,7 +650,8 @@ write_meta(Writer* w, unsigned long pid, unsigned long tid, const char* kind, Py
 
 // dump() writes the elements of the trace event array, comma-separated, to
 // any binary writable object, and returns a dict with the report metadata:
-//   {"overflow": bool, "total_entries": int, "functions": {name: [filename, lineno]}}
+//   {"overflow": bool, "total_entries": int, "event_count": int,
+//    "functions": {name: [filename, lineno]}}
 // The caller passes the pid and the process name, and is responsible for the
 // surrounding "traceEvents" array and the report header/footer. The events
 // are written in the same order, and with the same content, as load()
@@ -672,6 +673,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     PyObject* value = NULL;
     Py_ssize_t pos = 0;
     unsigned long counter = 0;
+    unsigned long metadata_count = 2;
     uint8_t overflowed = 0;
     int log_async = 0;
 
@@ -721,6 +723,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     W_LIT(&d.w, "}}");
 
     for (metadata_node = self->metadata_head; metadata_node; metadata_node = metadata_node->next) {
+        metadata_count++;
         W_LIT(&d.w, ",");
         write_meta(&d.w, d.pid, metadata_node->tid, "thread_name", metadata_node->name);
     }
@@ -747,6 +750,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
             if (d.w.failed) {
                 break;
             }
+            metadata_count++;
             W_LIT(&d.w, ",");
             write_meta(&d.w, d.pid, (unsigned long)(((uintptr_t)key) & 0xffffff), "thread_name", value);
         }
@@ -762,9 +766,10 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
         Py_XDECREF(d.functions);
         return NULL;
     }
-    result = Py_BuildValue("{s:O,s:k,s:O}",
+    result = Py_BuildValue("{s:O,s:k,s:k,s:O}",
             "overflow", overflowed ? Py_True : Py_False,
             "total_entries", counter,
+            "event_count", counter + metadata_count,
             "functions", d.functions);
     Py_XDECREF(d.functions);
     return result;
