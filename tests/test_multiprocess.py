@@ -790,6 +790,49 @@ class TestMultiprocessing(CmdlineTmpl):
         self.assertEqual(result.returncode, 23)
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_process_pool_broken(self):
+        # A broken ProcessPoolExecutor terminates its other workers by SIGTERM
+        # and joins them. They must save the trace and die, the worker loop
+        # catches a SystemExit raised in the task
+        script = textwrap.dedent("""
+            import multiprocessing
+            import os
+            import signal
+            import time
+            from concurrent.futures import ProcessPoolExecutor
+
+
+            def init(event):
+                global started
+                started = event
+
+
+            def work(i):
+                if i == 0:
+                    started.wait()
+                    os.kill(os.getpid(), signal.SIGKILL)
+                # Like a long call into C, handle the pool's SIGTERMs late
+                signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+                started.set()
+                time.sleep(1)
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+
+
+            if __name__ == "__main__":
+                started = multiprocessing.Event()
+                with ProcessPoolExecutor(2, initializer=init, initargs=(started,)) as pool:
+                    pool.submit(work, 0)
+                    pool.submit(work, 1)
+                print("shutdown", flush=True)
+        """)
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            script=script,
+            expected_stdout="shutdown",
+            check_func=lambda data: self.assertFunctionInEvents(data, "work ("),
+        )
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_os_fork_sigmask(self):
         # viztracer blocks SIGTERM during fork and must restore the mask after
         script = textwrap.dedent("""
@@ -1220,7 +1263,10 @@ class TestInlineSupport(CmdlineTmpl):
 
     @unittest.skipIf(sys.platform == "win32", "Can't send SIGTERM on Windows")
     def test_inline_sigterm(self):
-        for ignore_multiprocess in (True, False):
+        # The trace is saved, then the process dies by SIGTERM without leaving
+        # the with block. The tracer that owns the report server exits through
+        # SystemExit instead, so the program's cleanup can stop the children
+        for ignore_multiprocess, returncode in ((True, -signal.SIGTERM), (False, 0)):
             with self.subTest(ignore_multiprocess=ignore_multiprocess):
                 script = textwrap.dedent(f"""
                     import time
@@ -1233,12 +1279,15 @@ class TestInlineSupport(CmdlineTmpl):
                             time.sleep(0.5)
                 """)
 
-                self.template(
+                result = self.template(
                     [sys.executable, "cmdline_test.py"],
                     expected_output_file="result.json",
                     script=script,
                     send_sig=(signal.SIGTERM, "ready"),
+                    success=returncode == 0,
+                    check_func=lambda data: self.assertIn("traceEvents", data),
                 )
+                self.assertEqual(result.returncode, returncode)
 
     def test_inline_hook_uninstall(self):
         script = textwrap.dedent("""
