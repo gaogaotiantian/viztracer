@@ -879,29 +879,32 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             expected_stdout="done",
         )
 
-    @unittest.skipIf(
-        not sysconfig.get_config_var("Py_GIL_DISABLED"), "Only races without the GIL"
-    )
     def test_threads_overflow_buffer(self):
-        # A writer that finds the buffer full drops the oldest node. Clearing it
-        # could suspend the critical section, and another writer took the node
-        # while it was cleared, which crashed parse()
+        # A writer that finds the buffer full drops the oldest node, which is the
+        # next one to be taken. Releasing its references can run a __del__, or
+        # block and suspend the critical section without the GIL. Another writer
+        # took the node then, and the rest of the clear wiped its new event,
+        # which crashed parse(). log_sparse keeps the __del__ untraced.
         script = textwrap.dedent("""
+            import sys
             import threading
             import time
 
             from viztracer import VizTracer
 
-            tracer = VizTracer(tracer_entries=100000, verbose=0)
+            # Switch threads in the middle of a __del__ on GIL builds
+            sys.setswitchinterval(1e-6)
+            tracer = VizTracer(tracer_entries=100000, verbose=0, log_sparse=True)
             done = threading.Event()
 
-            def f():
-                pass
+            class Finalized:
+                def __del__(self):
+                    sum(range(20))
 
             def worker():
                 while not done.is_set():
-                    f()
                     tracer.log_instant("instant", {"n": 1})
+                    tracer.log_instant("instant", {"obj": Finalized()})
 
             threads = [threading.Thread(target=worker) for _ in range(3)]
             tracer.start()
