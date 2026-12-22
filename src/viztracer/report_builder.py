@@ -94,9 +94,14 @@ class ReportBuilder:
                         )
                     try:
                         self.jsons.append(get_json(j))
-                    except (json.JSONDecodeError, stdlib_json.JSONDecodeError):
-                        assert isinstance(j, str)
-                        self.invalid_json_paths.append(j)
+                    except (
+                        json.JSONDecodeError,
+                        stdlib_json.JSONDecodeError,
+                        UnicodeDecodeError,
+                    ):
+                        path = j[0] if isinstance(j, tuple) else j
+                        assert isinstance(path, str)
+                        self.invalid_json_paths.append(path)
                 if len(self.invalid_json_paths) > 0:
                     self.final_messages.append(
                         ("invalid_json", {"paths": self.invalid_json_paths})
