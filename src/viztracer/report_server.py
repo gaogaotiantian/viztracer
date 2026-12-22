@@ -159,10 +159,9 @@ class ReportServer:
                         # No active connections
                         break
                     else:
-                        if (
-                            len(sel.get_map()) - const_count != unfinished_children
-                            and self.verbose > 0
-                        ):
+                        # Print even with --quiet so that waiting for a
+                        # child that never exits doesn't look like a hang
+                        if len(sel.get_map()) - const_count != unfinished_children:
                             unfinished_children = len(sel.get_map()) - const_count
                             same_line_print(
                                 f"Waiting for {unfinished_children} connections to send reports. "
@@ -245,7 +244,7 @@ class ReportServer:
                     key.fileobj.close()
                     if key.data["file"] is not None:
                         key.data["file"].close()
-            if self.verbose > 0:
+            if self.verbose > 0 or unfinished_children:
                 same_line_print("")
             sel.close()
 

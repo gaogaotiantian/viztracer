@@ -436,6 +436,40 @@ class TestMultiprocessing(CmdlineTmpl):
             check_func=check_func_wrapper(1),
         )
 
+    @unittest.skipIf(sys.platform == "win32", "Does not support Windows")
+    def test_wait_for_detached_child(self):
+        # The main process can't tell a child that never exits from a slow
+        # one, so it waits for the child's report even with --quiet, but
+        # says so. Ctrl+C or SIGTERM stops the wait and saves the trace
+        script = textwrap.dedent("""
+            import os
+            import subprocess
+            import sys
+            # The child runs until we exit
+            code = f"print(flush=True)\\nwhile os.getppid() == {os.getpid()}: time.sleep(0.1)"
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import os, time\\n" + code],
+                start_new_session=True,
+                stdout=subprocess.PIPE,
+            )
+            # It connected to the report server before it started
+            child.stdout.readline()
+        """)
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig=sig):
+                result = self.template(
+                    ["viztracer", "--quiet", "-o", "result.json", "cmdline_test.py"],
+                    script=script,
+                    send_sig=(sig, "Ctrl+C to ignore and dump now."),
+                    success=sig == signal.SIGINT,
+                    cleanup=False,
+                )
+                self.assertEqual(result.returncode, 0 if sig == signal.SIGINT else -sig)
+                with open("result.json") as f:
+                    self.assertIn("cmdline_test.py", f.read())
+                self.cleanup(output_file="result.json")
+
     @unittest.skipIf(sys.platform not in ["linux", "linux2"], "Only works on Linux")
     def test_os_fork_exit(self):
         script = textwrap.dedent("""
