@@ -186,8 +186,29 @@ You can serve your HTTP server on a different port with ``--port`` or its equiva
 
     vizviewer --port 10000 result.json
 
+``vizviewer`` only listens on ``127.0.0.1`` and rejects requests whose ``Host`` is not ``localhost``,
+``127.0.0.1`` or ``[::1]`` (any port), so other machines and other websites can't read your trace. To view a trace
+on a remote machine, forward the port with ssh and open ``http://localhost:9001`` in your local browser.
+For a directory, also forward the ports of the reports (``9002`` to ``9011``).
+
+.. code-block::
+
+    # on your local machine
+    ssh -L 9001:localhost:9001 user@remote
+    # on the remote machine
+    vizviewer --server_only result.json
+
+You can also listen on another IPv4 address with ``--host``, for example ``0.0.0.0`` for all interfaces, which
+you need to view the trace directly at ``http://remote:9001`` or from outside a Docker container.
+Anyone who can reach that address can read the trace, including your source code.
+
+.. code-block::
+
+    vizviewer --host 0.0.0.0 result.json
+
 You can use the external trace processor with ``--use_external_processor``, which does not have the
 RAM limits as the browser. This is helpful when you try to open a large trace file.
+The browser has to run on the same machine, or forward both port ``10000`` and the trace processor's port ``9001``.
 
 .. code-block::
 

@@ -8,6 +8,7 @@ import functools
 import html
 import http.server
 import io
+import ipaddress
 import json
 import os
 import pathlib
@@ -37,8 +38,31 @@ def chdir_temp(d: str):
 
 
 class HttpHandler(http.server.SimpleHTTPRequestHandler):
+    server: "VizViewerTCPServer"
+    loopback_hostnames = ("localhost", "127.0.0.1", "::1")
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        # A web page can point its own domain at 127.0.0.1 (DNS rebinding),
+        # so a loopback server must also be addressed by a loopback name.
+        if self.server.check_host and self.hostname not in self.loopback_hostnames:
+            self.send_error(
+                HTTPStatus.FORBIDDEN,
+                "vizviewer only accepts localhost, use --host to serve other hosts",
+            )
+            return False
+        return True
+
+    @property
+    def hostname(self) -> str | None:
+        """The hostname in the Host header, without the port"""
+        try:
+            return urllib.parse.urlsplit(f"//{self.headers.get('Host', '')}").hostname
+        except ValueError:
+            return None
+
     def end_headers(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-store")
         return super().end_headers()
 
@@ -102,8 +126,12 @@ class DirectoryHandler(HttpHandler):
             if not os.path.isfile(path) or not self.is_in_directory(path):
                 self.send_error(HTTPStatus.NOT_FOUND, "File not found")
                 return
+            port = self.directory_viewer.get_server(path).port
+            host = self.hostname or "127.0.0.1"
+            if ":" in host:
+                host = f"[{host}]"
             self.send_response(302)
-            self.send_header("Location", self.directory_viewer.get_link(path))
+            self.send_header("Location", f"http://{host}:{port}/")
             self.end_headers()
         else:
             with chdir_temp(self.directory):
@@ -248,6 +276,30 @@ class ExternalProcessorProcess:
 class VizViewerTCPServer(socketserver.TCPServer):
     timed_out = False
 
+    def __init__(self, host: str | None, port: int, handler: Callable) -> None:
+        # Only an explicit host opens the server to other machines and names
+        self.check_host = host is None
+        super().__init__(("127.0.0.1" if host is None else host, port), handler)
+        # The bound address, so "localhost" is "127.0.0.1" and "" is "0.0.0.0"
+        self.host, self.port = self.socket.getsockname()[:2]
+
+    @property
+    def url(self) -> str:
+        host = "127.0.0.1" if self.host == "0.0.0.0" else self.host
+        return f"http://{host}:{self.port}"
+
+    def warn_if_exposed(self) -> None:
+        if not ipaddress.ip_address(self.host).is_loopback:
+            print(
+                f"Warning: vizviewer on {self.host}:{self.port} is reachable from the "
+                "network; anyone who can reach this address can read the trace"
+            )
+
+    def print_banner(self) -> None:
+        print("Running vizviewer")
+        print(f"You can also view your trace on {self.url}")
+        print("Press Ctrl+C to quit", flush=True)
+
     def handle_timeout(self) -> None:
         self.trace_served = True
         self.timed_out = True
@@ -259,6 +311,7 @@ class ServerThread(threading.Thread):
         self,
         path: str,
         port: int = 9001,
+        host: str | None = None,
         once: bool = False,
         use_external_processor: bool = False,
         timeout: float = 10,
@@ -266,10 +319,10 @@ class ServerThread(threading.Thread):
     ) -> None:
         self.path = path
         self.port = port
+        self.host = host
         self.once = once
         self.timeout = timeout
         self.quiet = quiet
-        self.link = f"http://127.0.0.1:{self.port}"
         self.use_external_procesor = use_external_processor
         self.externel_processor_process: ExternalProcessorProcess | None = None
         self.fg_data: list[dict[str, Any]] | None = None
@@ -312,11 +365,11 @@ class ServerThread(threading.Thread):
             return 1
 
         socketserver.TCPServer.allow_reuse_address = True
-        with VizViewerTCPServer(("0.0.0.0", self.port), Handler) as self.httpd:
-            if not self.once and not self.quiet:
-                print("Running vizviewer")
-                print(f"You can also view your trace on http://localhost:{self.port}")
-                print("Press Ctrl+C to quit", flush=True)
+        with VizViewerTCPServer(self.host, self.port, Handler) as self.httpd:
+            if not self.quiet:
+                self.httpd.warn_if_exposed()
+                if not self.once:
+                    self.httpd.print_banner()
             self.ready.set()
             if self.once:
                 self.httpd.timeout = self.timeout
@@ -341,7 +394,10 @@ class ServerThread(threading.Thread):
         with contextlib.closing(
             socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         ) as sock:
-            return sock.connect_ex(("127.0.0.1", self.port)) == 0
+            # The host may not be local, don't wait long for it
+            sock.settimeout(1)
+            host = "127.0.0.1" if self.host in (None, "", "0.0.0.0") else self.host
+            return sock.connect_ex((host, self.port)) == 0
 
 
 class DirectoryViewer:
@@ -349,24 +405,24 @@ class DirectoryViewer:
         self,
         path: str,
         port: int,
+        host: str | None,
         server_only: bool,
         timeout: int,
         use_external_processor: bool,
     ) -> None:
         self.base_path = os.path.realpath(path)
         self.port = port
+        self.host = host
         self.server_only = server_only
         self.timeout = timeout
         self.use_external_processor = use_external_processor
         self.max_port_number = 10
         self.servers: dict[str, ServerThread] = {}
 
-    def get_link(self, path: str) -> str:
+    def get_server(self, path: str) -> ServerThread:
         if path not in self.servers:
             self.servers[path] = self.create_server(path)
-
-        server = self.servers[path]
-        return server.link
+        return self.servers[path]
 
     def create_server(self, path: str) -> ServerThread:
         max_port_number = self.max_port_number
@@ -381,6 +437,7 @@ class DirectoryViewer:
                 t = ServerThread(
                     path,
                     port=port,
+                    host=self.host,
                     use_external_processor=self.use_external_processor,
                     quiet=True,
                 )
@@ -413,15 +470,14 @@ class DirectoryViewer:
     def run(self) -> int:
         Handler = functools.partial(DirectoryHandler, self)
         socketserver.TCPServer.allow_reuse_address = True
-        with VizViewerTCPServer(("0.0.0.0", self.port), Handler) as httpd:
-            print("Running vizviewer")
-            print(f"You can also view your trace on http://localhost:{self.port}")
-            print("Press Ctrl+C to quit", flush=True)
+        with VizViewerTCPServer(self.host, self.port, Handler) as httpd:
+            httpd.warn_if_exposed()
+            httpd.print_banner()
             if not self.server_only:
                 # import webbrowser only if necessary
                 import webbrowser
 
-                webbrowser.open_new_tab(f"http://127.0.0.1:{self.port}")
+                webbrowser.open_new_tab(httpd.url)
             try:
                 httpd.serve_forever()
             except KeyboardInterrupt:
@@ -450,6 +506,11 @@ def viewer_main() -> int:
         type=int,
         default=9001,
         help="Specify the port vizviewer will use",
+    )
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="Address to listen on, e.g. 0.0.0.0 for all interfaces (default: 127.0.0.1)",
     )
     parser.add_argument(
         "--once",
@@ -501,6 +562,7 @@ def viewer_main() -> int:
             directory_viewer = DirectoryViewer(
                 path=f,
                 port=options.port,
+                host=options.host,
                 server_only=options.server_only,
                 timeout=options.timeout,
                 use_external_processor=options.use_external_processor,
@@ -515,6 +577,7 @@ def viewer_main() -> int:
             server = ServerThread(
                 path,
                 port=options.port,
+                host=options.host,
                 once=options.once,
                 timeout=options.timeout,
                 use_external_processor=options.use_external_processor,
@@ -527,7 +590,8 @@ def viewer_main() -> int:
                 # import webbrowser only if necessary
                 import webbrowser
 
-                webbrowser.open_new_tab(f"http://127.0.0.1:{options.port}")
+                assert server.httpd is not None
+                webbrowser.open_new_tab(server.httpd.url)
             while server.is_alive():
                 server.join(timeout=1)
         except KeyboardInterrupt:

@@ -3,6 +3,7 @@
 
 
 import gzip
+import http.client
 import json
 import multiprocessing
 import os
@@ -34,6 +35,7 @@ class Viewer(unittest.TestCase):
         use_external_processor=None,
         expect_success=True,
         port=None,
+        host=None,
     ):
         if os.getenv("COVERAGE_RUN"):
             self.cmd = [
@@ -59,6 +61,9 @@ class Viewer(unittest.TestCase):
 
         if use_external_processor:
             self.cmd.append("--use_external_processor")
+
+        if host is not None:
+            self.cmd.extend(["--host", host])
 
         if port:
             self.port = port
@@ -288,6 +293,60 @@ class TestViewer(CmdlineTmpl):
         finally:
             os.remove(f.name)
 
+    @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
+    def test_host(self):
+        json_script = '{"traceEvents": []}'
+        with tempfile.TemporaryDirectory() as tmpdir:
+            filename = os.path.join(tmpdir, "result.json")
+            with open(filename, "w") as f:
+                f.write(json_script)
+
+            def get(v, host):
+                url = f"{v.url()}/localtrace"
+                return urllib.request.urlopen(
+                    urllib.request.Request(url, headers={"Host": host})
+                )
+
+            def connect(v, address):
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                    return sock.connect_ex((address, v.port)) == 0
+
+            with Viewer(filename) as v:
+                # Any port is fine, so ssh -L 8080:localhost:9001 works
+                resp = get(v, "localhost:8080")
+                self.assertEqual(resp.read().decode("utf-8"), json_script)
+                self.assertNotIn("Access-Control-Allow-Origin", resp.headers)
+                for host in ("evil.com", "[bad"):
+                    with self.assertRaises(urllib.error.HTTPError) as cm:
+                        get(v, host)
+                    self.assertEqual(cm.exception.code, 403)
+                with socket.create_connection(("127.0.0.1", v.port)) as sock:
+                    sock.sendall(b"BAD\r\n\r\n")
+                    self.assertIn(b" 400 ", sock.recv(1024))
+                if sys.platform == "linux":
+                    # 127.0.0.2 is a loopback address, but not the one bound
+                    self.assertFalse(connect(v, "127.0.0.2"))
+
+            with Viewer(filename, host="0.0.0.0") as v:
+                self.assertEqual(get(v, "evil.com").code, 200)
+                if sys.platform == "linux":
+                    self.assertTrue(connect(v, "127.0.0.2"))
+
+            self.template(
+                [
+                    "vizviewer",
+                    "-s",
+                    "--once",
+                    "--timeout",
+                    "1",
+                    "--host",
+                    "0.0.0.0",
+                    filename,
+                ],
+                expected_output_file=None,
+                expected_stdout=".*reachable from the network.*",
+            )
+
     def test_once(self):
         json_script = '{"traceEvents": []}'
         try:
@@ -398,6 +457,12 @@ class TestViewer(CmdlineTmpl):
             self.assertEqual(resp.url, f"{v.url(1)}/")
             resp = urllib.request.urlopen(f"{v.url()}/old.json")
             self.assertEqual(resp.url, f"{v.url(2)}/")
+            # The report is on the host the browser asked for
+            conn = http.client.HTTPConnection("127.0.0.1", v.port)
+            conn.request("GET", "/fib.json", headers={"Host": "[::1]:8080"})
+            location = conn.getresponse().getheader("Location")
+            conn.close()
+            self.assertEqual(location, f"http://[::1]:{v.port + 1}/")
 
     @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
     def test_directory_paths(self):
