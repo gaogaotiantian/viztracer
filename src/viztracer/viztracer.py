@@ -547,9 +547,12 @@ class VizTracer(Tracer):
 
         assert self.torch_profile is not None
 
-        with tempfile.NamedTemporaryFile(suffix=".json") as tmpfile:
-            self.torch_profile.export_chrome_trace(tmpfile.name)
-            return FragmentWriter.load_torch(tmpfile.name, self.torch_base_times)
+        # torch writes the file itself, which Windows doesn't allow while a
+        # NamedTemporaryFile still holds it open
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "torch.json")
+            self.torch_profile.export_chrome_trace(path)
+            return FragmentWriter.load_torch(path, self.torch_base_times)
 
     def _write_fragment(self, writer: FragmentWriter) -> None:
         if self.log_torch and self.torch_profile is not None:
