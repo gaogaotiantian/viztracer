@@ -33,6 +33,14 @@ jobs:
         exclude:
           - python-version: '3.11'
             os: 'windows-11-arm'
+          # macOS runners are scarce, so PRs only run 3.11, 3.15 and 3.15t
+          # there. Pushes to master and the nightly run the full matrix.
+          - python-version: '3.12'
+            os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
+          - python-version: '3.13'
+            os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
+          - python-version: '3.14'
+            os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
