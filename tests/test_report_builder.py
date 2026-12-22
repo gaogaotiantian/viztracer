@@ -180,6 +180,7 @@ class TestReportBuilder(BaseTmpl):
                 )
 
             rb = ReportBuilder([empty_file, file_path1], verbose=0, align=True)
+            self.assertEqual(rb.align_events([{"ts": 100}, {}], 25), [{"ts": 75}, {}])
             with io.StringIO() as s:
                 rb.save(output_file=s)
                 data = json.loads(s.getvalue())

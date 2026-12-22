@@ -19,7 +19,7 @@ from typing import Any
 
 from . import __version__
 from .code_monkey import CodeMonkey
-from .report_builder import ReportBuilder
+from .report_combine import combine_reports
 from .util import (
     color_print,
     pid_exists,
@@ -321,7 +321,8 @@ class VizUI:
             default=[],
             help=(
                 "combine all json reports to a single report. "
-                "Specify all the json reports you want to combine"
+                "Specify all the json reports you want to combine. "
+                "Events may be copied without validation."
             ),
         )
         parser.add_argument(
@@ -795,15 +796,7 @@ class VizUI:
         return True, None
 
     def run_combine(self, files: list[str], align: bool = False) -> VizProcedureResult:
-        options = self.options
-        builder = ReportBuilder(
-            files, align=align, minimize_memory=options.minimize_memory
-        )
-        if options.output_file:
-            ofile = options.output_file
-        else:
-            ofile = "result.json"
-        builder.save(output_file=ofile)
+        combine_reports(files, self.options.output_file or "result.json", align)
 
         return True, None
 

@@ -103,12 +103,6 @@ class TestTracer(BaseTmpl):
                                 self.assertEqual(
                                     report["metadata"]["custom"], metadata["custom"]
                                 )
-                                if file_info and suffix == ".json.gz":
-                                    # Saving with file info replaces the old source map
-                                    metadata["viztracer_file_info"] = {
-                                        "files": {},
-                                        "functions": {},
-                                    }
                             expected = {
                                 "traceEvents": copy.deepcopy(report["traceEvents"]),
                                 "metadata": metadata,

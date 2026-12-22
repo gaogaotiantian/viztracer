@@ -2,16 +2,17 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import gzip
+import importlib
 import json
 import re
 import shutil
+import tokenize
 from types import TracebackType
 from typing import Any, BinaryIO, cast
 
 from viztracer.snaptrace import Tracer
 
 from . import __version__
-from .report_builder import ReportBuilder
 
 
 class FragmentWriter:
@@ -23,6 +24,7 @@ class FragmentWriter:
         self.metadata: dict[str, Any] | None = None
         self.plugin_metadata: dict[str, Any] = {}
         self.functions: dict[str, list | None] = {}
+        self.files: dict[str, list] = {}
         self.total_events = 0
         self.extra: dict[str, Any] = {}
 
@@ -58,6 +60,9 @@ class FragmentWriter:
             self.file.write(b",")
 
     def _add_metadata(self, metadata: dict, functions: dict) -> None:
+        info = metadata.get("viztracer_file_info", {})
+        self.files.update(info.get("files", {}))
+        self.functions.update(info.get("functions", {}))
         if self.metadata is None:
             self.metadata = dict(metadata)
         else:  # Other metadata, including the sync marker, stays from the first.
@@ -83,13 +88,27 @@ class FragmentWriter:
 
     def add_events(self, events: list[dict], metadata: dict) -> None:
         functions: dict[str, None] = {}
-        for event in events:
+        for start in range(0, len(events), 10000):
             self._separator()
-            self.file.write(json.dumps(event).encode("utf-8"))
+            self.file.write(
+                json.dumps(events[start : start + 10000])[1:-1].encode("utf-8")
+            )
+        for event in events:
             if event["ph"] == "X":
                 functions[event["name"]] = None
         self.total_events += len(events)
         self._add_metadata(metadata, functions)
+
+    def add_trace(self, source: BinaryIO, size: int, metadata: dict) -> None:
+        if size:
+            self._separator()
+            while size:
+                chunk = source.read(min(size, 1024 * 1024))
+                if not chunk:
+                    raise EOFError("Trace file was truncated while combining")
+                self.file.write(chunk)
+                size -= len(chunk)
+        self._add_metadata(metadata, {})
 
     def add_file(self, source: BinaryIO, fragment: dict) -> None:
         if self.first:
@@ -110,6 +129,25 @@ class ReportWriter(FragmentWriter):
         self.file_info = file_info
         self.file.write(b'{"traceEvents":[')
 
+    @staticmethod
+    def get_source_from_filename(filename: str) -> str | None:
+        if filename.startswith("<frozen "):
+            match = re.match(r"<frozen (.*)>", filename)
+            if not match:
+                return None
+            try:
+                module = importlib.import_module(match.group(1))
+            except ImportError:
+                return None
+            if not getattr(module, "__file__", None):
+                return None
+            filename = cast(str, module.__file__)
+        try:
+            with tokenize.open(filename) as f:
+                return f.read()
+        except Exception:
+            return None
+
     def __enter__(self) -> "ReportWriter":
         return self
 
@@ -127,7 +165,7 @@ class ReportWriter(FragmentWriter):
                     **self.plugin_metadata,
                 }
                 if self.file_info:
-                    files: dict[str, list] = {}
+                    files = self.files
                     functions = {}
                     for name, location in self.functions.items():
                         if location is None:
@@ -138,7 +176,7 @@ class ReportWriter(FragmentWriter):
                         else:
                             path, lineno = location
                         if path not in files:
-                            content = ReportBuilder.get_source_from_filename(path)
+                            content = self.get_source_from_filename(path)
                             if content is None:
                                 continue
                             files[path] = [content, content.count("\n")]
@@ -147,12 +185,11 @@ class ReportWriter(FragmentWriter):
                         "files": files,
                         "functions": functions,
                     }
-                self.file.write(b"]")
+                self.file.write(b'],"metadata":')
+                self.file.write(json.dumps(metadata).encode("utf-8"))
                 if self.extra:
                     extra = json.dumps(self.extra).encode("utf-8")
                     self.file.write(b"," + extra[1:-1])
-                self.file.write(b',"metadata":')
-                self.file.write(json.dumps(metadata).encode("utf-8"))
                 self.file.write(b"}")
         finally:
             self.file.close()

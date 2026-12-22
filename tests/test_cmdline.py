@@ -14,6 +14,7 @@ import tempfile
 import textwrap
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
 
 from .cmdline_tmpl import CmdlineTmpl
@@ -511,6 +512,97 @@ class TestCommandLineBasic(CmdlineTmpl):
             ],
             expected_output_file="result.json",
         )
+
+    def test_combine_streaming_and_legacy_reports(self):
+        from viztracer import __version__
+        from viztracer.report_combine import combine_reports
+        from viztracer.report_writer import ReportWriter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.json"
+            old = Path(tmp) / "old.json"
+            invalid = Path(tmp) / "invalid.json"
+            output = Path(tmp) / "combined.json.gz"
+            name = "missing (/not/on/disk.py:3)"
+            info = {"files": {"/not/on/disk.py": ["source\n", 1]}, "functions": {}}
+            info["functions"].update(
+                {name: ["/not/on/disk.py", 3], "other": ["/unknown.py", 4]}
+            )
+            event = {"ph": "X", "name": name, "ts": 10}
+            metadata = {"viztracer_sync_marker": 4, "viztracer_version": "old"}
+            metadata["pad"] = "x" * 1100000
+            with ReportWriter(str(first)) as writer:
+                writer.add_events([event], metadata)
+                writer.extra = {"tail": {"a": [], "metadata": {"x": 1}}}
+            # A false footer in an extra key must not be mistaken for the real one.
+            first.write_bytes(
+                first.read_bytes()
+                .replace(
+                    b'"viztracer_file_info": {"files": {}, "functions": {}}',
+                    b'"viztracer_file_info": ' + json.dumps(info).encode(),
+                )
+                .replace(
+                    b'"tail": {"a": [], "metadata": {"x": 1}}',
+                    b'"tail":{"a":[],"metadata":{"x":1}}',
+                )
+            )
+            info["functions"].pop("other")
+            old_event = {"ph": "X", "name": "legacy", "ts": 20}
+            old_metadata = {"viztracer_overflow": True, "viztracer_base_time_ns": 42}
+            old.write_text(
+                json.dumps({"traceEvents": [old_event], "metadata": old_metadata})
+            )
+            invalid.write_text("invalid")
+            command = [sys.executable, "-m", "viztracer", "-o"]
+            for option in ("--combine", "--align_combine"):
+                result = subprocess.run(
+                    command + [str(output), option, str(invalid), str(first), str(old)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("invalid.json", result.stdout)
+                with gzip.open(output, "rt", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.assertEqual(data["metadata"]["viztracer_file_info"], info)
+                self.assertEqual(data["metadata"]["viztracer_version"], __version__)
+                self.assertTrue(data["metadata"]["viztracer_overflow"])
+                self.assertEqual(data["metadata"]["viztracer_base_time_ns"], 42)
+                self.assertEqual(data["tail"], {"a": [], "metadata": {"x": 1}})
+                self.assertEqual(
+                    [e["ts"] for e in data["traceEvents"]],
+                    [6, 0] if option == "--align_combine" else [10, 20],
+                )
+            before = first.read_bytes()
+            with self.assertRaisesRegex(ValueError, "must not be an input"):
+                combine_reports([str(first), str(old)], str(first))
+            self.assertEqual(first.read_bytes(), before)
+            first.write_bytes(
+                first.read_bytes().replace(
+                    b'"tail":{"a":[],"metadata":{"x":1}}',
+                    b'"tail":{"a":[],"metadata":{},"b":[],"metadata":{},'
+                    b'"c":[],"metadata":{},"d":[],"metadata":{}}',
+                )
+            )
+            empty = Path(tmp) / "empty.json"
+            empty.write_text('{"traceEvents":[]}')
+            combine_reports([str(first), str(empty)], str(output))
+
+            bad_extension = Path(tmp) / "bad.txt"
+            bad_extension.write_text("{}")
+            with self.assertRaisesRegex(Exception, "Only json and gz"):
+                combine_reports([str(old)], str(bad_extension))
+            for bad in (Path(tmp) / "missing.json", bad_extension, invalid):
+                with self.assertRaises(ValueError):
+                    combine_reports([str(bad)], str(output))
+            with self.assertRaises(EOFError), ReportWriter(str(output)) as writer:
+                with invalid.open("rb") as source:
+                    writer.add_trace(source, 100, {})
+            frozen = ["<frozen invalid", "<frozen does_not_exist>", "<frozen sys>"]
+            with ReportWriter(str(output)) as writer:
+                writer.add_events(
+                    [{"ph": "X", "name": f"f ({path}:1)"} for path in frozen], {}
+                )
 
     def test_set_sync_marker(self):
         test_script = textwrap.dedent("""
