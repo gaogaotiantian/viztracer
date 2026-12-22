@@ -158,10 +158,6 @@ class TestCommandLineBasic(CmdlineTmpl):
     )
     def test_outputfile(self):
         self.template(
-            [sys.executable, "-m", "viztracer", "-o", "result.html", "cmdline_test.py"],
-            expected_output_file="result.html",
-        )
-        self.template(
             [sys.executable, "-m", "viztracer", "-o", "result.json", "cmdline_test.py"]
         )
         self.template(
@@ -174,17 +170,6 @@ class TestCommandLineBasic(CmdlineTmpl):
                 "cmdline_test.py",
             ],
             expected_output_file="result.json.gz",
-        )
-        self.template(
-            [
-                sys.executable,
-                "-m",
-                "viztracer",
-                "--output_file",
-                "result.html",
-                "cmdline_test.py",
-            ],
-            expected_output_file="result.html",
         )
         self.template(
             [
@@ -220,10 +205,6 @@ class TestCommandLineBasic(CmdlineTmpl):
             expected_output_file="result.json.gz",
         )
         self.template(
-            ["viztracer", "-o", "result.html", "cmdline_test.py"],
-            expected_output_file="result.html",
-        )
-        self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
         )
@@ -236,7 +217,7 @@ class TestCommandLineBasic(CmdlineTmpl):
             ["viztracer", "cmdline_test.py", "-o", "result.txt"],
             success=False,
             expected_output_file=None,
-            expected_stdout="Only html, json and gz are supported",
+            expected_stdout="Only json and gz are supported",
         )
 
     @package_matrix(
@@ -512,12 +493,12 @@ class TestCommandLineBasic(CmdlineTmpl):
                 "-m",
                 "viztracer",
                 "-o",
-                "my_result.html",
+                "my_result.json",
                 "--combine",
                 os.path.join(example_json_dir, "multithread.json"),
                 os.path.join(example_json_dir, "different_sorts.json"),
             ],
-            expected_output_file="my_result.html",
+            expected_output_file="my_result.json",
         )
         self.template(
             [

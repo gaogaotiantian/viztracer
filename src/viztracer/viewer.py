@@ -90,20 +90,6 @@ class PerfettoHandler(HttpHandler):
                 return super().do_GET()
 
 
-class HtmlHandler(HttpHandler):
-    def __init__(self, server_thread: "ServerThread", *args, **kwargs) -> None:
-        self.server_thread = server_thread
-        super().__init__(*args, **kwargs)
-
-    def do_GET(self):
-        self.directory = os.path.dirname(self.server_thread.path)
-        with chdir_temp(self.directory):
-            filename = os.path.basename(self.server_thread.path)
-            self.path = f"/{urllib.parse.quote(filename, errors='surrogatepass')}"
-            super().do_GET()
-            self.server.trace_served = True
-
-
 class DirectoryHandler(HttpHandler):
     def __init__(self, directory_viewer: "DirectoryViewer", *args, **kwargs) -> None:
         self.directory_viewer = directory_viewer
@@ -188,7 +174,7 @@ class DirectoryHandler(HttpHandler):
             if os.path.isdir(fullname):
                 displayname = name + "/"
                 linkname = name + "/"
-            elif not name.endswith("json") and not name.endswith("html"):
+            elif not name.endswith("json"):
                 # Do not display files that we can't handle
                 continue
             if os.path.islink(fullname):
@@ -315,8 +301,6 @@ class ServerThread(threading.Thread):
                 self.externel_processor_process = ExternalProcessorProcess(self.path)
             else:
                 Handler = functools.partial(PerfettoHandler, self)
-        elif filename.endswith("html"):
-            Handler = functools.partial(HtmlHandler, self)
         else:
             print(f"Do not support file type {filename}")
             return 1
@@ -451,7 +435,7 @@ class DirectoryViewer:
 
 def viewer_main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("file", nargs=1, help="html/json/gz file to open")
+    parser.add_argument("file", nargs=1, help="json/gz file to open")
     parser.add_argument(
         "--server_only",
         "-s",

@@ -5,6 +5,9 @@ import builtins
 import gc
 import io
 import os
+import subprocess
+import sys
+import tempfile
 import threading
 from unittest.mock import patch
 
@@ -50,8 +53,21 @@ class TestInvalidOperation(BaseTmpl):
         tracer.start()
         _ = len([1, 2])
         tracer.stop()
-        with self.assertRaises(Exception):
-            tracer.save("test.invalid")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for filename in ("test.invalid", "test.html"):
+                path = os.path.join(tmpdir, filename)
+                with self.assertRaisesRegex(
+                    ValueError, "Only json and gz are supported"
+                ):
+                    tracer.save(path)
+                result = subprocess.run(
+                    [sys.executable, "-m", "viztracer", "-o", path, "-c", "pass"],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Only json and gz are supported", result.stdout)
+                self.assertFalse(os.path.exists(path))
 
     def test_log_func_conflict(self):
         with self.assertRaises(ValueError):

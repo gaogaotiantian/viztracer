@@ -7,7 +7,6 @@ import json as stdlib_json
 import os
 import re
 import tokenize
-from string import Template
 from typing import Any, Sequence, TextIO
 
 try:
@@ -206,9 +205,7 @@ class ReportBuilder:
                 event["ts"] -= offset_ts
         return original_events
 
-    def prepare_json(
-        self, file_info: bool = True, display_time_unit: str | None = None
-    ) -> None:
+    def prepare_json(self, file_info: bool = True) -> None:
         # This will prepare self.combined_json to be ready to output
         self.load_jsons()
         self.combine_json()
@@ -218,9 +215,6 @@ class ReportBuilder:
             self.final_messages.append(("total_entries", {"total_entries": entries}))
             if self.combined_json["metadata"].get("viztracer_overflow", False):
                 self.final_messages.append(("overflow", {}))
-
-        if display_time_unit is not None:
-            self.combined_json["displayTimeUnit"] = display_time_unit
 
         metadata = self.combined_json["metadata"]
         metadata["viztracer_version"] = __version__
@@ -279,35 +273,17 @@ class ReportBuilder:
     def generate_report(
         self, output_file: TextIO, output_format: str, file_info: bool = True
     ) -> None:
-        sub = {}
-        if output_format == "html":
-            self.prepare_json(file_info=file_info, display_time_unit="ns")
-            with open(
-                os.path.join(
-                    os.path.dirname(__file__), "html/trace_viewer_embedder.html"
-                ),
-                encoding="utf-8",
-            ) as f:
-                tmpl = f.read()
-            with open(
-                os.path.join(os.path.dirname(__file__), "html/trace_viewer_full.html"),
-                encoding="utf-8",
-            ) as f:
-                sub["trace_viewer_full"] = f.read()
-            sub["json_data"] = _json_dumps(self.combined_json).replace(
-                "</script>", "<\\/script>"
-            )
-            output_file.write(Template(tmpl).substitute(sub))
-        elif output_format == "json":
-            self.prepare_json(file_info=file_info)
-            if json.__name__ == "orjson" or not self.minimize_memory:
-                output_file.write(_json_dumps(self.combined_json))
-            else:
-                # stdlib json can stream the dump to the file to save memory
-                json.dump(self.combined_json, output_file)  # type: ignore
+        if output_format != "json":
+            raise Exception("Only json and gz are supported")
+        self.prepare_json(file_info=file_info)
+        if json.__name__ == "orjson" or not self.minimize_memory:
+            output_file.write(_json_dumps(self.combined_json))
+        else:
+            # stdlib json can stream the dump to the file to save memory
+            json.dump(self.combined_json, output_file)  # type: ignore
 
     def save(
-        self, output_file: str | TextIO = "result.html", file_info: bool = True
+        self, output_file: str | TextIO = "result.json", file_info: bool = True
     ) -> None:
         if isinstance(output_file, str):
             output_file = os.path.abspath(output_file)
@@ -316,17 +292,14 @@ class ReportBuilder:
 
             file_type = output_file.split(".")[-1]
 
-            if file_type == "html":
-                with open(output_file, "w", encoding="utf-8") as f:
-                    self.generate_report(f, output_format="html", file_info=file_info)
-            elif file_type == "json":
+            if file_type == "json":
                 with open(output_file, "w", encoding="utf-8") as f:
                     self.generate_report(f, output_format="json", file_info=file_info)
             elif file_type == "gz":
                 with gzip.open(output_file, "wt", encoding="utf-8") as f:
                     self.generate_report(f, output_format="json", file_info=file_info)
             else:
-                raise Exception("Only html, json and gz are supported")
+                raise Exception("Only json and gz are supported")
         else:
             self.generate_report(output_file, output_format="json", file_info=file_info)
 

@@ -176,7 +176,6 @@ class TestVizTracerBasic(BaseTmpl):
         tracer.parse()
         with tempfile.TemporaryDirectory() as tmpdir:
             for file_path in [
-                ["result.html"],
                 ["result2.json"],
                 ["new_dir", "result2.json"],
                 ["result3.gz"],

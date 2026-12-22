@@ -75,7 +75,7 @@ class VizUI:
             "-o",
             nargs="?",
             default=None,
-            help="output file path. End with .json or .html or .gz",
+            help="output file path. End with .json or .gz",
         )
         filename_group.add_argument(
             "--unique_output_file",
@@ -475,9 +475,9 @@ class VizUI:
             self.ofile = unique_file_name(exec_name)
         if options.output_file:
             if not options.compress and not options.output_file.endswith(
-                (".json", ".html", ".gz")
+                (".json", ".gz")
             ):
-                return False, "Only html, json and gz are supported"
+                return False, "Only json and gz are supported"
             self.ofile = options.output_file
         elif options.pid_suffix:
             self.ofile = "result.json"

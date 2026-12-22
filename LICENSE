@@ -211,7 +211,7 @@ also subject to the terms and conditions of the following licenses.
 
 BSD-3-Clause (src/viztracer/html/LICENSE):
 
-  src/viztracer/html/trace_viewer_*.html
+  src/viztracer/web_dist/*/assets/catapult_trace_viewer.*
 
 Apache License V2 (src/viztracer/web_dist/LICENSE):
 

@@ -53,11 +53,10 @@ You can also run a module with VizTracer
     viztracer -m your_module
 
 You can specify the output file using ``-o`` or ``--output_file`` argument. The default output file is ``result.json``. 
-Three types of files are supported, html, json and gz(gzip of json file).
+Two types of files are supported, json and gz (gzip of a json file).
 
 .. code-block::
 
-    viztracer -o other_name.html my_script.py
     viztracer -o other_name.json my_script.py
     viztracer -o other_name.json.gz my_script.py
 
@@ -194,18 +193,12 @@ RAM limits as the browser. This is helpful when you try to open a large trace fi
 
     vizviewer --use_external_processor result.json
 
-``vizviewer`` can also show standalone html report - it just host a simple HTTP server for the file
-
-.. code-block::
-
-    vizviewer result.html
-
-Or, you can use ``--open`` for ``viztracer``, it will then open the report after it generates it
+You can also use ``--open`` with ``viztracer`` to open the report after generating it.
 
 .. code-block::
 
     viztracer --open my_script.py
-    viztracer -o result.html --open my_script.py
+    viztracer -o result.json.gz --open my_script.py
 
 Circular Buffer Size
 --------------------
