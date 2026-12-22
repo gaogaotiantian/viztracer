@@ -30,6 +30,7 @@ from .patch import (
 )
 from .report_builder import ReportBuilder
 from .report_server import ReportServer
+from .report_writer import ReportWriter
 from .util import frame_stack_has_func, safe_print, same_line_print
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
@@ -535,25 +536,33 @@ class VizTracer(Tracer):
             if not os.path.isdir(os.path.dirname(output_file)):
                 os.makedirs(os.path.dirname(output_file), exist_ok=True)
 
-        # If there are plugins, we can't do dump raw because it will skip the data
-        # manipulation phase
-        # If we want to dump torch profile, we can't do dump raw either
         if (
-            not self._plugin_manager.has_plugin
+            isinstance(output_file, str)
             and not self.log_torch
-            and self.dump_raw
-            and isinstance(output_file, str)
+            and not output_file.endswith(".html")
         ):
-            # dump() only writes the trace event array, wrap it with the
-            # report header and footer here
-            with open(output_file, "wb") as f:
-                f.write(b'{"traceEvents":[')
-                result = self.dump(f, self._get_pid(), self._get_process_name())
-                metadata = {"viztracer_overflow": result["overflow"]}
-                sync_marker = self.get_sync_marker()
-                if sync_marker is not None:
-                    metadata["viztracer_sync_marker"] = sync_marker
-                f.write(b'],"metadata":' + json.dumps(metadata).encode() + b"}")
+            if not output_file.endswith((".json", ".gz")):
+                raise ValueError("Only html, json and gz are supported")
+            with ReportWriter(output_file, file_info=file_info) as writer:
+                if self.parsed:
+                    self._plugin_manager.event("pre-save")
+                    metadata = dict(self.data["metadata"])
+                    metadata["viztracer_base_time_ns"] = self.get_base_time()
+                    writer.add_events(self.data["traceEvents"], metadata)
+                else:
+                    metadata = {}
+                    sync_marker = self.get_sync_marker()
+                    if sync_marker is not None:
+                        metadata["viztracer_sync_marker"] = sync_marker
+                    metadata["viztracer_base_time_ns"] = self.get_base_time()
+                    result = writer.add_dump(
+                        self, self._get_pid(), self._get_process_name(), metadata
+                    )
+                    self.total_entries = result["total_entries"]
+                    if self._plugin_manager.has_plugin:
+                        self.data = {"traceEvents": []}
+                        self._plugin_manager.event("pre-save")
+                        writer.add_events(self.data["traceEvents"], {})
         else:
             if not self.parsed:
                 self.parse()
@@ -621,7 +630,7 @@ class VizTracer(Tracer):
             self.stop()
 
         payload = io.StringIO()
-        self.save_report(output_file=payload, file_info=file_info, verbose=verbose)
+        self.save_report(output_file=payload, file_info=False, verbose=verbose)
 
         if output_file is None:
             output_file = self.output_file
