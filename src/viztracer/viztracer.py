@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import warnings
 import weakref
 from typing import Any, BinaryIO, Callable, Literal, Sequence, cast
@@ -751,18 +752,31 @@ class VizTracer(Tracer):
                 signal.signal(signal.SIGURG, signal.SIG_DFL)
 
     def _sigterm_handler(self, signum, frame) -> None:
-        # Exit through SystemExit so the trace can be saved, exit_routine()
-        # then terminates the process by SIGTERM.
+        # Save the trace now, exit_routine() then terminates the process by
+        # SIGTERM like an untraced one. Don't raise SystemExit, code that
+        # catches it would keep running, e.g. concurrent.futures' workers.
         # If the process is already exiting, e.g. a pool worker receives
         # SIGTERM in util._exit_function() or while saving, let the exit
-        # finish. In a forked child, SystemExit raised then could skip
-        # os._exit() and run the parent's code
+        # finish, exit_routine() terminates the process by SIGTERM after it
         self._sigterm_received = True
         exit_funcs = (self.exit_routine, multiprocessing.util._exit_function)  # type: ignore[attr-defined]
         if not self._exiting and not frame_stack_has_func(frame, exit_funcs):
+            # Coverage can't record a process that dies by SIGTERM
+            if self.report_server_process is None:  # pragma: no cover
+                try:
+                    self.exit_routine()
+                except BaseException:
+                    traceback.print_exc()
+                finally:
+                    # exit_routine() terminates the process after saving.
+                    # If saving failed, terminate it anyway
+                    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return
+            # Saving waits for the children to report to our report server.
+            # Exit through SystemExit, so the program's cleanup can stop them.
             # Save the trace before the interpreter waits for the non-daemon
-            # threads. Not every exit path runs the exit finalizer before that,
-            # e.g. multiprocessing children on 3.14+
+            # threads, not every exit path runs the exit finalizer before that
             try:
                 threading._register_atexit(self._exit_finalizer)  # type: ignore[attr-defined]
             except RuntimeError:  # pragma: no cover

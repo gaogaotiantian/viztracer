@@ -380,8 +380,12 @@ VizTracer
     .. py:method:: register_exit()
 
         save the report when the process exits. On the main thread, if ``SIGTERM`` has the default
-        action, it also sets a ``SIGTERM`` handler that saves the report and then terminates the
-        process by ``SIGTERM`` like an untraced one, skipping the remaining exit cleanup.
+        action, it also sets a ``SIGTERM`` handler that saves the report right away and then
+        terminates the process by ``SIGTERM`` like an untraced one, so ``finally`` blocks,
+        context managers and ``atexit`` callbacks don't run. The process that collects the
+        reports of its child processes, like the main process of ``viztracer``, raises
+        ``SystemExit`` instead, so ``finally`` blocks and context managers can stop the child
+        processes it waits for.
         ``SIG_IGN`` or a ``SIGTERM`` handler you set before is kept, and a handler you set after
         replaces it. If ``SIGURG`` has the default action, it sets a ``SIGURG`` handler that does
         nothing. ``multiprocessing.Pool.terminate()`` sends ``SIGURG`` every second to a worker that
