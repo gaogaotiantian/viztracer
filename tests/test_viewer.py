@@ -142,10 +142,11 @@ class Viewer(unittest.TestCase):
 
 
 class MockOpen(unittest.TestCase):
-    def __init__(self, file_content, int_pid=None):
+    def __init__(self, file_content, int_pid=None, path=""):
         self.p = None
         self.file_content = file_content
         self.int_pid = int_pid
+        self.path = path
         super().__init__()
 
     def get_and_check(self, url, expected):
@@ -164,7 +165,9 @@ class MockOpen(unittest.TestCase):
     def __call__(self, url):
         # fork in a multi-threaded program could result in dead lock
         ctx = multiprocessing.get_context("spawn")
-        self.p = ctx.Process(target=self.get_and_check, args=(url, self.file_content))
+        self.p = ctx.Process(
+            target=self.get_and_check, args=(url + self.path, self.file_content)
+        )
         self.p.start()
 
 
@@ -232,21 +235,6 @@ class TestViewer(CmdlineTmpl):
                 )
 
     @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
-    def test_html(self):
-        html = "<html></html>"
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".html", delete=False
-            ) as f:
-                f.write(html)
-            with Viewer(f.name) as v:
-                time.sleep(0.5)
-                resp = urllib.request.urlopen(v.url())
-                self.assertTrue(resp.code == 200)
-        finally:
-            os.remove(f.name)
-
-    @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
     def test_use_external_processor(self):
         json_script = '{"traceEvents": []}'
         try:
@@ -301,21 +289,6 @@ class TestViewer(CmdlineTmpl):
             os.remove(f.name)
 
     def test_once(self):
-        html = "<html></html>"
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".html", delete=False
-            ) as f:
-                f.write(html)
-            with Viewer(f.name, once=True) as v:
-                time.sleep(0.5)
-                resp = urllib.request.urlopen(v.url())
-                v.wait()
-                self.assertTrue(resp.code == 200)
-                self.assertTrue(v.process.returncode == 0)
-        finally:
-            os.remove(f.name)
-
         json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
@@ -365,17 +338,19 @@ class TestViewer(CmdlineTmpl):
         sys.platform == "darwin", "MacOS has a high security check for multiprocessing"
     )
     def test_browser(self):
-        html = "<html></html>"
+        json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".html", delete=False
+                mode="w", suffix=".json", delete=False
             ) as f:
-                f.write(html)
+                f.write(json_script)
             with unittest.mock.patch.object(
                 sys, "argv", ["vizviewer", "--once", f.name]
             ):
                 with unittest.mock.patch.object(
-                    webbrowser, "open_new_tab", MockOpen(html)
+                    webbrowser,
+                    "open_new_tab",
+                    MockOpen(re.escape(json_script), path="/localtrace"),
                 ) as mock_obj:
                     viewer_main()
                     mock_obj.p.join()
@@ -452,12 +427,12 @@ class TestViewer(CmdlineTmpl):
         "MacOS has a high security check for multiprocessing, Windows can't handle SIGINT",
     )
     def test_directory_browser(self):
-        html = "<html></html>"
+        json_script = '{"traceEvents": []}'
         try:
             with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".html", delete=False
+                mode="w", suffix=".json", delete=False
             ) as f:
-                f.write(html)
+                f.write(json_script)
             tmp_dir = os.path.dirname(f.name)
             with unittest.mock.patch.object(sys, "argv", ["vizviewer", tmp_dir]):
                 with unittest.mock.patch.object(

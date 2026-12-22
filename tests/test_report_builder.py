@@ -40,6 +40,9 @@ class TestReportBuilder(BaseTmpl):
             rb = ReportBuilder(data, verbose=0)
             rb.save(os.path.join(nonexist_dir, "result.json"))
             self.assertFileExists(os.path.join(nonexist_dir, "result.json"))
+            with chdir(tmpdir):
+                rb.save()
+                self.assertFileExists("result.json")
 
     def test_minimize_memory(self):
         json_path = os.path.join(os.path.dirname(__file__), "data", "multithread.json")
@@ -79,8 +82,10 @@ class TestReportBuilder(BaseTmpl):
             _ = ReportBuilder(["/nosuchfile"])
             _ = ReportBuilder(["/nosuchfile1", "nosuchfile2"])
 
-        with self.assertRaisesRegex(Exception, "Only html, json and gz"):
+        with self.assertRaisesRegex(Exception, "Only json and gz"):
             ReportBuilder({"traceEvents": []}).save("result.invalid")
+        with self.assertRaisesRegex(Exception, "Only json and gz"):
+            ReportBuilder({"traceEvents": []}).generate_report(io.StringIO(), "invalid")
 
         with tempfile.TemporaryDirectory() as tmpdir, chdir(tmpdir):
             with self.assertRaises(ValueError):

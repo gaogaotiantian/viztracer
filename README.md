@@ -84,7 +84,7 @@ Add <code>--open</code> to open the reports right after tracing
 
 ```sh
 viztracer --open my_script.py arg1 arg2
-viztracer -o result.html --open my_script.py arg1 arg2
+viztracer -o result.json.gz --open my_script.py arg1 arg2
 ```
 
 </details>

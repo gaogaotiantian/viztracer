@@ -533,16 +533,12 @@ class VizTracer(Tracer):
 
         if isinstance(output_file, str):
             output_file = os.path.abspath(output_file)
+            if not output_file.endswith((".json", ".gz")):
+                raise ValueError("Only json and gz are supported")
             if not os.path.isdir(os.path.dirname(output_file)):
                 os.makedirs(os.path.dirname(output_file), exist_ok=True)
 
-        if (
-            isinstance(output_file, str)
-            and not self.log_torch
-            and not output_file.endswith(".html")
-        ):
-            if not output_file.endswith((".json", ".gz")):
-                raise ValueError("Only html, json and gz are supported")
+        if isinstance(output_file, str) and not self.log_torch:
             with ReportWriter(output_file, file_info=file_info) as writer:
                 if self.parsed:
                     self._plugin_manager.event("pre-save")

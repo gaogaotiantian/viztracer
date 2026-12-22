@@ -32,7 +32,7 @@ def load_ipython_extension(ipython) -> None:
         @argument(
             "--output_file",
             default="./viztracer_report.json",
-            help="output file path. End with .json or .html or .gz",
+            help="output file path. End with .json or .gz",
         )
         @argument(
             "--max_stack_depth",
