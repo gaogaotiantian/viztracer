@@ -882,49 +882,67 @@ class TestMultiprocessing(CmdlineTmpl):
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_multiprocessing_pool_sigterm_lost(self):
-        # Pool.terminate() must not wait forever for a worker that lost its
-        # SIGTERM, and the worker should still save its trace
-        script = textwrap.dedent("""
-            import multiprocessing
-            import signal
-            import time
+        # Pool.terminate() must not wait forever for a worker that missed its
+        # SIGTERM, and must not run the worker's SIGTERM handler twice
+        for slow_handler in (False, True):
+            with self.subTest(slow_handler=slow_handler):
+                script = textwrap.dedent(f"""
+                    import multiprocessing
+                    import signal
+                    import sys
+                    import threading
+                    import time
 
 
-            def sleep_and_lose_first_sigterm(started):
-                # A worker can miss the SIGTERM from Pool.terminate(), e.g. if it arrives
-                # right before the worker blocks in sem_wait(). Swallow the first one
-                handler = signal.getsignal(signal.SIGTERM)
-                signal.signal(signal.SIGTERM, lambda signum, frame: signal.signal(signal.SIGTERM, handler))
-                started.set()
-                time.sleep(60)
+                    def handler(signum, frame):
+                        print("handler", flush=True)
+                        time.sleep(1.5)
+                        sys.exit(0)
 
 
-            def start_pool():
-                started = multiprocessing.Event()
-                pool = multiprocessing.Pool(1, initializer=sleep_and_lose_first_sigterm, initargs=(started,))
-                started.wait()
-                return pool
+                    def wait_with_sigterm_pending(lock, started):
+                        if {slow_handler}:
+                            signal.signal(signal.SIGTERM, handler)
+                        # If SIGTERM arrives right before the worker blocks in sem_wait(),
+                        # its handler can't run until the wait returns. Let a thread
+                        # receive SIGTERM, so the wait isn't interrupted either
+                        threading.Thread(target=time.sleep, args=(60,), daemon=True).start()
+                        signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGTERM}})
+                        started.set()
+                        lock.acquire()
 
 
-            if __name__ == "__main__":
-                start_pool().terminate()
-                # multiprocessing terminates a pool still open at exit, after viztracer stops
-                pool = start_pool()
-        """)
+                    def start_pool():
+                        lock = multiprocessing.Lock()
+                        lock.acquire()
+                        started = multiprocessing.Event()
+                        pool = multiprocessing.Pool(1, initializer=wait_with_sigterm_pending, initargs=(lock, started))
+                        started.wait()
+                        return pool
 
-        def check_func(data):
-            pids = set()
-            for entry in data["traceEvents"]:
-                if "sleep_and_lose_first_sigterm" in entry["name"]:
-                    pids.add(entry["pid"])
-            self.assertEqual(len(pids), 2)
 
-        self.template(
-            ["viztracer", "-o", "result.json", "cmdline_test.py"],
-            expected_output_file="result.json",
-            script=script,
-            check_func=check_func,
-        )
+                    if __name__ == "__main__":
+                        start_pool().terminate()
+                        # multiprocessing terminates a pool still open at exit, after viztracer stops
+                        pool = start_pool()
+                """)
+
+                def check_func(data):
+                    pids = set()
+                    for entry in data["traceEvents"]:
+                        if "wait_with_sigterm_pending" in entry["name"]:
+                            pids.add(entry["pid"])
+                    self.assertEqual(len(pids), 2)
+
+                result = self.template(
+                    ["viztracer", "-o", "result.json", "cmdline_test.py"],
+                    expected_output_file="result.json",
+                    script=script,
+                    check_func=check_func,
+                )
+                self.assertEqual(
+                    result.stdout.decode().count("handler"), 2 if slow_handler else 0
+                )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_sigterm_after_exit_routine(self):
@@ -1314,6 +1332,7 @@ class TestInlineSupport(CmdlineTmpl):
             import multiprocessing
             import signal
             import subprocess
+            import sys
             from viztracer import VizTracer
             original_init = subprocess.Popen.__init__
             original_terminate = multiprocessing.Process.terminate
@@ -1324,9 +1343,11 @@ class TestInlineSupport(CmdlineTmpl):
                 tracer.register_exit()
                 tracer.register_exit()
                 assert signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
+                assert sys.platform == "win32" or signal.getsignal(signal.SIGURG) != signal.SIG_DFL
             assert subprocess.Popen.__init__ == original_init
             assert multiprocessing.Process.terminate == original_terminate
             assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+            assert sys.platform == "win32" or signal.getsignal(signal.SIGURG) == signal.SIG_DFL
         """)
 
         result = self.template(

@@ -170,7 +170,10 @@ def patch_multiprocessing_pool() -> None:
     # worker can miss it: its SIGTERM handler is Python code, which CPython only
     # runs between bytecodes. If SIGTERM arrives right before the worker blocks on
     # the task queue lock, which the pool holds, the handler never runs. So keep
-    # sending SIGTERM to a terminated pool worker until it exits.
+    # sending SIGURG to a terminated pool worker until it exits. With the Python
+    # handler register_exit() sets, SIGURG interrupts the wait, then CPython runs
+    # the pending SIGTERM handler. Sending SIGTERM again would re-enter a user's
+    # SIGTERM handler.
     # tracer.stop() keeps this patch, a pool still open at exit is terminated by
     # multiprocessing's atexit finalizer before tracer.exit_routine() runs.
     # tracer.terminate() undoes it with unpatch_multiprocessing_pool().
@@ -189,7 +192,7 @@ def patch_multiprocessing_pool() -> None:
         if timeout is None and getattr(self, "_viztracer_terminated", False):
             join_orig(self, 1)
             while self.exitcode is None:
-                terminate_orig(self)
+                self._popen._send_signal(signal.SIGURG)
                 join_orig(self, 1)
         else:
             join_orig(self, timeout)
