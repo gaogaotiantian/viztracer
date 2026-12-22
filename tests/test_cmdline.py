@@ -547,7 +547,7 @@ class TestCommandLineBasic(CmdlineTmpl):
                 )
             )
             info["functions"].pop("other")
-            old_event = {"ph": "X", "name": "legacy", "ts": 20}
+            old_event = {"ph": "X", "name": "legacy\udcff", "ts": 20}
             old_metadata = {"viztracer_overflow": True, "viztracer_base_time_ns": 42}
             old.write_text(
                 json.dumps({"traceEvents": [old_event], "metadata": old_metadata})
@@ -561,9 +561,12 @@ class TestCommandLineBasic(CmdlineTmpl):
                     text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Invalid json file", result.stdout)
                 self.assertIn("invalid.json", result.stdout)
+                self.assertIn("Circular buffer is full", result.stdout)
                 with gzip.open(output, "rt", encoding="utf-8") as f:
                     data = json.load(f)
+                self.assertEqual(data["traceEvents"][1]["name"], "legacy\udcff")
                 self.assertEqual(data["metadata"]["viztracer_file_info"], info)
                 self.assertEqual(data["metadata"]["viztracer_version"], __version__)
                 self.assertTrue(data["metadata"]["viztracer_overflow"])
@@ -588,6 +591,8 @@ class TestCommandLineBasic(CmdlineTmpl):
             empty.write_text('{"traceEvents":[]}')
             combine_reports([str(first), str(empty)], str(output))
 
+            with self.assertRaisesRegex(ValueError, "Can't get report of nothing"):
+                combine_reports([], str(output))
             bad_extension = Path(tmp) / "bad.txt"
             bad_extension.write_text("{}")
             with self.assertRaisesRegex(Exception, "Only json and gz"):
