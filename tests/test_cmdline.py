@@ -220,6 +220,27 @@ class TestCommandLineBasic(CmdlineTmpl):
             expected_stdout="Only json and gz are supported",
         )
 
+    def test_unwritable_output_file(self):
+        # Don't run the program if its trace can't be saved
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = os.path.join(tmpdir, "result.json")
+            os.mkdir(directory)
+            outputs = {directory: "it's a directory"}
+            if sys.platform != "win32" and os.geteuid() != 0:
+                read_only = os.path.join(tmpdir, "read_only")
+                os.mkdir(read_only, 0o555)
+                outputs[os.path.join(read_only, "result.json")] = "permission denied"
+            for output_file, error in outputs.items():
+                with self.subTest(output_file=output_file):
+                    result = self.template(
+                        ["viztracer", "-o", output_file, "cmdline_test.py"],
+                        script="print('script ran')\n",
+                        success=False,
+                        expected_output_file=None,
+                        expected_stdout=error,
+                    )
+                    self.assertNotIn("script ran", result.stdout.decode())
+
     @package_matrix(
         ["~orjson", "orjson"] if "free-threading" not in sys.version else None
     )

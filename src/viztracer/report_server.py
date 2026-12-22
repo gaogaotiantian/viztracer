@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
+import errno
 import json
 import os
 import selectors
@@ -9,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 
 from .report_writer import ReportWriter
 from .util import print_report_messages, safe_print, same_line_print
@@ -111,6 +113,7 @@ class ReportServer:
     def run(self) -> None:
         if self._socket is None:
             raise RuntimeError("ReportServer has been cleared")
+        self._raise_fd_limit()
         self._socket.bind((self._host, self._port))
         self._host, self._port = self._socket.getsockname()
         try:
@@ -120,6 +123,23 @@ class ReportServer:
             if self._spool_dir is not None:
                 shutil.rmtree(self._spool_dir, ignore_errors=True)
                 self._spool_dir = None
+
+    @staticmethod
+    def _raise_fd_limit() -> None:
+        # The server holds a connection for each traced process that is alive
+        try:
+            import resource
+        except ImportError:  # pragma: no cover
+            return  # Windows
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # macOS refuses an unlimited soft limit, 10240 is its OPEN_MAX
+        for limit in (hard, 10240):
+            if soft < limit <= hard:
+                try:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+                    return
+                except (OSError, ValueError):  # pragma: no cover
+                    pass
 
     def clear(self) -> None:
         if self._socket is not None:
@@ -179,7 +199,15 @@ class ReportServer:
                     events = sel.select()
                 for key, _ in events:
                     if key.fileobj is self._socket:
-                        conn, _ = self._socket.accept()
+                        try:
+                            conn, _ = self._socket.accept()
+                        except OSError as exc:
+                            if exc.errno not in (errno.EMFILE, errno.ENFILE):
+                                raise
+                            # Out of file descriptors. The connection waits
+                            # in the backlog until a traced process finishes.
+                            time.sleep(0.1)
+                            continue
                         conn.setblocking(False)
                         sel.register(
                             conn,

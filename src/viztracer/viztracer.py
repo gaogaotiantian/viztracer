@@ -147,6 +147,9 @@ class VizTracer(Tracer):
 
         self._exiting = False
         self._sigterm_received = False
+        # exit_routine() can't raise. It tells the CLI that the report this
+        # process writes is lost, a traced child keeps its exit code.
+        self.exit_save_failed = False
         self._exit_finalizer: multiprocessing.util.Finalize | None = None
         if register_global:
             self.register_global()
@@ -331,7 +334,10 @@ class VizTracer(Tracer):
         self.report_server_process.terminate()
         self.report_server_process.wait()
         if self.report_server_process.stdout is not None:
-            self.report_server_process.stdout.close()
+            try:
+                self.report_server_process.stdout.close()
+            except OSError:
+                pass  # The traced program closed our end of the pipe
         self.report_server_process = None
         self.report_endpoint = None
 
@@ -645,6 +651,7 @@ class VizTracer(Tracer):
                 output_file_parts[-2] = output_file_parts[-2] + "_" + str(os.getpid())
                 output_file = ".".join(output_file_parts)
 
+        error = None
         try:
             writer = FragmentWriter(cast(BinaryIO, self.report_socket_file))
             self._write_fragment(writer)
@@ -663,12 +670,9 @@ class VizTracer(Tracer):
             self.report_socket_file.write(json.dumps(trailer).encode("utf-8"))
             self.report_socket_file.flush()
             self.report_socket_file.close()
-        except OSError as exc:  # pragma: no cover
-            warnings.warn(
-                f"Failed to send report to report server: {exc}.",
-                RuntimeWarning,
-                2,
-            )
+        except OSError as exc:
+            # The server died, or the traced program closed our socket
+            error = f"Unable to send the trace to the report server: {exc}"
         finally:
             if self.report_socket_file is not None:
                 try:
@@ -679,16 +683,16 @@ class VizTracer(Tracer):
 
         if self.report_server_process is not None:
             try:
-                if self.report_server_process.stdout is not None:
-                    while line := self.report_server_process.stdout.readline():
-                        if line.startswith(b"\r"):
-                            line = line.strip(b"\n")
-                        safe_print(line.decode(), end="")
-                self.report_server_process.wait()
-                if self.report_server_process.returncode != 0:
-                    raise RuntimeError(
-                        "Report server process exited with non-zero exit code"
-                    )
+                try:
+                    if self.report_server_process.stdout is not None:
+                        while line := self.report_server_process.stdout.readline():
+                            if line.startswith(b"\r"):
+                                line = line.strip(b"\n")
+                            safe_print(line.decode(), end="")
+                except OSError:
+                    pass  # The traced program closed the pipe, wait for the server
+                if (returncode := self.report_server_process.wait()) != 0:
+                    error = f"The report server exited with code {returncode}"
             except KeyboardInterrupt:
                 self.report_server_process.send_signal(signal.SIGINT)
                 try:
@@ -697,6 +701,9 @@ class VizTracer(Tracer):
                     self.report_server_process.kill()
                     self.report_server_process.wait()
             self.clean_report_server_process()
+
+        if error is not None:
+            raise RuntimeError(error)
 
         if enabled:
             self.start()
@@ -785,16 +792,23 @@ class VizTracer(Tracer):
         if not self._exiting:
             self._exiting = True
             # Only the process that writes the report, not the traced children
-            if self.verbose > 0 and (
+            writes_report = (
                 self.report_server_process is not None or self.report_endpoint is None
-            ):
+            )
+            if writes_report and self.verbose > 0:
                 same_line_print("Saving trace data, this could take a while")
-            os.chdir(self.cwd)
             try:
+                os.chdir(self.cwd)
                 # If the process exits before the tracer finished connecting to
                 # the report server, nothing was traced, so save() would only warn
                 if self.report_endpoint is None or self.report_socket_file is not None:
                     self.save()
+            except Exception as exc:
+                # The process is exiting, report the error instead of a traceback
+                self.exit_save_failed = writes_report
+                if writes_report and self.verbose > 0:
+                    same_line_print("")
+                safe_print(f"Failed to save the trace: {exc}", file=sys.stderr)
             finally:
                 self.terminate()
             # Coverage can't record a process that dies by SIGTERM
