@@ -50,6 +50,7 @@ vizviewer --use_external_processor result.json
 ```
 
 vizviewer will host an HTTP server on ``http://localhost:9001``. You can also open your browser and use that address.
+It only accepts connections from the same machine, use ``--host 0.0.0.0`` to make it reachable from the network.
 
 If you do not want vizviewer to open the webbrowser automatically, you can use
 
