@@ -330,6 +330,7 @@ class TestViewer(CmdlineTmpl):
             self.template(
                 [
                     "vizviewer",
+                    "-s",
                     "--once",
                     "--timeout",
                     "1",
@@ -451,6 +452,12 @@ class TestViewer(CmdlineTmpl):
             self.assertEqual(resp.url, f"{v.url(1)}/")
             resp = urllib.request.urlopen(f"{v.url()}/old.json")
             self.assertEqual(resp.url, f"{v.url(2)}/")
+            # The report is on the host the browser asked for
+            req = urllib.request.Request(
+                f"{v.url()}/fib.json", headers={"Host": "localhost:8080"}
+            )
+            resp = urllib.request.urlopen(req)
+            self.assertEqual(resp.url, f"http://localhost:{v.port + 1}/")
 
     @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
     def test_directory_paths(self):

@@ -39,18 +39,20 @@ def chdir_temp(d: str):
             os.chdir(curr_cwd)
 
 
+def local_address(host: str | None) -> str:
+    """The address to reach a server listening on host from this machine"""
+    return "127.0.0.1" if host in (None, "", "0.0.0.0") else host
+
+
+def server_url(host: str | None, port: int) -> str:
+    return f"http://{local_address(host)}:{port}"
+
+
 def is_loopback(host: str) -> bool:
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return host == "localhost"
-
-
-def server_url(host: str | None, port: int) -> str:
-    """The URL to open the server from this machine"""
-    if host in (None, "", "0.0.0.0"):
-        host = "127.0.0.1"
-    return f"http://{host}:{port}"
 
 
 def warn_if_exposed(host: str | None, port: int) -> None:
@@ -405,7 +407,9 @@ class ServerThread(threading.Thread):
         with contextlib.closing(
             socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         ) as sock:
-            return sock.connect_ex(("127.0.0.1", self.port)) == 0
+            # The host may not be local, don't wait long for it
+            sock.settimeout(1)
+            return sock.connect_ex((local_address(self.host), self.port)) == 0
 
 
 class DirectoryViewer:
