@@ -3,6 +3,7 @@
 
 
 import gzip
+import http.client
 import json
 import multiprocessing
 import os
@@ -315,9 +316,13 @@ class TestViewer(CmdlineTmpl):
                 resp = get(v, "localhost:8080")
                 self.assertEqual(resp.read().decode("utf-8"), json_script)
                 self.assertNotIn("Access-Control-Allow-Origin", resp.headers)
-                with self.assertRaises(urllib.error.HTTPError) as cm:
-                    get(v, "evil.com")
-                self.assertEqual(cm.exception.code, 403)
+                for host in ("evil.com", "[bad"):
+                    with self.assertRaises(urllib.error.HTTPError) as cm:
+                        get(v, host)
+                    self.assertEqual(cm.exception.code, 403)
+                with socket.create_connection(("127.0.0.1", v.port)) as sock:
+                    sock.sendall(b"BAD\r\n\r\n")
+                    self.assertIn(b" 400 ", sock.recv(1024))
                 if sys.platform == "linux":
                     # 127.0.0.2 is a loopback address, but not the one bound
                     self.assertFalse(connect(v, "127.0.0.2"))
@@ -453,11 +458,11 @@ class TestViewer(CmdlineTmpl):
             resp = urllib.request.urlopen(f"{v.url()}/old.json")
             self.assertEqual(resp.url, f"{v.url(2)}/")
             # The report is on the host the browser asked for
-            req = urllib.request.Request(
-                f"{v.url()}/fib.json", headers={"Host": "localhost:8080"}
-            )
-            resp = urllib.request.urlopen(req)
-            self.assertEqual(resp.url, f"http://localhost:{v.port + 1}/")
+            conn = http.client.HTTPConnection("127.0.0.1", v.port)
+            conn.request("GET", "/fib.json", headers={"Host": "[::1]:8080"})
+            location = conn.getresponse().getheader("Location")
+            conn.close()
+            self.assertEqual(location, f"http://[::1]:{v.port + 1}/")
 
     @unittest.skipIf(sys.platform == "win32", "Can't send Ctrl+C reliably on Windows")
     def test_directory_paths(self):
