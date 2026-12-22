@@ -3,6 +3,7 @@ VizTracer
 
 .. py:class:: VizTracer(self,\
                  tracer_entries=1000000,\
+                 *,\
                  verbose=1,\
                  max_stack_depth=-1,\
                  include_files=None,\
@@ -12,7 +13,7 @@ VizTracer
                  log_func_retval=False,\
                  log_func_args=False,\
                  log_func_repr=None,\
-                 log_func_with_objprint=None,\
+                 log_func_with_objprint=False,\
                  log_print=False,\
                  log_gc=False,\
                  log_sparse=False,\
@@ -20,9 +21,11 @@ VizTracer
                  log_async=False,\
                  log_torch=False,\
                  log_audit=None,\
+                 ignore_multiprocess=True,\
                  pid_suffix=False,\
                  file_info=True,\
                  register_global=True,\
+                 report_endpoint=None,\
                  trace_self=False,\
                  min_duration=0,\
                  minimize_memory=False,\
@@ -30,6 +33,9 @@ VizTracer
                  process_name=None,\
                  output_file="result.json",\
                  plugins=None)
+
+    Only ``tracer_entries`` can be passed by position. All other arguments are keyword-only,
+    for example ``VizTracer(1000, verbose=0, max_stack_depth=3)``.
 
     .. py:attribute:: tracer_entries
         :type: int
