@@ -542,7 +542,7 @@ class VizTracer(Tracer):
         finally:
             self.data = previous
 
-    def _read_torch_trace(self) -> dict[str, Any]:
+    def _read_torch_trace(self) -> list[dict]:
         import tempfile
 
         assert self.torch_profile is not None
@@ -556,13 +556,7 @@ class VizTracer(Tracer):
 
     def _write_fragment(self, writer: FragmentWriter) -> None:
         if self.log_torch and self.torch_profile is not None:
-            trace = self._read_torch_trace()
-            writer.extra = {
-                key: value
-                for key, value in trace.items()
-                if key not in ("traceEvents", "metadata")
-            }
-            writer.add_events(trace["traceEvents"], trace.get("metadata", {}))
+            writer.add_events(self._read_torch_trace(), {})
 
         if self.parsed:
             metadata = dict(self.data["metadata"])
@@ -634,8 +628,6 @@ class VizTracer(Tracer):
             }
             if writer.plugin_metadata:
                 trailer["plugin_metadata"] = writer.plugin_metadata
-            if writer.extra:
-                trailer["extra"] = writer.extra
             if self.report_server_process is not None:
                 trailer["output_file"] = output_file
             self.report_socket_file.write(b"\0")  # JSON escapes NUL.

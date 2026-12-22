@@ -26,10 +26,9 @@ class FragmentWriter:
         self.functions: dict[str, list | None] = {}
         self.files: dict[str, list] = {}
         self.total_events = 0
-        self.extra: dict[str, Any] = {}
 
     @staticmethod
-    def load_torch(path: str, base_times: list[tuple[int, int]]) -> dict:
+    def load_torch(path: str, base_times: list[tuple[int, int]]) -> list[dict]:
         with open(path, encoding="utf-8") as f:
             trace = json.load(f)
         epoch_0, base_0 = base_times[0]  # Epoch and tracer base time, in ns.
@@ -43,15 +42,7 @@ class FragmentWriter:
                 event["ts"] += offset_diff - (epoch_diff + event["ts"]) * drift
             if event["ph"] == "M":
                 event.pop("ts", None)  # Avoid overwriting process and thread names.
-        for key in (
-            "baseTimeNanoseconds",
-            "displayTimeUnit",
-            "traceName",
-            "deviceProperties",
-            "schemaVersion",
-        ):
-            trace.pop(key, None)
-        return trace
+        return trace["traceEvents"]
 
     def _separator(self) -> None:
         if self.first:
@@ -111,8 +102,6 @@ class FragmentWriter:
         self._add_metadata(metadata, {})
 
     def add_file(self, source: BinaryIO, fragment: dict) -> None:
-        if self.first:
-            self.extra = fragment.get("extra", {})
         self._separator()
         shutil.copyfileobj(source, self.file, length=1024 * 1024)
         self.total_events += fragment["total_events"]
@@ -187,9 +176,6 @@ class ReportWriter(FragmentWriter):
                     }
                 self.file.write(b'],"metadata":')
                 self.file.write(json.dumps(metadata).encode("utf-8"))
-                if self.extra:
-                    extra = json.dumps(self.extra).encode("utf-8")
-                    self.file.write(b"," + extra[1:-1])
                 self.file.write(b"}")
         finally:
             self.file.close()

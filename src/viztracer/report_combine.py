@@ -73,8 +73,6 @@ def combine_reports(paths: list[str], output: str, align: bool = False) -> None:
                     events = data.pop("traceEvents")
                 metadata = data.pop("metadata", {})
                 metadata.pop("viztracer_version", None)
-                if not valid:
-                    writer.extra = data
                 valid += 1
                 if events is None:
                     source.seek(len(b'{"traceEvents":['))

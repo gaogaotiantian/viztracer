@@ -519,8 +519,8 @@ class TestCommandLineBasic(CmdlineTmpl):
                 first.write_text(json.dumps(report, separators=(",", ":")))
                 combine_reports([str(first)], str(out))
                 data = json.loads(out.read_text())
+                self.assertEqual(set(data), {"traceEvents", "metadata"})
                 self.assertEqual(data["traceEvents"], [event])
-                self.assertEqual(data["tail"], tail)
                 self.assertEqual(data["metadata"]["pad"], pad)
 
     def test_combine_errors(self):
