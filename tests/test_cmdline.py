@@ -492,6 +492,19 @@ class TestCommandLineBasic(CmdlineTmpl):
                 sys.executable,
                 "-m",
                 "viztracer",
+                "-o",
+                "my_result.json",
+                "--combine",
+                os.path.join(example_json_dir, "multithread.json"),
+                os.path.join(example_json_dir, "different_sorts.json"),
+            ],
+            expected_output_file="my_result.json",
+        )
+        self.template(
+            [
+                sys.executable,
+                "-m",
+                "viztracer",
                 "--align_combine",
                 os.path.join(example_json_dir, "multithread.json"),
                 os.path.join(example_json_dir, "different_sorts.json"),
