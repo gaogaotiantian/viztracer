@@ -14,7 +14,12 @@ import tempfile
 import textwrap
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
+
+from viztracer import __version__
+from viztracer.report_combine import combine_reports
+from viztracer.report_writer import ReportWriter
 
 from .cmdline_tmpl import CmdlineTmpl
 from .package_env import package_matrix
@@ -499,44 +504,67 @@ class TestCommandLineBasic(CmdlineTmpl):
         ["~orjson", "orjson"] if "free-threading" not in sys.version else None
     )
     def test_combine(self):
-        example_json_dir = os.path.join(
-            os.path.dirname(__file__), "../", "example/json"
-        )
-        self.template(
-            [
-                sys.executable,
-                "-m",
-                "viztracer",
-                "--combine",
-                os.path.join(example_json_dir, "multithread.json"),
-                os.path.join(example_json_dir, "different_sorts.json"),
-            ],
-            expected_output_file="result.json",
-        )
-        self.template(
-            [
-                sys.executable,
-                "-m",
-                "viztracer",
-                "-o",
-                "my_result.json",
-                "--combine",
-                os.path.join(example_json_dir, "multithread.json"),
-                os.path.join(example_json_dir, "different_sorts.json"),
-            ],
-            expected_output_file="my_result.json",
-        )
-        self.template(
-            [
-                sys.executable,
-                "-m",
-                "viztracer",
-                "--align_combine",
-                os.path.join(example_json_dir, "multithread.json"),
-                os.path.join(example_json_dir, "different_sorts.json"),
-            ],
-            expected_output_file="result.json",
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            first, old, bad, out = (Path(tmp) / f"{n}.json" for n in "abxo")
+            source = str(Path(tmp) / "missing.py")
+            name = f"f ({source}:3)"
+            info = dict(files={source: ["source\n", 1]}, functions={name: [source, 3]})
+            meta = {"viztracer_sync_marker": 4, "viztracer_file_info": info}
+            meta["viztracer_version"] = "old"
+            with ReportWriter(str(first)) as writer:
+                writer.add_events([{"ph": "X", "name": name, "ts": 10}], meta)
+            event = {"ph": "X", "name": "legacy\udcff", "ts": 20}
+            meta = {"viztracer_overflow": True, "viztracer_base_time_ns": 42}
+            old.write_text(json.dumps({"traceEvents": [event], "metadata": meta}))
+            meta.update(viztracer_file_info=info, viztracer_version=__version__)
+            bad.write_text("invalid")
+            for option, times in (("--combine", (10, 20)), ("--align_combine", (6, 0))):
+                args = [sys.executable, "-m", "viztracer", "-o", str(out), option]
+                args += [str(bad), str(first), str(old)]
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Invalid json file", result.stdout)
+                self.assertIn("Circular buffer is full", result.stdout)
+                report = json.loads(out.read_text())
+                events = report["traceEvents"]
+                self.assertEqual([e["name"] for e in events], [name, "legacy\udcff"])
+                self.assertEqual([e["ts"] for e in events], list(times))
+                self.assertEqual([e["ph"] for e in events], ["X", "X"])
+                self.assertEqual({k: report["metadata"][k] for k in meta}, meta)
+
+    def test_combine_footer_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, out = (Path(tmp) / f"{n}.json" for n in "ao")
+            event = {"ph": "X", "name": "event", "ts": 10}
+            pad = "x" * (1 << 20)
+            for decoys in (1, 4):
+                tail = {}
+                for _ in range(decoys):
+                    tail = {"a": [], "metadata": {}, "next": tail}
+                report = dict(traceEvents=[event], metadata={"pad": pad}, tail=tail)
+                first.write_text(json.dumps(report, separators=(",", ":")))
+                combine_reports([str(first)], str(out))
+                data = json.loads(out.read_text())
+                self.assertEqual(set(data), {"traceEvents", "metadata"})
+                self.assertEqual(data["traceEvents"], [event])
+                self.assertEqual(data["metadata"]["pad"], pad)
+
+    def test_combine_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, invalid, out = (Path(tmp) / f"{n}.json" for n in "aio")
+            bad = Path(tmp) / "bad.txt"
+            first.write_text('{"traceEvents":[],"metadata":{}}')
+            invalid.write_text('{"traceEvents":[')
+            bad.write_text("{}")
+            before = first.read_bytes()
+            with self.assertRaisesRegex(ValueError, "must not be an input"):
+                combine_reports([str(first)], str(first))
+            self.assertEqual(first.read_bytes(), before)
+            for item in (None, bad, Path(tmp) / "missing.json", invalid):
+                with self.assertRaises(ValueError):
+                    combine_reports([str(item)] if item else [], str(out))
+            with self.assertRaisesRegex(Exception, "Only json and gz"):
+                combine_reports([str(first)], str(bad))
 
     def test_set_sync_marker(self):
         test_script = textwrap.dedent("""

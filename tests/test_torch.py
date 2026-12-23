@@ -106,7 +106,7 @@ class TestTorch(CmdlineTmpl):
                             pass
                         with open('result.json') as f:
                             report = json.load(f)
-                        assert report['extra'] == 'kept'
+                        assert set(report) == {'traceEvents', 'metadata'}
                         assert report['metadata']['plugin_key'] == 'plugin-value'
             """
             self.template([sys.executable, "cmdline_test.py"], script=script)

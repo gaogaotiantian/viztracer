@@ -439,8 +439,7 @@ add_task_name(Dump* d, PyObject* task)
 }
 
 // Record name -> [filename, lineno] for a completed Python function,
-// formatting the event name once. This is what ReportBuilder's regex pass
-// extracts from the names.
+// formatting the event name once for the source map.
 static void
 record_function(Dump* d, PyCodeObject* code)
 {
@@ -449,7 +448,7 @@ record_function(Dump* d, PyCodeObject* code)
         return;
     }
     if (!PyUnicode_Check(code->co_qualname) || !PyUnicode_Check(code->co_filename)) {
-        // ReportBuilder's regex pass drops names it can't resolve to a file
+        // The source map drops names it can't resolve to a file
         return;
     }
     PyObject* name = PyUnicode_FromFormat(
