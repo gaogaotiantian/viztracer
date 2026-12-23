@@ -537,6 +537,19 @@ class TestCommandLineBasic(CmdlineTmpl):
             ],
             expected_output_file="result.json",
         )
+        result = self.template(
+            [
+                sys.executable,
+                "-m",
+                "viztracer",
+                "--quiet",
+                "--combine",
+                os.path.join(example_json_dir, "multithread.json"),
+                os.path.join(example_json_dir, "different_sorts.json"),
+            ],
+            expected_output_file="result.json",
+        )
+        self.assertEqual(result.stdout.decode(), "")
 
     def test_set_sync_marker(self):
         test_script = textwrap.dedent("""

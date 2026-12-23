@@ -829,7 +829,10 @@ class VizUI:
     def run_combine(self, files: list[str], align: bool = False) -> VizProcedureResult:
         options = self.options
         builder = ReportBuilder(
-            files, align=align, minimize_memory=options.minimize_memory
+            files,
+            verbose=self.verbose,
+            align=align,
+            minimize_memory=options.minimize_memory,
         )
         if options.output_file:
             ofile = options.output_file
