@@ -8,7 +8,9 @@ import io
 import json
 import os
 import tempfile
+import threading
 import time
+import unittest
 from unittest.mock import patch
 
 from viztracer import VizTracer, __version__, ignore_function
@@ -124,6 +126,46 @@ class TestTracer(BaseTmpl):
                 fib.__code__.co_filename,
                 report["metadata"]["viztracer_file_info"]["files"],
             )
+
+    def test_save_failure_keeps_previous_file(self):
+        # A save interrupted mid-write should leave the previous report
+        # intact instead of a truncated one, and no temp file behind
+        for output_file in ["result.json", "result.json.gz"]:
+            with self.subTest(output_file=output_file):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    report_file = os.path.join(tmpdir, output_file)
+                    with open(report_file, "w") as f:
+                        f.write("previous report")
+                    tracer = VizTracer(verbose=0)
+                    tracer.start()
+                    fib(5)
+                    tracer.stop()
+                    with patch.object(
+                        ReportWriter, "add_dump", side_effect=KeyboardInterrupt
+                    ):
+                        with self.assertRaises(KeyboardInterrupt):
+                            tracer.save(report_file)
+                    with open(report_file, encoding="utf-8") as f:
+                        self.assertEqual(f.read(), "previous report")
+                    self.assertEqual(os.listdir(tmpdir), [output_file])
+
+    @unittest.skipIf(not hasattr(os, "mkfifo"), "No named pipes on this platform")
+    def test_save_to_fifo(self):
+        # A non-regular target is written to directly instead of replaced
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fifo = os.path.join(tmpdir, "result.json")
+            os.mkfifo(fifo)
+            received = []
+            reader = threading.Thread(target=lambda: received.append(open(fifo).read()))
+            reader.start()
+            tracer = VizTracer(verbose=0)
+            tracer.start()
+            fib(5)
+            tracer.stop()
+            tracer.save(fifo)
+            reader.join()
+            self.assertIn("traceEvents", json.loads(received[0]))
+            self.assertFalse(os.path.isfile(fifo))
 
     def test_dump_fileobj(self):
         # dump() writes the buffer of a stopped tracer that has not been

@@ -31,7 +31,7 @@ from .patch import (
 )
 from .report_server import ReportServer
 from .report_writer import FragmentWriter, ReportWriter
-from .util import frame_stack_has_func, safe_print, same_line_print
+from .util import atomic_write, frame_stack_has_func, safe_print, same_line_print
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
@@ -558,7 +558,12 @@ class VizTracer(Tracer):
         if not output_file.endswith((".json", ".gz")):
             raise ValueError("Only json and gz are supported")
         os.makedirs(os.path.dirname(output_file), exist_ok=True)
-        with ReportWriter(output_file, file_info=file_info) as writer:
+        # Write to a temp file first, so that an interrupted write won't
+        # leave a truncated report that destroys the previous one
+        with (
+            atomic_write(output_file) as tmp_file,
+            ReportWriter(tmp_file, file_info=file_info) as writer,
+        ):
             self._write_fragment(writer)
 
     def _plugin_data(self) -> dict[str, Any]:

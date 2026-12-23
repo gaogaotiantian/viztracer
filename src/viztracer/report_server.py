@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 from .report_writer import ReportWriter
-from .util import print_report_messages, safe_print, same_line_print
+from .util import atomic_write, print_report_messages, safe_print, same_line_print
 
 
 class ReportServer:
@@ -294,7 +294,10 @@ class ReportServer:
             os.makedirs(os.path.dirname(output_file), exist_ok=True)
             if self.verbose > 0:
                 same_line_print("Combining trace data")
-            with ReportWriter(output_file) as writer:
+            with (
+                atomic_write(output_file) as tmp_file,
+                ReportWriter(tmp_file) as writer,
+            ):
                 for path, metadata in self.fragments:
                     with open(path, "rb") as spool:
                         writer.add_file(spool, metadata)
