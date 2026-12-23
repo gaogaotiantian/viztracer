@@ -6,7 +6,7 @@ import os
 from typing import BinaryIO
 
 from .report_writer import ReportWriter
-from .util import print_report_messages
+from .util import atomic_write, print_report_messages
 
 
 def combine_reports(paths: list[str], output: str, align: bool = False) -> None:
@@ -56,7 +56,7 @@ def combine_reports(paths: list[str], output: str, align: bool = False) -> None:
 
     invalid = []
     valid = 0
-    with ReportWriter(output) as writer:
+    with atomic_write(output) as tmp_file, ReportWriter(tmp_file) as writer:
         for path in paths:
             with open(path, "rb") as source:
                 found = footer(source) if not align else None
