@@ -16,11 +16,6 @@ def target_child():
 
 
 class TestUtil(BaseTmpl):
-    def test_size_fmt(self):
-        size_fmt = viztracer.util.size_fmt
-        self.assertEqual(size_fmt(1024), "1.0KiB")
-        self.assertEqual(size_fmt(1024**5), "1024.0TiB")
-
     def test_compare_version(self):
         compare_version = viztracer.util.compare_version
         self.assertEqual(compare_version("0.10.1", "0.10.0"), 1)
@@ -71,7 +66,7 @@ class TestUtil(BaseTmpl):
             frame = sys._getframe()
             return (
                 frame_stack_has_func(frame, (outer,)),
-                frame_stack_has_func(frame, (viztracer.util.size_fmt,)),
+                frame_stack_has_func(frame, (viztracer.util.pid_exists,)),
             )
 
         self.assertEqual(outer(), (True, False))

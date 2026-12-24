@@ -12,16 +12,13 @@ def generate_by_vt(script, options):
     output_file = os.path.join(
         os.path.dirname(__file__), "json", script.replace("py", "json")
     )
-    subprocess.run(
-        ["viztracer"] + options + ["-o", output_file, "--file_info", file_path]
-    )
+    subprocess.run(["viztracer"] + options + ["-o", output_file, file_path])
 
 
 if __name__ == "__main__":
     vt_options = {
         "mcts_game": ["--log_gc"],
         "logging_integration": ["--include_files", os.path.dirname(__file__)],
-        "multi_process_pool": ["--log_multiprocess"],
         "async_simple": ["--log_async"],
     }
     for script in os.listdir(os.path.join(os.path.dirname(__file__), "src")):

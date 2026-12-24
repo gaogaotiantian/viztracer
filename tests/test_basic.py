@@ -126,27 +126,24 @@ class TestVizTracerBasic(BaseTmpl):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             output_file = os.path.join(tmpdir, "result.json")
-            for dump_raw in [True, False]:
-                tracer = VizTracer(verbose=0, dump_raw=dump_raw, ignore_frozen=True)
-                tracer.start()
-                f()
-                frozen()
-                thread = BadNameThread(target=lambda: None)
-                thread.start()
-                thread.join()
-                tracer.stop()
-                tracer.save(output_file)
-                with open(output_file) as rf:
-                    events = json.load(rf)["traceEvents"]
-                names = [e["name"] for e in events]
-                self.assertIn(
-                    f"f\udcff (f\udcff.py:{f.__code__.co_firstlineno})", names
-                )
-                self.assertFalse(any(name.startswith("frozen") for name in names))
-                thread_names = [
-                    e["args"]["name"] for e in events if e["name"] == "thread_name"
-                ]
-                self.assertIn("Unknown", thread_names)
+            tracer = VizTracer(verbose=0, ignore_frozen=True)
+            tracer.start()
+            f()
+            frozen()
+            thread = BadNameThread(target=lambda: None)
+            thread.start()
+            thread.join()
+            tracer.stop()
+            tracer.save(output_file)
+            with open(output_file) as rf:
+                events = json.load(rf)["traceEvents"]
+            names = [e["name"] for e in events]
+            self.assertIn(f"f\udcff (f\udcff.py:{f.__code__.co_firstlineno})", names)
+            self.assertFalse(any(name.startswith("frozen") for name in names))
+            thread_names = [
+                e["args"]["name"] for e in events if e["name"] == "thread_name"
+            ]
+            self.assertIn("Unknown", thread_names)
 
     def test_tracer_entries(self):
         with self.trace(tracer_entries=10) as tracer:
@@ -213,22 +210,20 @@ class TestVizTracerBasic(BaseTmpl):
 
     def test_save_while_enabled(self):
         # save() stops the tracer
-        for dump_raw in (False, True):
-            with self.subTest(dump_raw=dump_raw):
-                tracer = VizTracer(tracer_entries=10, dump_raw=dump_raw)
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    tracer.start()
-                    fib(5)
-                    tracer.save(os.path.join(tmpdir, "result.json"))
-                    self.assertFalse(tracer.enable)
-                    with open(os.path.join(tmpdir, "result.json")) as f:
-                        self.assertEventNumber(json.load(f), 10)
-                    tracer.clear()
-                    tracer.start()
-                    fib(5)
-                    tracer.stop()
-                    tracer.parse()
-                    self.assertEventNumber(tracer.data, 10)
+        tracer = VizTracer(tracer_entries=10)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracer.start()
+            fib(5)
+            tracer.save(os.path.join(tmpdir, "result.json"))
+            self.assertFalse(tracer.enable)
+            with open(os.path.join(tmpdir, "result.json")) as f:
+                self.assertEventNumber(json.load(f), 10)
+            tracer.clear()
+            tracer.start()
+            fib(5)
+            tracer.stop()
+            tracer.parse()
+            self.assertEventNumber(tracer.data, 10)
 
         # Unless it sends the report to the report server
         tracer = VizTracer(tracer_entries=10, ignore_multiprocess=False)
@@ -262,16 +257,12 @@ class TestVizTracerBasic(BaseTmpl):
     def test_sync_marker(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             output_file = os.path.join(tmpdir, "result.json")
-            for dump_raw in [True, False]:
-                with self.subTest(dump_raw=dump_raw):
-                    with VizTracer(
-                        output_file=output_file, verbose=0, dump_raw=dump_raw
-                    ) as tracer:
-                        tracer.set_sync_marker()
-                        fib(5)
-                    with open(output_file) as f:
-                        metadata = json.load(f)["metadata"]
-                    self.assertIn("viztracer_sync_marker", metadata)
+            with VizTracer(output_file=output_file, verbose=0) as tracer:
+                tracer.set_sync_marker()
+                fib(5)
+            with open(output_file) as f:
+                metadata = json.load(f)["metadata"]
+            self.assertIn("viztracer_sync_marker", metadata)
 
 
 class TestInstant(BaseTmpl):

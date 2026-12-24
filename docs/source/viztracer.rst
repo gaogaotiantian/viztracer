@@ -28,8 +28,6 @@ VizTracer
                  report_endpoint=None,\
                  trace_self=False,\
                  min_duration=0,\
-                 minimize_memory=False,\
-                 dump_raw=False,\
                  process_name=None,\
                  output_file="result.json",\
                  plugins=None)
@@ -287,7 +285,7 @@ VizTracer
 
     .. py:attribute:: file_info
         :type: bool
-        :value: False
+        :value: True
 
         Whether to save source information in the report under
         ``metadata.viztracer_file_info``.
@@ -319,19 +317,6 @@ VizTracer
         :value: 0
 
         Minimum duration of a function to be logged. The value is in unit of ``us``.
-
-    .. py:attribute:: minimize_memory
-        :type: bool
-        :value: False
-
-        Whether make effort to minimize the RAM usage when dumping the data.
-
-    .. py:attribute:: dump_raw
-        :type: bool
-        :value: False
-
-        Whether use the raw dump for json report. This is usually faster because it
-        dumps directly in C.
 
     .. py:attribute:: process_name
         :type: Optional[str]
@@ -509,13 +494,13 @@ VizTracer can be used from many threads, with these rules:
   like :py:meth:`add_instant`, do nothing. So a signal handler that controls the tracer, like the
   ones ``install()`` sets, does nothing if the signal arrives while this code runs, and
   ``log_gc`` misses the collections that run in it.
-* :py:meth:`clear`, ``load()``, ``dump()`` and ``reset_stack()`` need a stopped tracer.
+* :py:meth:`clear`, ``dump()`` and ``reset_stack()`` need a stopped tracer.
   :py:meth:`parse` and :py:meth:`save` stop it first. ``get_func_args()`` returns ``None`` while
   stopped.
 * The settings, like ``max_stack_depth``, can't be changed while tracing.
 * Only one tracer can trace at a time in a process. Use ``viztracer.get_tracer()`` to log to it.
 * Methods that control the tracer, like :py:meth:`start`, :py:meth:`stop`, :py:meth:`save`,
-  :py:meth:`parse`, :py:meth:`clear`, ``load()`` and ``dump()``, raise ``RuntimeError`` when they
+  :py:meth:`parse`, :py:meth:`clear` and ``dump()``, raise ``RuntimeError`` when they
   overlap with one in another thread, for any tracer.
 * With ``log_only``, a thread only traces the calls in its own ``@log_only`` functions.
 * Don't change the objects passed to the methods that add events until the report is written.
