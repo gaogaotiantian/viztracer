@@ -563,14 +563,3 @@ class TestViewer(CmdlineTmpl):
         self.template(
             ["vizviewer", "README.md"], success=False, expected_output_file=None
         )
-        self.template(
-            ["vizviewer", "--flamegraph", "README.md"],
-            success=False,
-            expected_output_file=None,
-        )
-        self.template(
-            ["vizviewer", "--flamegraph", "example/json/multithread.md"],
-            success=False,
-            expected_output_file=None,
-            expected_stdout="--flamegraph is removed.*",
-        )

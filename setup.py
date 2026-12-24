@@ -6,7 +6,6 @@ import setuptools
 # Determine which attach binary to take into package
 package_data = {
     "viztracer": [
-        "html/flamegraph.html",
         "html/LICENSE",
         "web_dist/*",
         "web_dist/*/*",

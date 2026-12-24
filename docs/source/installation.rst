@@ -21,15 +21,3 @@ You can also install with conda
 
 You can also download the source code and build it yourself.
 
-Even though VizTracer functions without any other packages,
-``orjson`` could improve the performance of json dump/load.
-
-.. code-block::
-
-    pip install orjson
-
-Or you can install *full* version of viztracer:
-
-.. code-block::
-
-    pip install viztracer[full]

@@ -95,8 +95,8 @@ class TestAsyncTaskLifetime(BaseTmpl):
                 return name
 
         for stop_in_task in (False, True):
-            for load in (False, True):
-                with self.subTest(stop_in_task=stop_in_task, load=load):
+            for parse in (False, True):
+                with self.subTest(stop_in_task=stop_in_task, parse=parse):
                     tracer = VizTracer(log_async=True, verbose=0)
 
                     async def task():
@@ -113,8 +113,8 @@ class TestAsyncTaskLifetime(BaseTmpl):
                     tracer.start()
                     ref = asyncio.run(main())
                     tracer.stop()
-                    if load:
-                        tracer.load(os.getpid(), "MainProcess")
+                    if parse:
+                        tracer.parse()
                     else:
                         tracer.clear()
                     gc.collect()
@@ -584,7 +584,7 @@ class TestEscapeString(CmdlineTmpl):
         """)
 
         self.template(
-            ["viztracer", "-o", "result.json", "--dump_raw", "cmdline_test.py"],
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
             expected_output_file="result.json",
             script=script,
             expected_stdout=".*Total Entries:.*",
@@ -925,7 +925,7 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             tracer = VizTracer(tracer_entries=100000, verbose=0, log_sparse=True)
             done = threading.Event()
 
-            class Finalized:
+            class Finalized(str):
                 def __del__(self):
                     sum(range(20))
 

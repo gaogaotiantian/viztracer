@@ -80,8 +80,6 @@ class VizTracer(Tracer):
         report_endpoint: str | None = None,
         trace_self: bool = False,
         min_duration: float = 0,
-        minimize_memory: bool = False,
-        dump_raw: bool = False,
         process_name: str | None = None,
         output_file: str = "result.json",
         plugins: Sequence[VizPluginBase | str] | None = None,
@@ -122,8 +120,6 @@ class VizTracer(Tracer):
         self.torch_profile = None
         # (epoch_ns, base_time_ns) samples taken when torch profiler starts and stops
         self.torch_base_times: list[tuple[int, int]] = []
-        self.dump_raw = dump_raw
-        self.minimize_memory = minimize_memory
         self.system_print = builtins.print
 
         self.output_file = output_file
@@ -279,8 +275,6 @@ class VizTracer(Tracer):
             "ignore_multiprocess": self.ignore_multiprocess,
             "report_endpoint": self.report_endpoint,
             "min_duration": self.min_duration,
-            "dump_raw": self.dump_raw,
-            "minimize_memory": self.minimize_memory,
         }
 
     def __enter__(self) -> "VizTracer":
@@ -429,7 +423,6 @@ class VizTracer(Tracer):
                         self.report_server_process, self.report_endpoint = (
                             ReportServer.start_process(
                                 output_file=self.output_file,
-                                minimize_memory=self.minimize_memory,
                                 verbose=self.verbose,
                                 # The server runs in its own session, pass our
                                 # pid so it can tell that it's orphaned if we
@@ -494,10 +487,6 @@ class VizTracer(Tracer):
         super().clear()
 
     @_control
-    def load(self, pid: int, process_name: str) -> list[Any]:
-        return super().load(pid, process_name)
-
-    @_control
     def dump(self, f: BinaryIO, pid: int, process_name: str) -> dict[str, Any]:
         return super().dump(f, pid, process_name)
 
@@ -508,26 +497,20 @@ class VizTracer(Tracer):
         # We parse the buffer into Chrome Trace Event Format
         self.stop()
         if not self.parsed:
+            buf = io.BytesIO()
+            result = self.dump(buf, self._get_pid(), self._get_process_name())
             self.data = {
-                "traceEvents": self.load(self._get_pid(), self._get_process_name()),
+                "traceEvents": json.loads(b"[" + buf.getvalue() + b"]"),
                 "metadata": {
                     "viztracer_version": __version__,
-                    "viztracer_overflow": False,
+                    "viztracer_overflow": result["overflow"],
                 },
             }
             sync_marker = self.get_sync_marker()
             if sync_marker is not None:
                 self.data["metadata"]["viztracer_sync_marker"] = sync_marker
 
-            metadata_count = 0
-            for d in self.data["traceEvents"]:
-                if d["ph"] == "M":
-                    metadata_count += 1
-                else:
-                    break
-            self.total_entries = len(self.data["traceEvents"]) - metadata_count
-            if self.total_entries == self.tracer_entries:
-                self.data["metadata"]["viztracer_overflow"] = True
+            self.total_entries = result["total_entries"]
             self.parsed = True
 
         return self.total_entries

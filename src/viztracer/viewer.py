@@ -526,9 +526,6 @@ def viewer_main() -> int:
         help="Timeout in seconds to stop the server without trace data requests",
     )
     parser.add_argument(
-        "--flamegraph", default=False, action="store_true", help=argparse.SUPPRESS
-    )
-    parser.add_argument(
         "--use_external_processor",
         default=False,
         action="store_true",
@@ -537,13 +534,6 @@ def viewer_main() -> int:
 
     options = parser.parse_args(sys.argv[1:])
     f = options.file[0]
-
-    if options.flamegraph:
-        print(
-            "--flamegraph is removed because the front-end supports native flamegraph now."
-        )
-        print("You can select slices in the UI and do 'Slice Flamegraph'.")
-        return 1
 
     if options.use_external_processor:
         # Perfetto trace processor only accepts requests from localhost:10000

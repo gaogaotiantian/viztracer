@@ -35,7 +35,7 @@ class TestTracer(BaseTmpl):
         with self.assertWarns(RuntimeWarning):
             tracer.save()
 
-    def test_dump_raw(self):
+    def test_dump_escaping(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = os.path.join(tmpdir, "result.json")
 
@@ -48,7 +48,6 @@ class TestTracer(BaseTmpl):
             with VizTracer(
                 output_file=output_path,
                 verbose=0,
-                dump_raw=True,
             ):
                 foo()
                 odd_list().append(1)
@@ -150,7 +149,7 @@ class TestTracer(BaseTmpl):
         events = json.loads(b"[" + buf.getvalue() + b"]")
         self.assertEqual(result["event_count"], len(events))
 
-        # dump() writes the same metadata events as load()
+        # dump() writes the process metadata first
         metadata = [e for e in events if e["name"] == "process_name"]
         self.assertEqual([e["args"]["name"] for e in metadata], ["custom process"])
         metadata_names = {e["name"] for e in events if e["ph"] == "M"}
@@ -532,7 +531,7 @@ class TestTracerFeature(BaseTmpl):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = os.path.join(tmpdir, "result.json")
-            tracer = VizTracer(log_async=True, verbose=0, dump_raw=True)
+            tracer = VizTracer(log_async=True, verbose=0)
             tracer.start()
             asyncio.run(main())
             tracer.stop()
