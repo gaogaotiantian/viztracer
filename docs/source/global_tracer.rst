@@ -18,6 +18,15 @@ To access the tracer, do
     # get_tracer() will return None if no tracer is registered
     tracer = get_tracer()
 
+If you want to leave logging calls in place when no tracer is registered, use
+``get_tracer(noop_object=True)``. The fallback supports ``log_event``, ``log_instant``
+and ``log_var`` without recording anything.
+
+.. code-block:: python
+
+    with get_tracer(noop_object=True).log_event("scope"):
+        do_work()
+
 When you use ``VizLoggingHandler`` or ``VizCounter`` or ``VizObject``, setting their tracer to ``None`` will make 
 the logging a ``NOP``. This will enable you to leave the instrumentation code as it is and run your program both
 regularly and with ``viztracer``
