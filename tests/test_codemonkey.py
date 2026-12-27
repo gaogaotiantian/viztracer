@@ -99,15 +99,48 @@ class TestAstTransformer(BaseTmpl):
 
 
 class TestInstrumentation(CmdlineTmpl):
-    def test_user_code_unchanged(self):
-        # The script asserts its own behavior, so it fails if instrumentation changes it
-        script = textwrap.dedent("""
+    # Each script asserts its own behavior, so it fails if instrumentation changes it
+    def check_instrument(self, args, script, logged=()):
+        def check_func(data):
+            for s in logged:
+                self.assertIn(s, json.dumps(data))
+
+        self.template(
+            ["viztracer", *args, "-o", "result.json", "cmdline_test.py"],
+            script=textwrap.dedent(script),
+            check_func=check_func,
+        )
+
+    def test_annotation_without_value(self):
+        script = """
             from dataclasses import dataclass
 
             @dataclass
             class P:
                 x: int
 
+            assert P(1).x == 1
+        """
+        self.check_instrument(["--log_var", "x"], script)
+
+    def test_docstring(self):
+        script = """
+            def f(x):
+                "doc"
+                return x
+
+            assert f.__doc__ == "doc"
+            f(0)
+        """
+        for args, logged in (
+            (["--log_func_entry", "f"], "f is called"),
+            (["--log_var", "x"], "x = 0"),
+        ):
+            with self.subTest(args=args):
+                self.check_instrument(args, script, [logged])
+
+    def test_unloggable_value(self):
+        script = """
             class Bad:
                 def __init__(self):
                     self.x = self
@@ -117,12 +150,23 @@ class TestInstrumentation(CmdlineTmpl):
 
                 __str__ = __repr__
 
-            def f(x):
-                "doc"
+            def f():
                 x = Bad()
                 x = "abc"
-                return x
 
+            f()
+        """
+        for args, logged in (
+            (["--log_var", "x"], "x = <repr failed: Bad>"),
+            (["--log_attr", "x"], "self.x = <repr failed: Bad>"),
+            (["--log_func_exec", "f"], "x = <format failed: Bad>"),
+            (["--log_number", "x"], "x = 'abc'"),
+        ):
+            with self.subTest(args=args):
+                self.check_instrument(args, script, [logged])
+
+    def test_raise_evaluated_once(self):
+        script = """
             calls = []
 
             def make():
@@ -136,36 +180,13 @@ class TestInstrumentation(CmdlineTmpl):
                     raise
             except ValueError:
                 pass
-
-            assert P(1).x == 1
-            assert f.__doc__ == "doc"
-            f(0)
             assert calls == [1]
-        """)
-
-        for args, *logged in (
-            (["--log_var", "x"], "x = <repr failed: Bad>"),
-            (["--log_number", "x"], "x = 'abc'"),
-            (["--log_func_entry", "f"], "f is called"),
-            (["--log_func_exec", "f"], "x = <format failed: Bad>"),
-            (["--log_attr", "x"], "self.x = <repr failed: Bad>"),
-            (
-                ["--log_exception"],
-                "Exception - make() = ValueError()",
-                "Exception = None",
-            ),
-        ):
-
-            def check_func(data):
-                for s in logged:
-                    self.assertIn(s, json.dumps(data))
-
-            with self.subTest(args=args):
-                self.template(
-                    ["viztracer", *args, "-o", "result.json", "cmdline_test.py"],
-                    script=script,
-                    check_func=check_func,
-                )
+        """
+        self.check_instrument(
+            ["--log_exception"],
+            script,
+            ["Exception - make() = ValueError()", "Exception = None"],
+        )
 
 
 class TestMagicComment(CmdlineTmpl):
