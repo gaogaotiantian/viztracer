@@ -282,26 +282,31 @@ thread_name_from_bootstrap_frame(void)
     return thread_name;
 }
 
+static unsigned long
+get_tid(void)
+{
+#if _WIN32
+    return GetCurrentThreadId();
+#elif defined(__APPLE__)
+    __uint64_t tid = 0;
+    if (pthread_threadid_np(NULL, &tid)) {
+        return (unsigned long)pthread_self();
+    }
+    return tid;
+#elif defined(__FreeBSD__)
+    return pthread_getthreadid_np();
+#else
+    return syscall(SYS_gettid);
+#endif
+}
+
 // Out of line, so get_thread_info() is small enough to inline
 static Py_NO_INLINE struct ThreadInfo*
 snaptrace_createthreadinfo(TracerObject* self) {
     struct ThreadInfo* info = PyMem_Calloc(1, sizeof(struct ThreadInfo));
     info->stack_top = (struct FunctionNode*) PyMem_Calloc(1, sizeof(struct FunctionNode));
 
-#if _WIN32  
-    info->tid = GetCurrentThreadId();
-#elif defined(__APPLE__)
-    __uint64_t tid = 0;
-    if (pthread_threadid_np(NULL, &tid)) {
-        info->tid = (unsigned long)pthread_self();
-    } else {
-        info->tid = tid;
-    }
-#elif defined(__FreeBSD__)
-    info->tid = pthread_getthreadid_np();
-#else
-    info->tid = syscall(SYS_gettid);
-#endif
+    info->tid = get_tid();
 
 #if _WIN32
     TlsSetValue(self->dwTlsIndex, info);
@@ -619,12 +624,25 @@ snaptrace_atfork_child(void)
         control_depth = 0;
     }
     if (curr_tracer) {
-        struct MetadataNode* node = curr_tracer->metadata_head;
-        while (node) {
-            if (node->thread_info) {
-                node->thread_info->writer_depth = 0;
+        // The other threads don't exist in the child, so detach their infos
+        // like when a thread exits. Their stacks hold Python objects, which
+        // can't be freed before Python is reinitialized, so they leak. Their
+        // names stay for the events they wrote before the fork, clear()
+        // drops both
+        struct ThreadInfo* info = find_thread_info(curr_tracer);
+        for (struct MetadataNode* node = curr_tracer->metadata_head; node; node = node->next) {
+            if (node->thread_info && node->thread_info != info) {
+                node->thread_info->metadata_node = NULL;
+                node->thread_info = NULL;
             }
-            node = node->next;
+        }
+        // The forking thread has a new tid in the child
+        if (info) {
+            info->writer_depth = 0;
+            info->tid = get_tid();
+            if (info->metadata_node) {
+                info->metadata_node->tid = info->tid;
+            }
         }
     }
 }
@@ -1740,6 +1758,22 @@ tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
         return NULL;
     }
     clear_buffer(self);
+
+    // The threads without an info have exited, so their names are not
+    // needed anymore
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    struct MetadataNode** link = &self->metadata_head;
+    while (*link) {
+        struct MetadataNode* node = *link;
+        if (node->thread_info) {
+            link = &node->next;
+        } else {
+            *link = node->next;
+            Py_DECREF(node->name);
+            PyMem_FREE(node);
+        }
+    }
+    SNAPTRACE_THREAD_PROTECT_END();
     Py_RETURN_NONE;
 }
 
