@@ -414,13 +414,6 @@ class HookManager:
         try:
             tracer.clear()
             tracer.reset_stack()
-
-            # No socket means the os-level after-fork hook already failed to reconnect
-            if tracer.report_socket_file is None or not tracer.connect_report_server():
-                # The report server is unreachable. Run this process untraced
-                tracer.stop()
-                return
-
             if tracer._afterfork_cb:
                 tracer._afterfork_cb(
                     tracer, *tracer._afterfork_args, **tracer._afterfork_kwargs
