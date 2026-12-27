@@ -17,6 +17,7 @@ VizTracer can display every function executed and the corresponding entry/exit t
    
    installation
    basic_usage
+   vizquery
    global_tracer
    limitations
 
