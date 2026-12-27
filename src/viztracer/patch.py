@@ -214,40 +214,6 @@ def unpatch_multiprocessing_pool() -> None:
 def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
     tracer_ref = weakref.ref(tracer)
 
-    # For fork process
-    def func_after_fork(tracer: VizTracer):
-        # This is the callback specifically for multiprocessing
-        # We have to re-register exit handler here because multiprocessing clears it
-        # We also want to reset the stack so it believes the current frame is the root
-        tracer.register_exit()
-        # The buffer can only be cleared, and the callback can only change the
-        # settings, while the tracer is stopped
-        tracer._stop()
-        try:
-            tracer.clear()
-            tracer.reset_stack()
-
-            # No socket means the os-level after-fork hook already failed to reconnect
-            if tracer.report_socket_file is None or not tracer.connect_report_server():
-                # The report server is unreachable. Run this process untraced
-                tracer.stop()
-                return
-
-            if tracer._afterfork_cb:
-                tracer._afterfork_cb(
-                    tracer, *tracer._afterfork_args, **tracer._afterfork_kwargs
-                )
-        finally:
-            if tracer._started:
-                if tracer.log_sparse:
-                    tracer._start_sparse()
-                else:
-                    tracer._start()
-
-    from multiprocessing.util import register_after_fork  # type: ignore
-
-    register_after_fork(tracer, func_after_fork)
-
     if sys.platform == "win32":
         # For spawn process on Windows
         @functools.wraps(multiprocessing.spawn.get_command_line)
@@ -410,6 +376,9 @@ class HookManager:
                     after_in_parent=self._after_fork_in_parent,
                     after_in_child=self._after_fork,
                 )
+            multiprocessing.util.register_after_fork(
+                self, HookManager._after_multiprocessing_fork
+            )
             sys.addaudithook(self._audit_callback)
             self._installed = True
 
@@ -429,6 +398,42 @@ class HookManager:
     def _after_fork_in_parent(self):
         if self._fork_state.sigmask is not None:
             signal.pthread_sigmask(signal.SIG_SETMASK, self._fork_state.sigmask)
+
+    def _after_multiprocessing_fork(self):
+        # Registered once, so it runs once per child. Like _after_fork, it does
+        # nothing unless the hooks are installed for a multiprocess tracer
+        if (tracer := self.multiprocess_tracer) is None:
+            return
+        # This is the callback specifically for multiprocessing
+        # We have to re-register exit handler here because multiprocessing clears it
+        # We also want to reset the stack so it believes the current frame is the root
+        tracer.register_exit()
+        # The buffer can only be cleared, and the callback can only change the
+        # settings, while the tracer is stopped
+        tracer._stop()
+        try:
+            tracer.clear()
+            tracer.reset_stack()
+
+            # _after_fork already connected, but the socket may be closed by now:
+            # a forkserver child closes the forkserver's selector, and on macOS before
+            # Python 3.12.1 closing a kqueue in a forked child closes whatever
+            # now uses its fd number, i.e. our socket (gh-110395)
+            if not tracer.connect_report_server():  # pragma: no cover
+                # The report server went away after _after_fork connected
+                tracer.stop()
+                return
+
+            if tracer._afterfork_cb:
+                tracer._afterfork_cb(
+                    tracer, *tracer._afterfork_args, **tracer._afterfork_kwargs
+                )
+        finally:
+            if tracer._started:
+                if tracer.log_sparse:
+                    tracer._start_sparse()
+                else:
+                    tracer._start()
 
     def _after_fork(self):
         if self._fork_state.sigmask is None:

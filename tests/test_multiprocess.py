@@ -338,6 +338,73 @@ class TestSubprocess(CmdlineTmpl):
 
 
 class TestMultiprocessing(CmdlineTmpl):
+    @unittest.skipIf(
+        "fork" not in multiprocessing.get_all_start_methods(), "Requires fork"
+    )
+    def test_fork_after_stop(self):
+        script = textwrap.dedent("""
+            import multiprocessing
+            from viztracer import get_tracer
+
+            def parent_marker():
+                pass
+
+            def child_marker():
+                pass
+
+            if __name__ == "__main__":
+                parent_marker()
+                get_tracer().stop()
+                p = multiprocessing.get_context("fork").Process(target=child_marker)
+                p.start()
+                p.join(5)
+                if p.is_alive():
+                    p.kill()
+                    p.join()
+                assert p.exitcode == 0, p.exitcode
+        """)
+
+        def check_func(data):
+            names = [event["name"] for event in data["traceEvents"]]
+            self.assertEqual(
+                sum(name.startswith("parent_marker (") for name in names), 1
+            )
+            self.assertFalse(any(name.startswith("child_marker (") for name in names))
+
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            script=script,
+            check_func=check_func,
+        )
+
+    @unittest.skipIf(
+        "fork" not in multiprocessing.get_all_start_methods(), "Requires fork"
+    )
+    def test_afterfork_callback_after_restart(self):
+        script = textwrap.dedent("""
+            import multiprocessing
+            from viztracer import get_tracer
+
+            def afterfork(tracer):
+                print("afterfork_callback", flush=True)
+
+            if __name__ == "__main__":
+                tracer = get_tracer()
+                tracer.set_afterfork(afterfork)
+                tracer.stop()
+                tracer.start()
+                p = multiprocessing.get_context("fork").Process(target=print, args=("child",))
+                p.start()
+                p.join()
+                assert p.exitcode == 0, p.exitcode
+        """)
+
+        result = self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            script=script,
+        )
+        self.assertEqual(result.stdout.decode().count("afterfork_callback"), 1)
+
     def test_os_fork(self):
         script = textwrap.dedent("""
             import os
