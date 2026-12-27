@@ -1,6 +1,7 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
+import atexit
 import builtins
 import contextlib
 import functools
@@ -10,10 +11,12 @@ import io
 import json
 import multiprocessing.util
 import os
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -24,6 +27,7 @@ from typing import Any, BinaryIO, Callable, Literal, Sequence, cast
 from viztracer.snaptrace import Tracer
 
 from . import __version__
+from .code_monkey import CodeMonkey
 from .patch import (
     install_all_hooks,
     uninstall_all_hooks,
@@ -73,6 +77,14 @@ class VizTracer(Tracer):
         log_async: bool = False,
         log_torch: bool = False,
         log_audit: Sequence[str] | None = None,
+        log_var: list[str] | None = None,
+        log_number: list[str] | None = None,
+        log_attr: list[str] | None = None,
+        log_func_exec: list[str] | None = None,
+        log_func_entry: list[str] | None = None,
+        log_exception: bool = False,
+        magic_comment: bool = False,
+        log_exit: bool = False,
         ignore_multiprocess: bool = True,
         pid_suffix: bool = False,
         file_info: bool = True,
@@ -83,8 +95,31 @@ class VizTracer(Tracer):
         process_name: str | None = None,
         output_file: str = "result.json",
         plugins: Sequence[VizPluginBase | str] | None = None,
+        _early: bool = False,
     ) -> None:
         super().__init__(tracer_entries)
+
+        # Options that only work if they're set before the traced program
+        # starts. The viztracer command and traced child processes create the
+        # tracer with _early=True. There are no attributes for them, log_var()
+        # is a method.
+        self._early_options: dict[str, Any] = {
+            "log_var": log_var,
+            "log_number": log_number,
+            "log_attr": log_attr,
+            "log_func_exec": log_func_exec,
+            "log_func_entry": log_func_entry,
+            "log_exception": log_exception,
+            "magic_comment": magic_comment,
+            # Only the viztracer command runs the exit functions under the tracer
+            "log_exit": log_exit,
+        }
+        if not _early and (
+            names := [name for name, value in self._early_options.items() if value]
+        ):
+            raise ValueError(
+                f"{', '.join(names)} can only be set with the viztracer command"
+            )
 
         # Members of C Tracer object
         self.verbose = verbose
@@ -176,6 +211,47 @@ class VizTracer(Tracer):
             # To generate an import error if torch is not installed
             import torch  # type: ignore  # noqa: F401
 
+        self._pycache_dir: str | None = None
+        if _early:
+            self._instrument_compile()
+
+    def _instrument_compile(self) -> None:
+        options = self._early_options
+        monkey = CodeMonkey("")
+        if options["magic_comment"]:
+            monkey.add_source_processor()
+        for inst_type, names_key in (
+            ("log_var", "varnames"),
+            ("log_number", "varnames"),
+            ("log_attr", "varnames"),
+            ("log_func_exec", "funcnames"),
+            ("log_func_entry", "funcnames"),
+        ):
+            if names := options[inst_type]:
+                monkey.add_instrument(inst_type, {names_key: names})
+        if options["log_exception"]:
+            monkey.add_instrument("log_exception", {})
+        if monkey.source_processor is None and not monkey.ast_transformers:
+            return
+
+        # Instrument every module compiled from now on, the program and the
+        # modules it imports
+        builtins.compile = monkey.compile  # type: ignore
+        # Bypass the bytecode cache. A later run without viztracer would fail
+        # on cached instrumented bytecode, and cached modules wouldn't be
+        # instrumented. py_compile and compileall ignore dont_write_bytecode,
+        # but they write to the empty pycache_prefix, which nothing reads.
+        sys.dont_write_bytecode = True
+        self._pycache_dir = tempfile.mkdtemp(prefix="viztracer_pycache_")
+        self._pycache_pid = os.getpid()
+        sys.pycache_prefix = self._pycache_dir
+        atexit.register(self._remove_pycache_dir)
+
+    def _remove_pycache_dir(self) -> None:
+        # Forked children inherit the dir, only the process that made it removes it
+        if self._pycache_dir is not None and os.getpid() == self._pycache_pid:
+            shutil.rmtree(self._pycache_dir, ignore_errors=True)
+
     def __del__(self):
         # __init__ may have raised before setting these attributes
         if (
@@ -193,12 +269,15 @@ class VizTracer(Tracer):
         args = []
         signature = inspect.signature(VizTracer)
         for name, param in signature.parameters.items():
-            if (attr := getattr(self, name)) != param.default:
+            if name in ("process_name", "_early"):
+                continue
+            if name in self._early_options:
+                attr = self._early_options[name]
+            else:
+                attr = getattr(self, name)
+            if attr != param.default:
                 if name == "verbose" and attr == 0:
                     args.append("--quiet")
-                    continue
-
-                if name in ("process_name",):
                     continue
 
                 if name == "log_audit" and attr == []:
@@ -287,6 +366,7 @@ class VizTracer(Tracer):
             "pid_suffix": self.pid_suffix,
             "ignore_multiprocess": self.ignore_multiprocess,
             "report_endpoint": self.report_endpoint,
+            **self._early_options,
             # The C member's getter returns nanoseconds, while the
             # constructor takes microseconds (this dict is used to build
             # VizTracer instances in spawned children)
@@ -833,7 +913,9 @@ class VizTracer(Tracer):
             ):
                 # The trace of a SIGTERM is saved. Die by SIGTERM like the
                 # untraced program would, with the same exit status, instead of
-                # waiting for the non-daemon threads on shutdown.
+                # waiting for the non-daemon threads on shutdown. The atexit
+                # callbacks don't run then.
+                self._remove_pycache_dir()
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)
                 os.kill(os.getpid(), signal.SIGTERM)
 

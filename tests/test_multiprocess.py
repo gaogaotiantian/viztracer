@@ -548,8 +548,8 @@ class TestMultiprocessing(CmdlineTmpl):
         )
 
     def test_child_options(self):
-        # Spawned children filter at the parent's --min_duration and log all
-        # audit events with a bare --log_audit
+        # Spawned children filter at the parent's --min_duration, log all
+        # audit events with a bare --log_audit and instrument the main module
         script = textwrap.dedent("""
             import multiprocessing
             import sys
@@ -565,6 +565,7 @@ class TestMultiprocessing(CmdlineTmpl):
                 fast_marker()
                 slow_marker()
                 sys.audit("viztracer.test")
+                child_var = 1
 
             if __name__ == "__main__":
                 p = multiprocessing.get_context("spawn").Process(target=child)
@@ -577,6 +578,7 @@ class TestMultiprocessing(CmdlineTmpl):
             self.assertIn("viztracer.test", names)
             self.assertTrue(any(n.startswith("slow_marker") for n in names))
             self.assertFalse(any(n.startswith("fast_marker") for n in names))
+            self.assertIn("Variable Assign - child_var = 1", names)
 
         self.template(
             [
@@ -584,6 +586,8 @@ class TestMultiprocessing(CmdlineTmpl):
                 "--min_duration",
                 "50000",
                 "--log_audit",
+                "--log_var",
+                "child_var",
                 "--",
                 "cmdline_test.py",
             ],

@@ -828,6 +828,59 @@ class TestCommandLineBasic(CmdlineTmpl):
             expected_output_file="result.json",
         )
 
+    def test_log_var_module_and_command(self):
+        # -m and -c are instrumented too, even with cached bytecode, and the
+        # instrumented bytecode isn't cached for a later run without viztracer
+        def check_func(data):
+            names = [event["name"] for event in data["traceEvents"]]
+            self.assertIn("Variable Assign - y = 42", names)
+
+        def plain_import():
+            # Not through template(), coverage can't run -c
+            subprocess.run([sys.executable, "-c", "import cmdline_test"], check=True)
+
+        self.build_script("y = 42\n")
+        try:
+            for mode in (["-m", "cmdline_test"], ["-c", "y = 42"]):
+                plain_import()
+                self.template(
+                    ["viztracer", "--log_var", "y", *mode],
+                    script=None,
+                    check_func=check_func,
+                    cleanup=False,
+                )
+            plain_import()
+        finally:
+            os.remove(importlib.util.cache_from_source("cmdline_test.py"))
+            self.cleanup()
+
+    @unittest.skipIf(sys.platform == "win32", "Uses fork and SIGTERM")
+    def test_log_var_pycache_dir_removed(self):
+        # The instrumentation's empty pycache_prefix dir is removed even on
+        # SIGTERM, and not by a forked child while the parent still uses it
+        script = textwrap.dedent("""
+            import os
+            import signal
+            import sys
+
+            if os.fork() == 0:
+                sys.exit(0)
+            os.wait()
+            print("prefix kept:", os.path.isdir(sys.pycache_prefix), flush=True)
+            os.kill(os.getpid(), signal.SIGTERM)
+        """)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.dict(os.environ, {"TMPDIR": tmpdir}):
+                self.template(
+                    ["viztracer", "--log_var", "y", "--", "cmdline_test.py"],
+                    script=script,
+                    success=False,
+                    expected_stdout="prefix kept: True",
+                )
+            self.assertFalse(
+                [f for f in os.listdir(tmpdir) if f.startswith("viztracer_pycache_")]
+            )
+
     def test_log_attr(self):
         script = textwrap.dedent("""
             class Stub:

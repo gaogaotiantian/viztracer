@@ -41,6 +41,11 @@ class TestInvalidArgs(BaseTmpl):
                 with self.assertRaises((ValueError, TypeError)):
                     setattr(tracer, args, val)
 
+    def test_early_options(self):
+        # The program is already compiled when the inline API creates the tracer
+        with self.assertRaisesRegex(ValueError, "log_var can only be set"):
+            VizTracer(log_var=["a"], verbose=0)
+
 
 class TestInvalidOperation(BaseTmpl):
     def test_generate_without_data(self):

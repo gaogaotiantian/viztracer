@@ -286,14 +286,14 @@ def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
 class SpawnProcess:
     def __init__(
         self,
-        viztracer_kwargs: dict[str, Any],
+        tracer: VizTracer,
         run: Callable,
         target: Callable,
         args: list[Any],
         kwargs: dict[str, Any],
         cmdline_args: list[str],
     ):
-        self._viztracer_kwargs = viztracer_kwargs
+        self._tracer = tracer
         self._run = run
         self._target = target
         self._args = args
@@ -302,11 +302,8 @@ class SpawnProcess:
         self._exiting = False
 
     def run(self) -> None:
-        import viztracer
-
-        tracer = viztracer.VizTracer(**self._viztracer_kwargs)
-        tracer.register_exit()
-        tracer.start()
+        self._tracer.register_exit()
+        self._tracer.start()
         self._run()
 
 
@@ -317,6 +314,11 @@ def patch_spawned_process(viztracer_kwargs: dict[str, Any], cmdline_args: list[s
     @no_type_check
     @functools.wraps(multiprocessing.spawn._main)
     def _main(fd, parent_sentinel) -> Any:
+        from .viztracer import VizTracer
+
+        # Create the tracer before prepare() imports the main module, so the
+        # source instrumentation options apply to it
+        tracer = VizTracer(**viztracer_kwargs, _early=True)
         with os.fdopen(fd, "rb", closefd=True) as from_parent:
             process.current_process()._inheriting = True
             try:
@@ -324,7 +326,7 @@ def patch_spawned_process(viztracer_kwargs: dict[str, Any], cmdline_args: list[s
                 prepare(preparation_data)
                 self: Process = reduction.pickle.load(from_parent)
                 sp = SpawnProcess(
-                    viztracer_kwargs,
+                    tracer,
                     self.run,
                     self._target,
                     self._args,

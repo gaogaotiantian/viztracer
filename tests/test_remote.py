@@ -271,6 +271,15 @@ class TestRemoteFail(CmdlineTmpl):
         self.template(["viztracer", "--attach_installed", "1234"], success=False)
         self.template(["viztracer", "--uninstall", "1234"], success=False)
 
+    def test_attach_early_options(self):
+        # It's too late to instrument a running program
+        self.template(
+            ["viztracer", "--attach", str(os.getpid()), "--log_var", "a"],
+            success=False,
+            expected_output_file=None,
+            expected_stdout="Can't attach with log_var",
+        )
+
 
 @unittest.skipIf(attach_unavailable, "Does not support this platform")
 class TestAttachSanity(CmdlineTmpl):
