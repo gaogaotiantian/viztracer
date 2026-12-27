@@ -36,8 +36,8 @@ class AstTransformer(ast.NodeTransformer):
         elif self.inst_type == "log_func_entry":
             for funcname in self.inst_args["funcnames"]:
                 if re.fullmatch(funcname, node.name):
-                    node.body.insert(
-                        0, self.get_instrument_node("Function Entry", node.name)
+                    self.insert_at_body_start(
+                        node, [self.get_instrument_node("Function Entry", node.name)]
                     )
         elif self.inst_type in ("log_var", "log_number"):
             instrumented_nodes: list[ast.stmt] = []
@@ -62,8 +62,14 @@ class AstTransformer(ast.NodeTransformer):
         if self.inst_type == "log_func_exec":
             self.log_func_exec_enable = False
         elif self.inst_type in ("log_var", "log_number") and instrumented_nodes:
-            node.body = instrumented_nodes + node.body
+            self.insert_at_body_start(node, instrumented_nodes)
         return node
+
+    @staticmethod
+    def insert_at_body_start(node: ast.FunctionDef, stmts: list[ast.stmt]) -> None:
+        # The docstring has to stay the first statement
+        start = 0 if ast.get_docstring(node, clean=False) is None else 1
+        node.body[start:start] = stmts
 
     def visit_For(self, node: ast.For) -> ast.For:
         if self.inst_type in ("log_var", "log_number"):
@@ -76,15 +82,27 @@ class AstTransformer(ast.NodeTransformer):
                 node.body = instrumented_nodes + node.body
         return node
 
-    def visit_Raise(self, node: ast.Raise) -> ast.AST | list[ast.AST]:
-        if self.inst_type == "log_exception":
-            instrument_node = self.get_instrument_node_by_node("Exception", node.exc)
-            return [instrument_node, node]
+    def visit_Raise(self, node: ast.Raise) -> ast.stmt | list[ast.stmt]:
+        if self.inst_type != "log_exception":
+            return node
+        if node.exc is None:
+            return [
+                self.get_add_variable_node("Exception", ast.Constant(None), "instant"),
+                node,
+            ]
+        # Wrap the exception so it's still evaluated only once
+        name = f"Exception - {self.get_string_of_expr(node.exc)}"
+        node.exc = self.get_tracer_call(
+            "add_exception", [ast.Constant(value=name), node.exc]
+        )
         return node
 
     def _visit_generic_assign(
         self, node: ast.Assign | ast.AugAssign | ast.AnnAssign
-    ) -> list[ast.stmt]:
+    ) -> ast.stmt | list[ast.stmt]:
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            # `x: int` assigns nothing
+            return node
         self.generic_visit(node)
         ret: list[ast.stmt] = [node]
         self.curr_lineno = node.lineno
@@ -204,59 +222,45 @@ class AstTransformer(ast.NodeTransformer):
         else:
             raise ValueError(f"{name} is not supported")
 
-    def get_instrument_node_by_node(
-        self, trigger: str, node: ast.expr | None
-    ) -> ast.Expr:
-        var_node: ast.expr
-        if node is None:
-            name = f"{trigger}"
-            var_node = ast.Constant(value=None)
-        else:
-            name = f"{trigger} - {self.get_string_of_expr(node)}"
-            var_node = self.copy_node_with_load(node)
+    def get_instrument_node_by_node(self, trigger: str, node: ast.expr) -> ast.Expr:
         return self.get_add_variable_node(
-            name=name,
-            var_node=var_node,
+            name=f"{trigger} - {self.get_string_of_expr(node)}",
+            var_node=self.copy_node_with_load(node),
             event="instant",
+        )
+
+    def get_tracer_call(self, attr: str, args: list[ast.expr]) -> ast.Call:
+        return ast.Call(
+            func=ast.Attribute(
+                value=ast.Name(id="__viz_tracer__", ctx=ast.Load()),
+                attr=attr,
+                ctx=ast.Load(),
+            ),
+            args=args,
+            keywords=[],
         )
 
     def get_add_variable_node(
         self, name: str, var_node: ast.expr, event: str
     ) -> ast.Expr:
-        node_instrument = ast.Expr(
-            value=ast.Call(
-                func=ast.Attribute(
-                    value=ast.Name(id="__viz_tracer__", ctx=ast.Load()),
-                    attr="add_variable",
-                    ctx=ast.Load(),
-                ),
-                args=[
-                    ast.Constant(value=name),
-                    var_node,
-                    ast.Constant(value=event),
-                ],
-                keywords=[],
-            ),
+        return ast.Expr(
+            value=self.get_tracer_call(
+                "add_variable",
+                [ast.Constant(value=name), var_node, ast.Constant(value=event)],
+            )
         )
-        return node_instrument
 
     def get_add_func_exec_node(self, name: str, val: ast.AST, lineno: int) -> ast.Expr:
-        node_instrument = ast.Expr(
-            value=ast.Call(
-                func=ast.Attribute(
-                    value=ast.Name(id="__viz_tracer__", ctx=ast.Load()),
-                    attr="add_func_exec",
-                    ctx=ast.Load(),
-                ),
-                args=[
+        return ast.Expr(
+            value=self.get_tracer_call(
+                "add_func_exec",
+                [
                     ast.Constant(value=name),
                     ast.Name(id=name, ctx=ast.Load()),
                     ast.Constant(value=lineno),
                 ],
-                keywords=[],
-            ),
+            )
         )
-        return node_instrument
 
     def copy_node_with_load(self, node: ast.expr) -> ast.expr:
         """

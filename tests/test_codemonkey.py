@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import ast
+import json
 import textwrap
 
 from viztracer.code_monkey import AstTransformer, CodeMonkey
@@ -95,6 +96,76 @@ class TestAstTransformer(BaseTmpl):
             self.assertEqual(
                 len(tf.get_assign_log_nodes(tree.body[0].targets[0])), node_number
             )
+
+
+class TestInstrumentation(CmdlineTmpl):
+    def test_user_code_unchanged(self):
+        # The script asserts its own behavior, so it fails if instrumentation changes it
+        script = textwrap.dedent("""
+            from dataclasses import dataclass
+
+            @dataclass
+            class P:
+                x: int
+
+            class Bad:
+                def __init__(self):
+                    self.x = self
+
+                def __repr__(self):
+                    raise ValueError("bad repr")
+
+                __str__ = __repr__
+
+            def f(x):
+                "doc"
+                x = Bad()
+                x = "abc"
+                return x
+
+            calls = []
+
+            def make():
+                calls.append(1)
+                return ValueError()
+
+            try:
+                try:
+                    raise make()
+                except ValueError:
+                    raise
+            except ValueError:
+                pass
+
+            assert P(1).x == 1
+            assert f.__doc__ == "doc"
+            f(0)
+            assert calls == [1]
+        """)
+
+        for args, *logged in (
+            (["--log_var", "x"], "x = <repr failed: Bad>"),
+            (["--log_number", "x"], "x = 'abc'"),
+            (["--log_func_entry", "f"], "f is called"),
+            (["--log_func_exec", "f"], "x = <format failed: Bad>"),
+            (["--log_attr", "x"], "self.x = <repr failed: Bad>"),
+            (
+                ["--log_exception"],
+                "Exception - make() = ValueError()",
+                "Exception = None",
+            ),
+        ):
+
+            def check_func(data):
+                for s in logged:
+                    self.assertIn(s, json.dumps(data))
+
+            with self.subTest(args=args):
+                self.template(
+                    ["viztracer", *args, "-o", "result.json", "cmdline_test.py"],
+                    script=script,
+                    check_func=check_func,
+                )
 
 
 class TestMagicComment(CmdlineTmpl):

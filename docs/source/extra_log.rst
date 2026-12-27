@@ -35,7 +35,7 @@ The report will visualize the number through time as a separate signal like ``Vi
 ``--`` is added to resolve the ambiguity. Every time a variable matches regex ``<var_name>`` is assigned a value, it will be logged.
 If you don't know what regex is, simply using the full name of the variable as ``<var_name>`` will allow you to log the variable
 
-Using ``--log_number`` on non-numeric variables will raise an exception.
+A non-numeric value is logged as an Instant Event with its ``repr`` instead.
 
 Log Attribute
 -------------

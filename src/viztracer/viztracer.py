@@ -825,17 +825,27 @@ class VizTracer(Tracer):
         if sys.version_info < (3, 12):
             sys.setprofile(self.threadtracefunc)
 
+    @staticmethod
+    def _format_value(fmt: Callable[[Any], str], val: Any) -> str:
+        # Instrumented code calls this on user objects, it must never raise
+        try:
+            return fmt(val)
+        except Exception:
+            return f"<{fmt.__name__} failed: {type(val).__name__}>"
+
     def add_variable(self, name: str, var: Any, event: str = "instant") -> None:
         if self.enable:
-            if event == "instant":
-                self.add_instant(f"{name} = {repr(var)}", scope="p")
-            elif event == "counter":
-                if isinstance(var, (int, float)):
-                    self.add_counter(name, {name: var})
-                else:
-                    raise ValueError(f"{name}({var}) is not a number")
+            if event == "counter" and isinstance(var, (int, float)):
+                self.add_counter(name, {name: var})
+            elif event in ("instant", "counter"):
+                self.add_instant(f"{name} = {self._format_value(repr, var)}", scope="p")
             else:
                 raise ValueError(f"{event} is not supported")
+
+    def add_exception(self, name: str, exc: Any) -> Any:
+        # log_exception rewrites `raise X` to `raise add_exception(name, X)`
+        self.add_variable(name, exc)
+        return exc
 
     def overload_print(self) -> None:
         self.system_print = builtins.print
@@ -857,7 +867,7 @@ class VizTracer(Tracer):
         builtins.print = self.system_print
 
     def add_func_exec(self, name: str, val: Any, lineno: int) -> None:
-        exec_line = f"({lineno}) {name} = {val}"
+        exec_line = f"({lineno}) {name} = {self._format_value(format, val)}"
         curr_args = self.get_func_args()
         if not curr_args:
             self.add_func_args("exec_steps", [exec_line])

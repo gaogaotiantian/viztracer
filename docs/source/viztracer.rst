@@ -405,7 +405,8 @@ VizTracer
         :param object var: variable to be added
         :param str event: one of ``instant`` or ``counter``
 
-        Add variable to the report. ``event`` determines the logging type.
+        Add variable to the report. ``event`` determines the logging type. A ``counter`` of a
+        non-number is logged as an ``instant``.
 
     .. py:method:: add_instant(name, args, scope="g")
         
