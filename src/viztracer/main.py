@@ -86,7 +86,7 @@ class VizUI:
             "--output_dir",
             nargs="?",
             default=None,
-            help="output directory. Should only be used when --pid_suffix is used",
+            help="directory to save the output file in, ignored if -o is an absolute path",
         )
         parser.add_argument(
             "--quiet",
@@ -236,7 +236,7 @@ class VizUI:
             "--log_exception",
             action="store_true",
             default=False,
-            help="log all exception when it's raised",
+            help="log exceptions raised by raise statements in the traced source",
         )
         parser.add_argument(
             "--report_endpoint",

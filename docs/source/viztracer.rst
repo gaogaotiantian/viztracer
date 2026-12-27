@@ -429,7 +429,7 @@ VizTracer
 
         Add a raw event to the report.
 
-    .. py:method:: add_func_args(name, key, value)
+    .. py:method:: add_func_args(key, value)
         
         :param str key: key to display in the report
         :param object value: a jsonifiable object

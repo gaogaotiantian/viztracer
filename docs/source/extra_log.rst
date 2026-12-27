@@ -106,8 +106,15 @@ You can log audit events introduced since python 3.8. The audit events will be l
 Log Exception
 -------------
 
-You can log raised exceptions. All raised exceptions, whether caught or not, will be displayed as an Instant Event
-in the report.
+You can log exceptions raised by ``raise`` statements in your Python code. Each one, whether caught
+or not, will be displayed as an Instant Event in the report. A bare ``raise`` is logged as
+``Exception = None``, without the exception value. Exceptions raised without a ``raise`` statement,
+for example inside ``int("not-an-int")``, are not logged, and neither is an exception raised while
+evaluating the expression after ``raise``.
+
+VizTracer does this by rewriting ``raise`` statements when it compiles the source code, so it only
+covers the script file and the modules it imports from source. Code run with ``-c`` or ``-m``, and
+modules loaded from existing cached bytecode (``.pyc``), are not covered.
 
 .. code-block:: 
 

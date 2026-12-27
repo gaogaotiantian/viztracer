@@ -172,8 +172,9 @@ Log Only
 --------
 
 To trace the functions that a function calls too, but nothing else, use ``@log_only`` with ``--log_only``.
-VizTracer traces the decorated function and its descendants, ``depth`` levels deep, and ignores every
-other call, including the calls of other threads. ``@log_sparse`` functions still log their calls in this mode.
+VizTracer traces the decorated function and its descendants, ``depth`` levels deep, and ignores other calls.
+Each thread traces calls only inside its own ``@log_only`` functions. ``@log_sparse`` functions still log
+their calls in this mode.
 It only works on regular functions. Decorating a generator or an ``async`` function raises ``TypeError``,
 even when the script doesn't run with VizTracer.
 
