@@ -462,44 +462,49 @@ snaptrace_threaddestructor(void* key) {
 // stop() vs. writers
 // =============================================================================
 
-// The writers, the tracing callbacks, add_*() and get_func_args(), raise their
-// thread's writing flag for their whole duration, and only touch the trace
-// data if collecting is still set after raising it. stop() clears collecting
-// and waits for the other threads' flags to drop before it flushes the stacks,
-// and dump(), clear(), reset_stack() and the setters need
-// collecting == 0, so nothing walks, frees or changes what a writer uses.
+// The writers, the tracing callbacks, add_*() and get_func_args(), increment
+// their thread's writer_depth for their whole duration, and only touch the
+// trace data if collecting is still set after incrementing it. stop() clears
+// collecting and waits for the other threads' writer_depth to drop to 0 before
+// it flushes the stacks, and dump(), clear(), reset_stack() and the setters
+// need collecting == 0, so nothing walks, frees or changes what a writer uses.
 //
 // The callbacks can run Python code, like the repr of an argument, which can
-// release the GIL. That code runs with its thread's flag raised, so it can't
-// control the tracer, as stop() would wait for itself. Its add_*() calls are
-// ignored, and pause() and resume() do nothing, as CPython doesn't call the
+// release the GIL. That code runs with its thread's writer_depth above 0, so it
+// can't control the tracer, as stop() would wait for itself. Its add_*() calls
+// are ignored, and pause() and resume() do nothing, as CPython doesn't call the
 // callbacks there anyway.
 //
-// The checks of collecting before and after raising the flag both matter. The
-// first one keeps writers arriving during stop() from making it wait. The
-// second one catches a stop() that cleared collecting after the first check,
-// but scanned the flags before this one was raised. Without the GIL, both sides
-// use seq_cst atomics, so either the second check sees collecting == 0, or
-// stop() sees the raised flag.
+// The checks of collecting before and after incrementing writer_depth both
+// matter. The first one keeps writers arriving during stop() from making it
+// wait. The second one catches a stop() that cleared collecting after the first
+// check, but read this writer_depth before it was incremented. Without the GIL,
+// both sides use seq_cst atomics, so either the second check sees
+// collecting == 0, or stop() sees the incremented writer_depth.
 
+// Only its own thread changes writer_depth, so it doesn't need an atomic add.
+// A fork can reset it in a writer, see snaptrace_atfork_child(), so
+// decrementing it stops at 0.
 #ifdef Py_GIL_DISABLED
 #define LOAD_FLAG(flag) _Py_atomic_load_int(&(flag))
 #define STORE_FLAG(flag, value) _Py_atomic_store_int(&(flag), (value))
-#define RAISE_FLAG(flag) _Py_atomic_store_int(&(flag), 1)
-#define LOWER_FLAG(flag) _Py_atomic_store_int_release(&(flag), 0)
+#define LOAD_COUNTER(counter) _Py_atomic_load_int(&(counter))
+#define INCREMENT_COUNTER(counter) _Py_atomic_store_int(&(counter), (counter) + 1)
+#define DECREMENT_COUNTER(counter) \
+    _Py_atomic_store_int_release(&(counter), (counter) > 0 ? (counter) - 1 : 0)
 #else
 #define LOAD_FLAG(flag) (flag)
 #define STORE_FLAG(flag, value) ((flag) = (value))
-#define RAISE_FLAG(flag) ((flag) = 1)
-#define LOWER_FLAG(flag) ((flag) = 0)
+#define LOAD_COUNTER(counter) (counter)
+#define INCREMENT_COUNTER(counter) ((counter) += 1)
+#define DECREMENT_COUNTER(counter) ((counter) = (counter) > 0 ? (counter) - 1 : 0)
 #endif
 
 // Return 1 and the thread info if the writer can write, 0 if it should skip
 // the event, and -1 on error. CPython doesn't call the callbacks while one
 // runs, so only the add_*() methods check if they run in another writer. A
 // callback can still run in an add_*() call, from a finalizer or __eq__(),
-// and lower the flag early. add_func_args() keeps its dict alive for that,
-// the others only run Python code when the buffer wraps.
+// so writer_depth counts the writers the thread is in.
 static inline int
 writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
 {
@@ -513,13 +518,13 @@ writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
         }
         return -1;
     }
-    if (check_nested && info->writing) {
+    if (check_nested && info->writer_depth > 0) {
         // Code run by the tracer
         return 0;
     }
-    RAISE_FLAG(info->writing);
+    INCREMENT_COUNTER(info->writer_depth);
     if (!is_collecting(self)) {
-        LOWER_FLAG(info->writing);
+        DECREMENT_COUNTER(info->writer_depth);
         return 0;
     }
     *info_out = info;
@@ -529,7 +534,7 @@ writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
 static inline void
 writer_exit(struct ThreadInfo* info)
 {
-    LOWER_FLAG(info->writing);
+    DECREMENT_COUNTER(info->writer_depth);
 }
 
 // Whether the current thread runs code for the tracer, like a __repr__
@@ -537,7 +542,7 @@ static inline int
 in_tracer_code(TracerObject* self)
 {
     struct ThreadInfo* info = find_thread_info(self);
-    return info && info->writing;
+    return info && info->writer_depth > 0;
 }
 
 // Methods that control the tracer call this first
@@ -569,7 +574,7 @@ stop_collecting(TracerObject* self)
         struct MetadataNode* node = self->metadata_head;
         while (node) {
             struct ThreadInfo* info = node->thread_info;
-            if (info && LOAD_FLAG(info->writing)) {
+            if (info && LOAD_COUNTER(info->writer_depth) > 0) {
                 busy = 1;
                 break;
             }
@@ -579,7 +584,7 @@ stop_collecting(TracerObject* self)
         if (busy) {
             // Detach, as the writer may need the GIL or a stop-the-world
             Py_BEGIN_ALLOW_THREADS
-            // Let a thread preempted in a writer run and clear its flag.
+            // Let a thread preempted in a writer run and leave it.
 #if _WIN32
             SwitchToThread();
 #else
@@ -601,9 +606,10 @@ static void
 snaptrace_atfork_child(void)
 {
     // Only the forking thread survives a fork. Other threads can be in a
-    // writer at fork time, and they would never lower their flags in the
-    // child. Without the GIL, another thread may also hold snaptrace_mutex at
-    // fork time, and the child would wait on it forever.
+    // writer at fork time, and they would never leave it in the child. The
+    // forking thread can be in one too, and a multiprocessing child never
+    // returns to it. Without the GIL, another thread may also hold
+    // snaptrace_mutex at fork time, and the child would wait on it forever.
 #ifdef Py_GIL_DISABLED
     snaptrace_mutex = (PyMutex){0};
 #endif
@@ -616,7 +622,7 @@ snaptrace_atfork_child(void)
         struct MetadataNode* node = curr_tracer->metadata_head;
         while (node) {
             if (node->thread_info) {
-                node->thread_info->writing = 0;
+                node->thread_info->writer_depth = 0;
             }
             node = node->next;
         }
@@ -1837,8 +1843,9 @@ add_functionarg(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyO
         return NULL;
     }
 
-    // A collection in PyDict_New() and the key's __eq__() can run Python
-    // code, see writer_enter()
+    // A collection in PyDict_New() and the key's __hash__() and __eq__() can
+    // run Python code. If that code forks, the child can stop the tracer,
+    // which frees the dict, see snaptrace_atfork_child()
     struct FunctionNode* fnode = info->stack_top;
     if (!fnode->args) {
         fnode->args = PyDict_New();

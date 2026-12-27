@@ -95,8 +95,8 @@ struct ThreadInfo {
     PyObject* curr_task;
     PyFrameObject* curr_task_frame;
     struct MetadataNode* metadata_node;
-    // Non-zero while this thread writes trace data, see writer_enter()
-    int writing;
+    // The number of writers this thread is in, see writer_enter()
+    int writer_depth;
 };
 
 struct MetadataNode {
