@@ -1,6 +1,7 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
+import atexit
 import builtins
 import contextlib
 import functools
@@ -10,6 +11,7 @@ import io
 import json
 import multiprocessing.util
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -209,6 +211,7 @@ class VizTracer(Tracer):
             # To generate an import error if torch is not installed
             import torch  # type: ignore  # noqa: F401
 
+        self._pycache_dir: str | None = None
         if _early:
             self._instrument_compile()
 
@@ -239,8 +242,15 @@ class VizTracer(Tracer):
         # instrumented. py_compile and compileall ignore dont_write_bytecode,
         # but they write to the empty pycache_prefix, which nothing reads.
         sys.dont_write_bytecode = True
-        self._pycache_dir = tempfile.TemporaryDirectory(prefix="viztracer_pycache_")
-        sys.pycache_prefix = self._pycache_dir.name
+        self._pycache_dir = tempfile.mkdtemp(prefix="viztracer_pycache_")
+        self._pycache_pid = os.getpid()
+        sys.pycache_prefix = self._pycache_dir
+        atexit.register(self._remove_pycache_dir)
+
+    def _remove_pycache_dir(self) -> None:
+        # Forked children inherit the dir, only the process that made it removes it
+        if self._pycache_dir is not None and os.getpid() == self._pycache_pid:
+            shutil.rmtree(self._pycache_dir, ignore_errors=True)
 
     def __del__(self):
         # __init__ may have raised before setting these attributes
@@ -903,7 +913,9 @@ class VizTracer(Tracer):
             ):
                 # The trace of a SIGTERM is saved. Die by SIGTERM like the
                 # untraced program would, with the same exit status, instead of
-                # waiting for the non-daemon threads on shutdown.
+                # waiting for the non-daemon threads on shutdown. The atexit
+                # callbacks don't run then.
+                self._remove_pycache_dir()
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)
                 os.kill(os.getpid(), signal.SIGTERM)
 
