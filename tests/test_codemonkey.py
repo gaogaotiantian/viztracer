@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import ast
+import json
 import textwrap
 
 from viztracer.code_monkey import AstTransformer, CodeMonkey
@@ -95,6 +96,97 @@ class TestAstTransformer(BaseTmpl):
             self.assertEqual(
                 len(tf.get_assign_log_nodes(tree.body[0].targets[0])), node_number
             )
+
+
+class TestInstrumentation(CmdlineTmpl):
+    # Each script asserts its own behavior, so it fails if instrumentation changes it
+    def check_instrument(self, args, script, logged=()):
+        def check_func(data):
+            for s in logged:
+                self.assertIn(s, json.dumps(data))
+
+        self.template(
+            ["viztracer", *args, "-o", "result.json", "cmdline_test.py"],
+            script=textwrap.dedent(script),
+            check_func=check_func,
+        )
+
+    def test_annotation_without_value(self):
+        script = """
+            from dataclasses import dataclass
+
+            @dataclass
+            class P:
+                x: int
+
+            assert P(1).x == 1
+        """
+        self.check_instrument(["--log_var", "x"], script)
+
+    def test_docstring(self):
+        script = """
+            def f(x):
+                "doc"
+                return x
+
+            assert f.__doc__ == "doc"
+            f(0)
+        """
+        for args, logged in (
+            (["--log_func_entry", "f"], "f is called"),
+            (["--log_var", "x"], "x = 0"),
+        ):
+            with self.subTest(args=args):
+                self.check_instrument(args, script, [logged])
+
+    def test_unloggable_value(self):
+        script = """
+            class Bad:
+                def __init__(self):
+                    self.x = self
+
+                def __repr__(self):
+                    raise ValueError("bad repr")
+
+                __str__ = __repr__
+
+            def f():
+                x = Bad()
+                x = "abc"
+
+            f()
+        """
+        for args, logged in (
+            (["--log_var", "x"], "x = <repr failed: Bad>"),
+            (["--log_attr", "x"], "self.x = <repr failed: Bad>"),
+            (["--log_func_exec", "f"], "x = <format failed: Bad>"),
+            (["--log_number", "x"], "x = 'abc'"),
+        ):
+            with self.subTest(args=args):
+                self.check_instrument(args, script, [logged])
+
+    def test_raise_evaluated_once(self):
+        script = """
+            calls = []
+
+            def make():
+                calls.append(1)
+                return ValueError()
+
+            try:
+                try:
+                    raise make()
+                except ValueError:
+                    raise
+            except ValueError:
+                pass
+            assert calls == [1]
+        """
+        self.check_instrument(
+            ["--log_exception"],
+            script,
+            ["Exception - make() = ValueError()", "Exception = None"],
+        )
 
 
 class TestMagicComment(CmdlineTmpl):

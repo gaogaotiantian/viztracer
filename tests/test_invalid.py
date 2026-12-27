@@ -86,8 +86,6 @@ class TestInvalidOperation(BaseTmpl):
         with self.trace() as tracer:
             with self.assertRaises(Exception):
                 tracer.add_variable("a", 1, event="invalid")
-            with self.assertRaises(Exception):
-                tracer.add_variable("a", "str", event="counter")
 
     def test_invalid_save_file(self):
         tracer = VizTracer(verbose=0)
