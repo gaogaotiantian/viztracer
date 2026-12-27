@@ -956,6 +956,52 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             expected_stdout="done",
         )
 
+    def test_stop_while_finalizer_in_add_event(self):
+        # A traced call in a __del__ run by log_instant() used to clear the
+        # thread's writing flag, so stop() and parse() didn't wait for the
+        # half-filled instant and crashed
+        script = textwrap.dedent("""
+            import threading
+
+            from viztracer import VizTracer
+
+            tracer = VizTracer(tracer_entries=100, verbose=0)
+            in_del = threading.Event()
+            parsed = threading.Event()
+
+            def traced():
+                pass
+
+            class Finalized:
+                def __del__(self):
+                    traced()
+                    in_del.set()
+                    # stop() waits for this thread, so don't wait forever
+                    parsed.wait(1)
+
+            def worker():
+                tracer.log_instant("obj", {"obj": Finalized()})
+                # Wrap the buffer, log_instant() drops the node with Finalized
+                for _ in range(100):
+                    tracer.log_instant("filler")
+
+            tracer.start()
+            t = threading.Thread(target=worker)
+            t.start()
+            in_del.wait()
+            tracer.stop()
+            tracer.parse()
+            parsed.set()
+            t.join()
+            print("done")
+            """)
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
     @unittest.skipIf(sys.platform == "win32", "os.fork() is not available on Windows")
     def test_fork_while_threads_tracing(self):
         # Other threads can be in a tracing callback when the process forks.

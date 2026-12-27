@@ -485,21 +485,23 @@ snaptrace_threaddestructor(void* key) {
 #ifdef Py_GIL_DISABLED
 #define LOAD_FLAG(flag) _Py_atomic_load_int(&(flag))
 #define STORE_FLAG(flag, value) _Py_atomic_store_int(&(flag), (value))
-#define RAISE_FLAG(flag) _Py_atomic_store_int(&(flag), 1)
-#define LOWER_FLAG(flag) _Py_atomic_store_int_release(&(flag), 0)
+// Only its own thread changes the writing flag, so it doesn't need an atomic
+// add. A fork can clear it in a writer, see snaptrace_atfork_child(), so
+// lowering it stops at 0.
+#define RAISE_FLAG(flag) _Py_atomic_store_int(&(flag), (flag) + 1)
+#define LOWER_FLAG(flag) _Py_atomic_store_int_release(&(flag), (flag) > 0 ? (flag) - 1 : 0)
 #else
 #define LOAD_FLAG(flag) (flag)
 #define STORE_FLAG(flag, value) ((flag) = (value))
-#define RAISE_FLAG(flag) ((flag) = 1)
-#define LOWER_FLAG(flag) ((flag) = 0)
+#define RAISE_FLAG(flag) ((flag) += 1)
+#define LOWER_FLAG(flag) ((flag) = (flag) > 0 ? (flag) - 1 : 0)
 #endif
 
 // Return 1 and the thread info if the writer can write, 0 if it should skip
 // the event, and -1 on error. CPython doesn't call the callbacks while one
 // runs, so only the add_*() methods check if they run in another writer. A
 // callback can still run in an add_*() call, from a finalizer or __eq__(),
-// and lower the flag early. add_func_args() keeps its dict alive for that,
-// the others only run Python code when the buffer wraps.
+// so the flag counts the writers the thread is in.
 static inline int
 writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
 {
@@ -513,7 +515,7 @@ writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
         }
         return -1;
     }
-    if (check_nested && info->writing) {
+    if (check_nested && info->writing > 0) {
         // Code run by the tracer
         return 0;
     }
@@ -537,7 +539,7 @@ static inline int
 in_tracer_code(TracerObject* self)
 {
     struct ThreadInfo* info = find_thread_info(self);
-    return info && info->writing;
+    return info && info->writing > 0;
 }
 
 // Methods that control the tracer call this first
@@ -569,7 +571,7 @@ stop_collecting(TracerObject* self)
         struct MetadataNode* node = self->metadata_head;
         while (node) {
             struct ThreadInfo* info = node->thread_info;
-            if (info && LOAD_FLAG(info->writing)) {
+            if (info && LOAD_FLAG(info->writing) > 0) {
                 busy = 1;
                 break;
             }
@@ -602,8 +604,9 @@ snaptrace_atfork_child(void)
 {
     // Only the forking thread survives a fork. Other threads can be in a
     // writer at fork time, and they would never lower their flags in the
-    // child. Without the GIL, another thread may also hold snaptrace_mutex at
-    // fork time, and the child would wait on it forever.
+    // child. The forking thread can be in one too, and a multiprocessing child
+    // never returns to it. Without the GIL, another thread may also hold
+    // snaptrace_mutex at fork time, and the child would wait on it forever.
 #ifdef Py_GIL_DISABLED
     snaptrace_mutex = (PyMutex){0};
 #endif
@@ -1837,8 +1840,9 @@ add_functionarg(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyO
         return NULL;
     }
 
-    // A collection in PyDict_New() and the key's __eq__() can run Python
-    // code, see writer_enter()
+    // A collection in PyDict_New() and the key's __hash__() and __eq__() can
+    // run Python code. If that code forks, the child can stop the tracer,
+    // which frees the dict, see snaptrace_atfork_child()
     struct FunctionNode* fnode = info->stack_top;
     if (!fnode->args) {
         fnode->args = PyDict_New();
