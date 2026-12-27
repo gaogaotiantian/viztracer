@@ -91,9 +91,6 @@ class VizUI:
             help="output directory. Should only be used when --pid_suffix is used",
         )
         parser.add_argument(
-            "--file_info", action="store_true", default=False, help=argparse.SUPPRESS
-        )
-        parser.add_argument(
             "--quiet",
             action="store_true",
             default=False,
@@ -244,24 +241,9 @@ class VizUI:
             help="log all exception when it's raised",
         )
         parser.add_argument(
-            "--log_subprocess",
-            action="store_true",
-            default=False,
-            help=argparse.SUPPRESS,
-        )
-        parser.add_argument(
             "--report_endpoint",
             default=None,
             help="The endpoint to report the trace data to, in the format of host:port",
-        )
-        parser.add_argument(
-            "--dump_raw", action="store_true", default=False, help=argparse.SUPPRESS
-        )
-        parser.add_argument(
-            "--log_multiprocess",
-            action="store_true",
-            default=False,
-            help=argparse.SUPPRESS,
         )
         parser.add_argument(
             "--log_async",
@@ -280,12 +262,6 @@ class VizUI:
             action="store_true",
             default=False,
             help="Process VizTracer specific comments",
-        )
-        parser.add_argument(
-            "--minimize_memory",
-            action="store_true",
-            default=False,
-            help="Use json.dump to dump chunks to file to save memory",
         )
         parser.add_argument(
             "--pid_suffix",
@@ -488,12 +464,6 @@ class VizUI:
                 os.mkdir(options.output_dir)
             self.ofile = os.path.join(options.output_dir, self.ofile)
 
-        if options.log_multiprocess or options.log_subprocess:  # pragma: no cover
-            color_print(
-                "WARNING",
-                "--log_multiprocess and --log_subprocess are no longer needed to trace multi-process program",
-            )
-
         try:
             min_duration = time_str_to_us(options.min_duration)
         except ValueError:
@@ -553,8 +523,6 @@ class VizUI:
             "plugins": options.plugins,
             "trace_self": options.trace_self,
             "min_duration": min_duration,
-            "dump_raw": True,
-            "minimize_memory": options.minimize_memory,
             "process_name": None,
         }
 
@@ -612,7 +580,6 @@ class VizUI:
 
         server = ReportServer(
             output_file=self.ofile,
-            minimize_memory=self.options.minimize_memory,
             verbose=self.verbose,
             endpoint=self.options.report_server,
         )
@@ -864,7 +831,6 @@ class VizUI:
                 "pid_suffix": False,
                 "file_info": True,
                 "register_global": True,
-                "dump_raw": False,
                 "verbose": 1 if self.verbose != 0 else 0,
             }
         )

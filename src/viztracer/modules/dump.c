@@ -395,7 +395,7 @@ typedef struct {
     PyCodeObject* code_cache[1024];
 } Dump;
 
-PyObject*
+static PyObject*
 get_asyncio_task_name(PyObject* task)
 {
     // asyncio tasks have get_name(), trio tasks have name
@@ -415,7 +415,7 @@ get_asyncio_task_name(PyObject* task)
 }
 
 // Remember the task the first time it's seen, so its thread name can be
-// written at the end of the dump like load() does
+// written at the end of the dump
 static void
 add_task_name(Dump* d, PyObject* task)
 {
@@ -518,7 +518,7 @@ write_event(Dump* d, struct EventNode* node)
     if (node->ntype == RAW_NODE) {
         W_LIT(w, ",");
         // The raw dict carries its own fields, including "ts". The pid and
-        // tid are set on it, like load() does.
+        // tid are set on it.
         PyObject* dict = node->data.raw;
         PyObject* py_pid = PyLong_FromUnsignedLong(d->pid);
         PyObject* py_tid = PyLong_FromUnsignedLong(node->tid);
@@ -570,8 +570,7 @@ write_event(Dump* d, struct EventNode* node)
         W_LIT(w, "\"");
         if (node->data.fee.args) {
             // The args dict belongs to the tracer node and is cleared with
-            // it right after, so the return value can be merged in, like
-            // load() does
+            // it right after, so the return value can be merged in
             if (node->data.fee.retval) {
                 PyDict_SetItemString(node->data.fee.args, "return_value", node->data.fee.retval);
             }
@@ -653,8 +652,8 @@ write_meta(Writer* w, unsigned long pid, unsigned long tid, const char* kind, Py
 //    "functions": {name: [filename, lineno]}}
 // The caller passes the pid and the process name, and is responsible for the
 // surrounding "traceEvents" array and the report header/footer. The events
-// are written in the same order, and with the same content, as load()
-// returns them.
+// are written in order: the process metadata, the thread names, then the
+// events and the async task names.
 PyObject*
 tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
 {
@@ -709,7 +708,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     curr = self->buffer + self->buffer_head_idx;
     overflowed = ((self->buffer_tail_idx + 1) % self->buffer_size) == self->buffer_head_idx;
 
-    // Metadata, in the same order as load(). The process_name event opens
+    // Metadata. The process_name event opens
     // the array, so it has no separator.
     write_meta(&d.w, d.pid, d.pid, "process_name", process_name);
 
@@ -743,7 +742,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     }
     self->buffer_tail_idx = self->buffer_head_idx;
 
-    // The async tasks get their thread names last, like in load()
+    // The async tasks get their thread names last
     if (d.task_dict != NULL) {
         while (PyDict_Next(d.task_dict, &pos, &key, &value)) {
             if (d.w.failed) {

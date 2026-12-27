@@ -18,7 +18,6 @@ class ReportServer:
     def __init__(
         self,
         output_file: str,
-        minimize_memory: bool = False,
         verbose: int = 1,
         endpoint: str | None = None,
     ) -> None:
@@ -30,7 +29,6 @@ class ReportServer:
         self.fragments: list[tuple[str, dict]] = []
         self._spool_dir: str | None = None
         self.output_file = output_file
-        self.minimize_memory = minimize_memory
         self.verbose = verbose
         self._socket: socket.socket | None = socket.socket(
             socket.AF_INET, socket.SOCK_STREAM
@@ -69,7 +67,6 @@ class ReportServer:
     def start_process(
         cls,
         output_file: str,
-        minimize_memory: bool = False,
         verbose: int = 1,
         report_endpoint: str | None = None,
     ) -> tuple["subprocess.Popen", str]:
@@ -80,8 +77,6 @@ class ReportServer:
         else:
             args.append("--report_server")
 
-        if minimize_memory:
-            args.append("--minimize_memory")
         if verbose == 0:
             args.append("--quiet")
 

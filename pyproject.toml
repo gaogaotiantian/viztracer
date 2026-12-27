@@ -33,9 +33,6 @@ classifiers = [
 Homepage = "https://github.com/gaogaotiantian/viztracer"
 Documentation = "https://viztracer.readthedocs.io"
 
-[project.optional-dependencies]
-full = ["orjson"]
-
 [project.scripts]
 viztracer = "viztracer.main:main"
 vizviewer = "viztracer.viewer:viewer_main"

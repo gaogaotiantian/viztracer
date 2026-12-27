@@ -158,9 +158,6 @@ class TestCommandLineBasic(CmdlineTmpl):
                         )
                         self.assertEqual(json.loads(actual), json.loads(expected))
 
-    @package_matrix(
-        ["~orjson", "orjson"] if "free-threading" not in sys.version else None
-    )
     def test_outputfile(self):
         self.template(
             [sys.executable, "-m", "viztracer", "-o", "result.json", "cmdline_test.py"]
@@ -251,9 +248,6 @@ class TestCommandLineBasic(CmdlineTmpl):
                     )
                     self.assertNotIn("script ran", result.stdout.decode())
 
-    @package_matrix(
-        ["~orjson", "orjson"] if "free-threading" not in sys.version else None
-    )
     def test_outputfile_non_utf8_locale(self):
         env = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C"}
         try:
@@ -472,11 +466,6 @@ class TestCommandLineBasic(CmdlineTmpl):
             ]
         )
 
-    def test_minimize_memory(self):
-        self.template(
-            [sys.executable, "-m", "viztracer", "--minimize_memory", "cmdline_test.py"]
-        )
-
     def test_frozen_source(self):
         script = "import calendar"
 
@@ -500,9 +489,6 @@ class TestCommandLineBasic(CmdlineTmpl):
             check_func=check_func,
         )
 
-    @package_matrix(
-        ["~orjson", "orjson"] if "free-threading" not in sys.version else None
-    )
     def test_combine(self):
         with tempfile.TemporaryDirectory() as tmp:
             first, old, bad, out = (Path(tmp) / f"{n}.json" for n in "abxo")
@@ -622,42 +608,41 @@ class TestCommandLineBasic(CmdlineTmpl):
             aligned_diff = abs(funcs[1]["ts"] - funcs[0]["ts"])
             self.assertLessEqual(aligned_diff, 1000.0, str(data))
 
-        for extra_args in [[], ["--dump_raw"]]:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                res1_filename = os.path.join(tmpdir, "res1.json")
-                res2_filename = os.path.join(tmpdir, "res2.json")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res1_filename = os.path.join(tmpdir, "res1.json")
+            res2_filename = os.path.join(tmpdir, "res2.json")
 
-                common_cmd_line = [
+            common_cmd_line = [
+                sys.executable,
+                "-m",
+                "viztracer",
+                "--ignore_frozen",
+            ]
+            self.template(
+                common_cmd_line + ["-o", res1_filename, "cmdline_test.py"],
+                expected_output_file=res1_filename,
+                script=test_script,
+                cleanup=False,
+            )
+            self.template(
+                common_cmd_line + ["-o", res2_filename, "cmdline_test.py"],
+                expected_output_file=res2_filename,
+                script=test_script,
+                cleanup=False,
+            )
+
+            self.template(
+                [
                     sys.executable,
                     "-m",
                     "viztracer",
-                    "--ignore_frozen",
-                ] + extra_args
-                self.template(
-                    common_cmd_line + ["-o", res1_filename, "cmdline_test.py"],
-                    expected_output_file=res1_filename,
-                    script=test_script,
-                    cleanup=False,
-                )
-                self.template(
-                    common_cmd_line + ["-o", res2_filename, "cmdline_test.py"],
-                    expected_output_file=res2_filename,
-                    script=test_script,
-                    cleanup=False,
-                )
-
-                self.template(
-                    [
-                        sys.executable,
-                        "-m",
-                        "viztracer",
-                        "--align_combine",
-                        res1_filename,
-                        res2_filename,
-                    ],
-                    expected_output_file="result.json",
-                    check_func=expect_aligned_to_sync_marker,
-                )
+                    "--align_combine",
+                    res1_filename,
+                    res2_filename,
+                ],
+                expected_output_file="result.json",
+                check_func=expect_aligned_to_sync_marker,
+            )
 
     def test_tracer_entries(self):
         self.template(

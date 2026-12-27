@@ -89,17 +89,6 @@ system_ts_to_ns(int64_t ts)
     return t0_ns + (ts - t0_ts) * ts_to_ns_factor;
 }
 
-double
-dur_ts_to_us(int64_t dur)
-{
-    if (!calibrated)
-    {
-        calibrate_quicktime();
-        calibrated = true;
-    }
-    return (double)dur * ts_to_ns_factor / 1000;
-}
-
 int64_t
 dur_ts_to_ns(int64_t dur)
 {

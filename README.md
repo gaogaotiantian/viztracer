@@ -236,10 +236,6 @@ VizTracer supports remote attach to an arbitrary Python process to trace it, as 
 
 Refer to [remote attach docs](https://viztracer.readthedocs.io/en/stable/remote_attach.html)
 
-### JSON alternative
-
-VizTracer needs to dump the internal data to json format. It is recommended for the users to install ```orjson```, which is much faster than the builtin ```json``` library. VizTracer will try to import ```orjson``` and fall back to the builtin ```json``` library if ```orjson``` does not exist.
-
 ## Performance
 
 VizTracer puts in a lot of effort to achieve low overhead. The actual performance impact largely depends on your application.
