@@ -13,7 +13,7 @@ first.
 | VizTracer event | SQL representation |
 | --- | --- |
 | Function call | `slice` row, `category = 'FEE'`, `ts` and `dur` in **nanoseconds** |
-| Instant (`log_instant`, `log_var`) | `instant` table plus a zero-duration `slice` with `category = 'INSTANT'` |
+| Instant (`log_instant`, non-numeric `log_var`) | `instant` table plus a zero-duration `slice` with `category = 'INSTANT'` |
 | Counter (`VizCounter`, `--log_gc`) | `counter` rows joined to `counter_track(name)`, one track per key |
 | Thread and process metadata | `thread` and `process` tables |
 | Trace metadata | `metadata` table, `json_metadata.viztracer_*` names (below) |
@@ -35,9 +35,22 @@ Instant scopes: `g` lands on track type `legacy_chrome_global_instants`,
 `p` on `chrome_process_instant` (dimension arg `upid`), `t` on the thread's
 own `thread_execution` track. Filter by `track.type` when you join.
 
-`slice.ts` is relative to the trace, not the Unix epoch. Add
-`json_metadata.viztracer_base_time_ns` (below) to get an approximate
-wall-clock time in nanoseconds.
+Exception events (`--log_exception`) are process-scoped and print events
+(`--log_print`) are global, so neither names a thread or a call stack.
+Explicit thread-scoped instants have a `parent_id` and recorded ancestors;
+with `--log_async`, task slices sit on their own tracks while instants stay on
+the OS thread. `log_var` records numbers as counters (track `<name> value`) and
+other values as thread-scoped instants with `args.object`. `--log_func_exec`
+stores assignment steps on the function slice as `args.exec_steps[0]`, ...;
+`--log_audit` records audit events as instants. More in
+[timeline.md](timeline.md).
+
+`slice.ts` is a tracer-clock timestamp, not the Unix epoch, and not
+necessarily zero at the start. For an unshifted trace, adding
+`json_metadata.viztracer_base_time_ns` (below) gives an approximate
+wall-clock time in nanoseconds. `--align_combine` shifts each input trace to
+its sync marker, or to its first event, so cross-trace wall-clock order does
+not survive it.
 
 ## Names
 
@@ -155,8 +168,9 @@ GROUP BY p.upid;
 
 Self time, inclusive time, and call counts are in
 [sql-cookbook.md](sql-cookbook.md) and `scripts/`. They are wall time, not CPU
-time. Tracing adds overhead to every call, so very frequent small functions
-look more expensive than they are; check the uninstrumented timing.
+time. Tracing adds overhead to every hooked call, recorded or not, so very
+frequent small functions look more expensive than they are; check the
+uninstrumented timing and [overhead.md](overhead.md#measuring-overhead).
 
 Scale: about 1M calls record in under 1 s into a ~180 MB JSON. The trace
 processor loads that in ~0.7 s (peak RSS ~425 MB) and aggregates in ~0.2 s.

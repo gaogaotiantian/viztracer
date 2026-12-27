@@ -19,6 +19,9 @@ Units: `ts` and `dur` are nanoseconds. Divide by `1e6` for milliseconds.
 Before you trust a block, run [overview.sql](../scripts/overview.sql) to check
 overflow, open slices and import errors.
 
+For event order, call paths that led to a call, and concurrency questions, see
+[timeline.md](timeline.md).
+
 ## Self time
 
 The scripts already do this: [top_self_time.sql](../scripts/top_self_time.sql).
@@ -167,9 +170,12 @@ ORDER BY max_stack_depth DESC;
 
 ## Gaps between top-level calls (idle or untraced time)
 
-Time on a thread between the end of one top-level call and the start of the
-next. Large gaps mean the thread was waiting, blocked, or running code that was
-not traced (for example after `--exclude_files` or `--min_duration`):
+Time on a track between the end of one top-level call and the start of the
+next. A gap means no recorded slice: the thread may have been waiting, running
+code that was not traced (for example after `--exclude_files` or
+`--min_duration`), not started yet, or finished. It does not prove idle CPU or
+name a blocking cause. [timeline_gaps.sql](../scripts/timeline_gaps.sql) gives
+the per-thread view:
 
 ```sql
 WITH top AS (

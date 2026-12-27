@@ -3,7 +3,7 @@
 -- Excludes open slices (dur = -1) and parents with open children, so partial
 -- data cannot inflate or shrink a total. Wall time, not CPU time.
 -- Tracing overhead inflates very small, very frequent functions; confirm
--- with an uninstrumented run before acting on them.
+-- with an uninstrumented run before acting on them (references/overhead.md).
 WITH child AS (
   SELECT parent_id, SUM(dur) AS child_ns, SUM(dur < 0) AS open_children
   FROM slice

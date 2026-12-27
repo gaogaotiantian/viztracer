@@ -56,7 +56,9 @@ Match functions by **qualname**, the part before ` (`, not by the full name.
 Editing code shifts line numbers, so `file:line` changes even when the function
 is the same. Check the call counts too: a function that was called 5,000 times
 and now is called 50 times explains a different story than one whose duration
-changed.
+changed. A change that removes calls also removes their hook cost, so the trace
+diff overstates the gain; the size of the gain comes from step 2
+([overhead.md](../references/overhead.md#decision-guide)).
 
 Kill both sessions when you finish:
 

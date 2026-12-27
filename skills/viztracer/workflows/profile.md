@@ -51,8 +51,11 @@ For `python -m pkg <args>` use `-m pkg -- <args>`. See
 - JSON only (`.json` or `.json.gz`). Never HTML, never `.cvf`.
 - The file is large for long runs. If the run takes many seconds, narrow the
   trace first: `--include_files <project dir>` to drop library noise, or
-  `--min_duration 1ms` to drop tiny calls. See
-  [recording.md](../references/recording.md) for the full list.
+  `--min_duration 1ms` to drop tiny calls. Narrowing shrinks the file, not
+  the overhead: dropped calls still pay their hook, so the traced run stays
+  slower than the plain one
+  ([overhead.md](../references/overhead.md#filters-reduce-size-not-overhead)).
+  See [recording.md](../references/recording.md) for the full list.
 - Keep the same arguments you used for the baseline.
 
 ## 5. Health check before any conclusion
@@ -94,7 +97,10 @@ Run these, in this order:
    up as their own process (`pid`).
 
 Write down the top three self-time entries with their numbers before going
-further.
+further. For a function with a large call count, check how much of its traced
+self time the per-call cost explains
+([overhead.md](../references/overhead.md#measuring-overhead), step 5). Above
+about 50%, its rank is mostly tracing cost.
 
 ## 8. Map names to code
 
@@ -118,17 +124,23 @@ Turn each suspicion into a query that could prove it wrong:
 - "It waits on something": the gaps block (idle time between calls) and the
   callees block (which children take the time).
 - "Arguments make it slow": `--log_func_args` on a narrowed re-record, then
-  `EXTRACT_ARG` on `args.func_args.*`.
+  `EXTRACT_ARG` on `args.func_args.*`. This adds about 1 µs per recorded call
+  with small arguments, more for large ones; that time is not the program's
+  ([overhead.md](../references/overhead.md#cost-of-each-option)).
 - "Recursion": the recursion-depth block.
 
-If the query cannot answer the question, re-record with a narrower filter
+If noise or overflow prevents a useful query, re-record with a narrower filter
 (`--include_files`, `--exclude_files`, `--max_stack_depth`, or
-`--min_duration`), then query again. Do not edit the project's code just to
+`--min_duration`), then query again. A filter removes evidence: if the question
+needs calls or values the trace lacks, widen the recording or add logging
+instead ([recording.md](../references/recording.md)). Do not edit the project's code just to
 record a trace. Each hypothesis gets a verdict:
 confirmed, refuted, or unknown with the reason.
 
-Tracing overhead distorts small, frequent functions: 200,000 calls that each
-gain about 1 µs of overhead add 0.2 s by themselves. A traced hotspot stays a
+Tracing overhead distorts small, frequent functions. Each hooked call costs
+on the order of 0.1 µs (CPython 3.11/3.12 on a server CPU), so 200,000 calls
+add about 0.02 s by themselves; calibrate on your machine
+([overhead.md](../references/overhead.md#measuring-overhead)). A traced hotspot stays a
 hypothesis until an uninstrumented measurement confirms it, for example timing
 the suspect function or the workload with and without the change.
 
