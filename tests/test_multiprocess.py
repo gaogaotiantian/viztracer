@@ -1245,11 +1245,12 @@ class TestMultiprocessing(CmdlineTmpl):
         def check_func(data):
             threads = {}
             for event in data["traceEvents"]:
-                threads.setdefault(event["pid"], set()).add(event["tid"])
-            # The thread of the parent doesn't exist in the child
-            self.assertEqual(sorted(map(len, threads.values())), [1, 2])
-            for pid, tids in threads.items():
-                self.assertIn(pid, tids)
+                if event["name"] not in ("process_name", "process_sort_index"):
+                    threads.setdefault(event["pid"], set()).add(event["tid"])
+            # Only the forking thread exists in the child, with a new tid
+            child, parent = sorted(threads.values(), key=len)
+            self.assertEqual((len(child), len(parent)), (1, 2))
+            self.assertTrue(child.isdisjoint(parent))
 
         self.template(
             ["viztracer", "-o", "result.json", "cmdline_test.py"],
