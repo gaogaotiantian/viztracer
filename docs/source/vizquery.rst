@@ -38,6 +38,8 @@ For repeated queries, keep the trace loaded in a named Unix socket session:
     vizquery query --remote s "SELECT count(*) FROM slice" --format csv
     vizquery server kill s
 
+``--daemonize`` is POSIX only.
+
 Other Perfetto Commands
 -----------------------
 

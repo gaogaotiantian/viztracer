@@ -1,7 +1,9 @@
 [run]
 cover_pylib = True
 source = viztracer
-patch = subprocess, execv
+# execv can't be patched on Windows, so tests/cmdline_tmpl.py sets this only
+# for the vizquery processes it starts on other platforms.
+patch = subprocess, ${VIZTRACER_COVERAGE_EXECV-}
 # The sys.monitoring core (default on 3.14+) holds a non-reentrant lock that
 # our SIGTERM handler needs again if the signal lands while the lock is held,
 # which deadlocks multiprocessing.Pool workers when the pool terminates them.
