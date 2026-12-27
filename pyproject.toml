@@ -36,6 +36,7 @@ Documentation = "https://viztracer.readthedocs.io"
 [project.scripts]
 viztracer = "viztracer.main:main"
 vizviewer = "viztracer.viewer:viewer_main"
+vizquery = "viztracer.query:query_main"
 
 [tool.setuptools.dynamic]
 version = {attr = "viztracer.__version__"}
@@ -53,3 +54,4 @@ quote-style = "double"
 
 [tool.pytest]
 junit_suite_name = "viztracer"
+testpaths = ["tests"]

@@ -149,6 +149,17 @@ class CmdlineTmpl(BaseTmpl):
                     + ["viztracer.viewer"]
                     + cmd_list[idx + 1 :]
                 )
+            elif "vizquery" in cmd_list:
+                idx = cmd_list.index("vizquery")
+                cmd_list = [
+                    "coverage",
+                    "run",
+                    "--source",
+                    "viztracer",
+                    "--parallel-mode",
+                    "-m",
+                    "viztracer.query",
+                ] + cmd_list[idx + 1 :]
             elif sys.executable in cmd_list:
                 idx = cmd_list.index(sys.executable)
                 cmd_list = [

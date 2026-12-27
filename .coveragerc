@@ -1,7 +1,7 @@
 [run]
 cover_pylib = True
 source = viztracer
-patch = subprocess
+patch = subprocess, execv
 # The sys.monitoring core (default on 3.14+) holds a non-reentrant lock that
 # our SIGTERM handler needs again if the signal lands while the lock is held,
 # which deadlocks multiprocessing.Pool workers when the pool terminates them.
