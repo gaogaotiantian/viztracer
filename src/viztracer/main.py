@@ -4,7 +4,6 @@
 import argparse
 import atexit
 import base64
-import builtins
 import io
 import json
 import os
@@ -18,7 +17,6 @@ from types import CodeType
 from typing import Any
 
 from . import __version__
-from .code_monkey import CodeMonkey
 from .report_combine import combine_reports
 from .util import (
     color_print,
@@ -525,6 +523,17 @@ class VizUI:
             "min_duration": min_duration,
             "process_name": None,
         }
+        # VizTracer only takes these before the program starts
+        self.early_kwargs = {
+            "log_var": options.log_var,
+            "log_number": options.log_number,
+            "log_attr": options.log_attr,
+            "log_func_exec": options.log_func_exec,
+            "log_func_entry": options.log_func_entry,
+            "log_exception": options.log_exception,
+            "magic_comment": options.magic_comment,
+            "log_exit": options.log_exit,
+        }
 
         return True, None
 
@@ -590,7 +599,7 @@ class VizUI:
         return True, None
 
     def run_code(
-        self, code: CodeType | str, global_dict: dict[str, Any]
+        self, source: str | bytes, filename: str, global_dict: dict[str, Any]
     ) -> VizProcedureResult:
         options = self.options
         self.parent_pid = os.getpid()
@@ -611,7 +620,9 @@ class VizUI:
         ):
             return False, err_msg
 
-        tracer = VizTracer(**self.init_kwargs)
+        tracer = VizTracer(**self.init_kwargs, **self.early_kwargs, _early=True)
+        # The tracer instruments the code compiled after it's created
+        code = compile(source, filename, "exec")
 
         if options.patch_only:
             from .patch import install_all_hooks
@@ -671,7 +682,7 @@ class VizUI:
         }
         self._set_sys_path(os.getcwd())
         sys.argv = [self.options.module] + self.command[:]
-        return self.run_code(code, global_dict)
+        return self.run_code(code, "<string>", global_dict)
 
     def run_string(self) -> VizProcedureResult:
         cmd_string = self.options.cmd_string
@@ -681,9 +692,8 @@ class VizUI:
 
         # __mp_main__ should be a duplicate of __main__ for pickle
         sys.modules["__main__"] = sys.modules["__mp_main__"] = main_mod
-        code = compile(cmd_string, "<string>", "exec")
         sys.argv = ["-c"] + self.command[:]
-        return self.run_code(code, main_mod.__dict__)
+        return self.run_code(cmd_string, "<string>", main_mod.__dict__)
 
     def run_command(self) -> VizProcedureResult:
         command = self.command
@@ -701,35 +711,6 @@ class VizUI:
 
         with io.open_code(file_name) as f:
             code_string = f.read()
-        if (
-            options.magic_comment
-            or options.log_var
-            or options.log_number
-            or options.log_attr
-            or options.log_func_exec
-            or options.log_exception
-            or options.log_func_entry
-        ):
-            monkey = CodeMonkey(file_name)
-            if options.magic_comment:
-                monkey.add_source_processor()
-            if options.log_var:
-                monkey.add_instrument("log_var", {"varnames": options.log_var})
-            if options.log_number:
-                monkey.add_instrument("log_number", {"varnames": options.log_number})
-            if options.log_attr:
-                monkey.add_instrument("log_attr", {"varnames": options.log_attr})
-            if options.log_func_exec:
-                monkey.add_instrument(
-                    "log_func_exec", {"funcnames": options.log_func_exec}
-                )
-            if options.log_func_entry:
-                monkey.add_instrument(
-                    "log_func_entry", {"funcnames": options.log_func_entry}
-                )
-            if options.log_exception:
-                monkey.add_instrument("log_exception", {})
-            builtins.compile = monkey.compile  # type: ignore
 
         # CPython resolves script symlinks on Unix, but not on Windows.
         script_path = (
@@ -745,9 +726,8 @@ class VizUI:
 
         # __mp_main__ should be a duplicate of __main__ for pickle
         sys.modules["__main__"] = sys.modules["__mp_main__"] = main_mod
-        code = compile(code_string, os.path.abspath(file_name), "exec")
         sys.argv = command[:]
-        return self.run_code(code, main_mod.__dict__)
+        return self.run_code(code_string, os.path.abspath(file_name), main_mod.__dict__)
 
     def run_compress(self):
         file_to_compress = self.options.compress
@@ -812,6 +792,12 @@ class VizUI:
         from .attach_process.add_code_to_python_process import (  # type: ignore
             run_python_code,
         )
+
+        if names := [name for name, value in self.early_kwargs.items() if value]:
+            return (
+                False,
+                f"Can't attach with {', '.join(names)}, the program already started",
+            )
 
         pid = self.options.attach
         interval = self.options.t

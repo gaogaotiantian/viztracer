@@ -8,6 +8,12 @@ you need to log.
 Most of the features analyzes the AST generated from the source code and add nodes into it, so
 the overhead is minimal. However, some features like ``log_func_args`` will introduce a large overhead.
 
+The options that change the source code (``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``,
+``--log_func_exec``, ``--log_exception`` and ``--magic_comment``) work with a script, ``-m`` and ``-c``, and in
+traced child processes. They apply to every module compiled while tracing, including libraries the program imports.
+VizTracer skips the bytecode cache while they are on, so all these modules are compiled from source and imports are slower.
+These options, and ``--log_exit``, are only available on the command line.
+
 Log Variable
 ------------
 

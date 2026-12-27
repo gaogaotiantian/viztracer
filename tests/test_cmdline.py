@@ -828,6 +828,32 @@ class TestCommandLineBasic(CmdlineTmpl):
             expected_output_file="result.json",
         )
 
+    def test_log_var_module_and_command(self):
+        # -m and -c are instrumented too, even with cached bytecode, and the
+        # instrumented bytecode isn't cached for a later run without viztracer
+        def check_func(data):
+            names = [event["name"] for event in data["traceEvents"]]
+            self.assertIn("Variable Assign - y = 42", names)
+
+        def plain_import():
+            # Not through template(), coverage can't run -c
+            subprocess.run([sys.executable, "-c", "import cmdline_test"], check=True)
+
+        self.build_script("y = 42\n")
+        try:
+            for mode in (["-m", "cmdline_test"], ["-c", "y = 42"]):
+                plain_import()
+                self.template(
+                    ["viztracer", "--log_var", "y", *mode],
+                    script=None,
+                    check_func=check_func,
+                    cleanup=False,
+                )
+            plain_import()
+        finally:
+            os.remove(importlib.util.cache_from_source("cmdline_test.py"))
+            self.cleanup()
+
     def test_log_attr(self):
         script = textwrap.dedent("""
             class Stub:
