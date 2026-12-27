@@ -1224,6 +1224,42 @@ class TestMultiprocessing(CmdlineTmpl):
             concurrency="multiprocessing",
         )
 
+    @unittest.skipIf(
+        "fork" not in multiprocessing.get_all_start_methods(), "Only need to test fork"
+    )
+    def test_fork_thread_id(self):
+        script = textwrap.dedent("""
+            import multiprocessing
+            import threading
+            def f():
+                pass
+            if __name__ == "__main__":
+                t = threading.Thread(target=f)
+                t.start()
+                t.join()
+                p = multiprocessing.get_context("fork").Process(target=f)
+                p.start()
+                p.join()
+        """)
+
+        def check_func(data):
+            threads = {}
+            for event in data["traceEvents"]:
+                if event["name"] not in ("process_name", "process_sort_index"):
+                    threads.setdefault(event["pid"], set()).add(event["tid"])
+            # Only the forking thread exists in the child, with a new tid
+            child, parent = sorted(threads.values(), key=len)
+            self.assertEqual((len(child), len(parent)), (1, 2))
+            self.assertTrue(child.isdisjoint(parent))
+
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
+            concurrency="multiprocessing",
+        )
+
 
 class TestInlineSupport(CmdlineTmpl):
     def test_inline_basic(self):
