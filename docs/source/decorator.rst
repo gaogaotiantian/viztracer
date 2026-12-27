@@ -75,10 +75,10 @@ Decorator
 
     You can make VizTracer trace only the calls in certain functions using ``--log_only`` mode.
     It traces the function and the functions it calls, ``depth`` levels deep, like
-    ``max_stack_depth``: the function itself is level 1. Calls outside of ``@log_only`` functions,
-    and calls in other threads, are not traced. A ``@log_only`` function called in another one
-    doesn't change the depth, which counts from the outermost one. ``max_stack_depth`` still
-    applies too, counted from where the tracing started.
+    ``max_stack_depth``: the function itself is level 1. Each thread traces calls only inside its
+    own ``@log_only`` functions; other threads do not inherit that scope. A ``@log_only`` function
+    called in another one doesn't change the depth, which counts from the outermost one.
+    ``max_stack_depth`` still applies too, counted from where the tracing started.
 
     It only works on regular functions, it raises ``TypeError`` for generators and ``async``
     functions, as their bodies run after the call returns. It raises when the function is
