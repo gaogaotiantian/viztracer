@@ -162,7 +162,7 @@ class CmdlineTmpl(BaseTmpl):
                 ] + cmd_list[idx + 1 :]
                 if sys.platform != "win32":
                     # vizquery execs Perfetto, see .coveragerc
-                    cmd_list = ["env", "VIZTRACER_COVERAGE_EXECV=execv"] + cmd_list
+                    cmd_list = ["env", "VIZTRACER_COVERAGE_PATCH_EXTRA=execv"] + cmd_list
             elif sys.executable in cmd_list:
                 idx = cmd_list.index(sys.executable)
                 cmd_list = [
