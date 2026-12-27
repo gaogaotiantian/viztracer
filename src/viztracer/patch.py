@@ -414,6 +414,16 @@ class HookManager:
         try:
             tracer.clear()
             tracer.reset_stack()
+
+            # _after_fork already connected, but the socket may be closed by now:
+            # a forkserver child closes the forkserver's selector, and on macOS before
+            # Python 3.12.1 closing a kqueue in a forked child closes whatever
+            # now uses its fd number, i.e. our socket (gh-110395)
+            if not tracer.connect_report_server():  # pragma: no cover
+                # The report server went away after _after_fork connected
+                tracer.stop()
+                return
+
             if tracer._afterfork_cb:
                 tracer._afterfork_cb(
                     tracer, *tracer._afterfork_args, **tracer._afterfork_kwargs
