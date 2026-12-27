@@ -358,6 +358,9 @@ class TestViewer(CmdlineTmpl):
                 time.sleep(0.5)
                 resp = urllib.request.urlopen(v.url())
                 self.assertTrue(resp.code == 200)
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(f"{v.url()}/vizviewer_info")
+                self.assertEqual(error.exception.code, 404)
                 resp = urllib.request.urlopen(f"{v.url()}/localtrace")
                 self.assertEqual(
                     json.loads(resp.read().decode("utf-8")), json.loads(json_script)
@@ -414,27 +417,6 @@ class TestViewer(CmdlineTmpl):
                     viewer_main()
                     mock_obj.p.join()
                     self.assertEqual(mock_obj.p.exitcode, 0)
-        finally:
-            os.remove(f.name)
-
-    def test_vizviewer_info(self):
-        json_script = '{"traceEvents": []}'
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".json", delete=False
-            ) as f:
-                f.write(json_script)
-
-            with Viewer(f.name, once=True) as v:
-                time.sleep(0.5)
-                resp = urllib.request.urlopen(f"{v.url()}/vizviewer_info")
-                self.assertTrue(resp.code == 200)
-                self.assertEqual(json.loads(resp.read().decode("utf-8")), {})
-                resp = urllib.request.urlopen(f"{v.url()}/localtrace")
-                self.assertEqual(
-                    json.loads(resp.read().decode("utf-8")), json.loads(json_script)
-                )
-                v.wait()
         finally:
             os.remove(f.name)
 
