@@ -480,6 +480,52 @@ class TestMultiprocessing(CmdlineTmpl):
             concurrency="multiprocessing",
         )
 
+    def test_child_options(self):
+        # Spawned children filter at the parent's --min_duration and log all
+        # audit events with a bare --log_audit
+        script = textwrap.dedent("""
+            import multiprocessing
+            import sys
+            import time
+
+            def fast_marker():
+                pass
+
+            def slow_marker():
+                time.sleep(0.2)
+
+            def child():
+                fast_marker()
+                slow_marker()
+                sys.audit("viztracer.test")
+
+            if __name__ == "__main__":
+                p = multiprocessing.get_context("spawn").Process(target=child)
+                p.start()
+                p.join()
+        """)
+
+        def check_func(data):
+            names = [e["name"] for e in data["traceEvents"]]
+            self.assertIn("viztracer.test", names)
+            self.assertTrue(any(n.startswith("slow_marker") for n in names))
+            self.assertFalse(any(n.startswith("fast_marker") for n in names))
+
+        self.template(
+            [
+                "viztracer",
+                "--min_duration",
+                "50000",
+                "--log_audit",
+                "--",
+                "cmdline_test.py",
+            ],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
+            concurrency="multiprocessing",
+        )
+
     @unittest.skipIf(
         "forkserver" not in multiprocessing.get_all_start_methods(),
         "Only works on supported platform",

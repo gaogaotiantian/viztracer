@@ -260,18 +260,18 @@ def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
                     "%s=%r" % item for item in kwds.items()
                 ]
             else:
+                # The prog strings are f-strings so that viz_args, which may
+                # contain "%", is not run through %-formatting
+                kwargs = ", ".join(f"{key}={value!r}" for key, value in kwds.items())
                 if (tracer := tracer_ref()) is None:
-                    prog = (
-                        "from multiprocessing.spawn import spawn_main; spawn_main(%s)"
-                    )
+                    prog = f"from multiprocessing.spawn import spawn_main; spawn_main({kwargs})"
                 else:
                     prog = textwrap.dedent(f"""
                         from multiprocessing.spawn import spawn_main;
                         from viztracer.patch import patch_spawned_process;
                         patch_spawned_process({tracer.init_kwargs}, {viz_args});
-                        spawn_main(%s)
+                        spawn_main({kwargs})
                     """)
-                prog %= ", ".join("%s=%r" % item for item in kwds.items())
                 opts = multiprocessing.util._args_from_interpreter_flags()  # type: ignore
                 return (
                     [multiprocessing.spawn._python_exe]

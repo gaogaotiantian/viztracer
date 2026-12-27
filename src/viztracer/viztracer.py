@@ -201,6 +201,19 @@ class VizTracer(Tracer):
                 if name in ("process_name",):
                     continue
 
+                if name == "log_audit" and attr == []:
+                    # An empty list means "log all audit events"
+                    args.append("--log_audit")
+                    continue
+
+                if name == "min_duration":
+                    # The C member's getter returns nanoseconds, the CLI
+                    # takes microseconds (fixed-point, it doesn't parse
+                    # scientific notation)
+                    args.append(f"--{name}")
+                    args.append(format(attr / 1000, "f"))
+                    continue
+
                 if isinstance(attr, bool):
                     if attr:
                         args.append(f"--{name}")
@@ -274,7 +287,10 @@ class VizTracer(Tracer):
             "pid_suffix": self.pid_suffix,
             "ignore_multiprocess": self.ignore_multiprocess,
             "report_endpoint": self.report_endpoint,
-            "min_duration": self.min_duration,
+            # The C member's getter returns nanoseconds, while the
+            # constructor takes microseconds (this dict is used to build
+            # VizTracer instances in spawned children)
+            "min_duration": self.min_duration / 1000,
         }
 
     def __enter__(self) -> "VizTracer":
