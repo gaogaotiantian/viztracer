@@ -67,9 +67,6 @@ You can make viztracer to generate a unique name for the output file by using ``
     viztracer -u my_script.py
     viztracer --output_dir ./my_reports -u my_script.py
 
-``--output_dir`` also works with the default filename, ``--pid_suffix``, or a relative ``-o`` path.
-An absolute ``-o`` path is not prefixed by ``--output_dir``.
-
 Inline
 ------
 
