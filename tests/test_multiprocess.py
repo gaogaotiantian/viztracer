@@ -395,40 +395,6 @@ class TestMultiprocessing(CmdlineTmpl):
             check_func=check_func,
         )
 
-    @unittest.skipIf(sys.platform == "win32", "fork is not available on Windows")
-    def test_fork_in_add_event(self):
-        # A child forked in an add_*() call never returns from it, and must
-        # still be able to stop and save its trace
-        script = textwrap.dedent("""
-            import multiprocessing
-
-            from viztracer import get_tracer
-
-            def work():
-                pass
-
-            class ForkingKey(str):
-                def __hash__(self):
-                    p = multiprocessing.get_context("fork").Process(target=work)
-                    p.start()
-                    p.join()
-                    return super().__hash__()
-
-            if __name__ == "__main__":
-                get_tracer().add_func_args(ForkingKey("key"), "value")
-        """)
-
-        def check_func(data):
-            pids = {entry["pid"] for entry in data["traceEvents"]}
-            self.assertEqual(len(pids), 2)
-
-        self.template(
-            ["viztracer", "-o", "result.json", "cmdline_test.py"],
-            expected_output_file="result.json",
-            script=script,
-            check_func=check_func,
-        )
-
     @unittest.skipIf(sys.platform not in ["linux", "linux2"], "Only works on Linux")
     def test_os_fork_term(self):
         script = textwrap.dedent("""

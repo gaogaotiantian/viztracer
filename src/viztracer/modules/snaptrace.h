@@ -96,7 +96,7 @@ struct ThreadInfo {
     PyFrameObject* curr_task_frame;
     struct MetadataNode* metadata_node;
     // The number of writers this thread is in, see writer_enter()
-    int writing;
+    int writer_depth;
 };
 
 struct MetadataNode {

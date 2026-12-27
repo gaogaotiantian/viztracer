@@ -957,31 +957,27 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
         )
 
     def test_stop_while_finalizer_in_add_event(self):
-        # A traced call in a __del__ run by log_instant() used to clear the
-        # thread's writing flag, so stop() and parse() didn't wait for the
-        # half-filled instant and crashed
+        # A traced call in a __del__ run by log_instant() used to make stop() in
+        # another thread stop waiting for log_instant(), so parse() read its
+        # half-filled event and crashed
         script = textwrap.dedent("""
             import threading
+            import time
 
             from viztracer import VizTracer
 
             tracer = VizTracer(tracer_entries=100, verbose=0)
             in_del = threading.Event()
-            parsed = threading.Event()
-
-            def traced():
-                pass
 
             class Finalized:
                 def __del__(self):
-                    traced()
+                    # set() is a traced call
                     in_del.set()
-                    # stop() waits for this thread, so don't wait forever
-                    parsed.wait(1)
+                    time.sleep(0.5)
 
             def worker():
                 tracer.log_instant("obj", {"obj": Finalized()})
-                # Wrap the buffer, log_instant() drops the node with Finalized
+                # Wrap the buffer, so log_instant() drops the event above
                 for _ in range(100):
                     tracer.log_instant("filler")
 
@@ -991,7 +987,6 @@ class TestStopWhileThreadsTracing(CmdlineTmpl):
             in_del.wait()
             tracer.stop()
             tracer.parse()
-            parsed.set()
             t.join()
             print("done")
             """)
