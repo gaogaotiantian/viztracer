@@ -4,6 +4,7 @@ name: skills
 
 on:
   push:
+    branches: [ master ]
     paths:
       - "skills/**"
       - "src/viztracer/**"
