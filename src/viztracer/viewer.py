@@ -9,7 +9,6 @@ import html
 import http.server
 import io
 import ipaddress
-import json
 import os
 import pathlib
 import socket
@@ -92,14 +91,7 @@ class PerfettoHandler(HttpHandler):
     def do_GET(self):
         self.server.last_request = self.path
         self.server_thread.notify_active()
-        if self.path.endswith("vizviewer_info"):
-            info = {}
-            self.send_response(200)
-            self.send_header("Content-type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(info).encode("utf-8"))
-            self.wfile.flush()
-        elif self.path.endswith("localtrace"):
+        if self.path.endswith("localtrace"):
             # self.directory is used after 3.8
             # os.getcwd() is used on 3.6
             self.directory = os.path.dirname(self.server_thread.path)
