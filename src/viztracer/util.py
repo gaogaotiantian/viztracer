@@ -249,3 +249,11 @@ def frame_stack_has_func(frame, funcs):
             return True
         frame = frame.f_back
     return False
+
+
+def format_size(n: float) -> str:
+    for unit in ("bytes", "KiB", "MiB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GiB"

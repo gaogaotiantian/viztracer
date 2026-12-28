@@ -175,7 +175,7 @@ class CmdlineTmpl(BaseTmpl):
                     "viztracer",
                     "--parallel-mode",
                     "-m",
-                    "viztracer.cloud_cli",
+                    "viztracer.cloud.cli",
                 ] + cmd_list[idx + 1 :]
             elif sys.executable in cmd_list:
                 idx = cmd_list.index(sys.executable)

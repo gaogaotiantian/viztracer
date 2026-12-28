@@ -10,13 +10,25 @@ module only for now.
 
 Only reports written by VizTracer 2.0.0 or newer can be uploaded.
 
-Access Tokens
--------------
+Sign In
+-------
 
-Sign in to `viztracer.dev <https://viztracer.dev>`_, open **Settings**, and
-create a token under **Access tokens**. A *read only* token can list and
-download your traces; uploading, sharing and deleting need a *read and write*
-token. The token is shown once, so copy it right away.
+.. code-block::
+
+    vizcloud auth login
+
+This shows a short code and the address of a page on viztracer.dev. Open the
+page in any browser, on any machine, enter the code and approve it. The command
+then shows which account approved the code and asks you to confirm it. Say no if
+it is not yours: your traces would go to that account.
+
+What you get is an access token that can read and write your traces and expires
+after 90 days. It is listed under the name of your machine in **Settings** on
+viztracer.dev, where you can also delete it.
+
+For CI, or for a *read only* token, create a token yourself in **Settings**
+under **Access tokens**. Pass it in ``VIZTRACER_TOKEN``, or save it with
+``vizcloud auth login --with-token``.
 
 The token is looked up in this order:
 
@@ -66,7 +78,8 @@ Python API
             ``.json`` or ``.json.gz`` by default. Lengths are counted as the
             website counts them, in UTF-16 units: an emoji counts as two.
         :param str description: up to 500 characters
-        :param tags: up to 10 tags of up to 24 characters each
+        :param tags: up to 10 tags of up to 24 characters each. A comma
+            separates tags.
         :param bool strip_source: leave the source code stored in the report
             out of the upload
         :param bool anonymize_paths: replace the home, project, library and
@@ -76,9 +89,8 @@ Python API
             ``phase`` is ``reading``, ``scrubbing``, ``compressing`` or
             ``uploading`` and ``total`` may be ``None``
 
-        The limits are the same as on the website. Sizes and quotas depend on
-        your account and are checked against :py:meth:`me` before anything is
-        sent.
+        Sizes and quotas depend on your account and are checked against
+        :py:meth:`me` before the trace is sent.
 
         An upload is never retried, because every successful upload creates a
         new trace. If it fails with a :py:class:`TransportError` whose
@@ -138,10 +150,40 @@ Python API
 
         Delete a trace permanently.
 
+    .. py:method:: device_login(name="VizTracer CLI")
+
+        Start a sign-in that the user approves in a browser, and return a
+        :py:class:`DeviceLogin`. The client needs no token for this.
+
+        :param str name: what the new token is called in the website settings,
+            up to 64 characters
+
+        .. code-block:: python
+
+            from viztracer.cloud import VizCloud, save_token
+
+            login = VizCloud(token=False).device_login()
+            print(f"Open {login.verification_url} and enter {login.user_code}")
+            token = login.wait()
+            # Anyone who sees the code can approve it with their own account.
+            print("Signed in as", VizCloud(token).me().user["email"])
+            save_token(token)
+
     .. py:method:: me()
 
         Return an :py:class:`Account`: the ``user`` and ``token`` in use, and
         the account's ``limits`` and ``usage``.
+
+.. py:class:: DeviceLogin
+
+    A sign-in that waits for approval, with the attributes ``user_code``,
+    ``verification_url`` and ``expires_at``.
+
+    .. py:method:: wait()
+
+        Block until the user decides, and return the new access token. It is
+        not saved. Raises :py:class:`AuthenticationError` if the user denies
+        the request or the code expires.
 
 .. py:class:: Trace
 
@@ -159,7 +201,9 @@ Python API
 
     Scrubbing removes source code and anonymizes paths. It does not touch
     function arguments, return values, or print, logging and audit events,
-    which can also hold private data.
+    which can also hold private data. Paths outside the home, library and
+    project folders, such as ``/srv/app/run.py``, are kept, and a report has a
+    project folder only if all of the user's own files share one.
 
 .. py:function:: save_token(token, url=None)
 .. py:function:: delete_token(url=None)
@@ -176,14 +220,15 @@ Every error raised on purpose derives from ``VizCloudError``:
   error code, such as ``QUOTA_EXCEEDED`` or ``NOT_FOUND``; ``status``,
   ``details``, ``request_id`` and ``retry_after`` give the rest.
 * ``AuthenticationError``: a kind of ``APIError`` for a missing or rejected
-  token, or a read-only token used for a change.
+  token, a read-only token used for a change, or a sign-in that was not
+  approved.
 * ``LimitError``: the upload would exceed an account limit (``limit``,
   ``value``, ``maximum``). Nothing was sent.
 * ``UnsupportedTraceError``: the file is not a report from VizTracer 2.0.0 or
   newer.
 * ``TransportError``: the service could not be reached or sent an unusable
   reply.
-* ``DownloadError``: the file server refused a download.
+* ``DownloadError``: the file server refused a download, or the file is damaged.
 
 Invalid arguments raise ``ValueError`` and file problems raise ``OSError``.
 
@@ -197,7 +242,7 @@ Command Line
     vizcloud list
     vizcloud download tr_0123456789abcdef
 
-Every command has ``--help`` with examples, and ``-q`` to print only results
+Every command has ``--help``, and ``-q`` to print only results
 and errors. Results go to standard output and everything else to standard
 error, so a script can capture the result:
 
@@ -205,13 +250,14 @@ error, so a script can capture the result:
 
     url=$(vizcloud upload result.json)
 
-Sign In
-~~~~~~~
+Accounts
+~~~~~~~~
 
 .. code-block::
 
-    vizcloud auth login                         # paste the token when asked
-    vizcloud auth login --web                   # also open the settings page
+    vizcloud auth login                         # approve a code in the browser
+    vizcloud auth login --web                   # also open the page for it
+    vizcloud auth login --with-token            # paste an access token instead
     vizcloud auth login --with-token < token.txt
     vizcloud auth status
     vizcloud auth logout
@@ -231,9 +277,9 @@ Upload
     vizcloud upload runs/*.json.gz
 
 The address of each uploaded trace is printed, one per line. A file that is
-not a VizTracer 2.0.0+ report is skipped with a message, the other files are
-still uploaded, and the exit status is 1. An error that would repeat for every
-file, such as a rejected token, stops the batch.
+not a VizTracer 2.0.0+ report, or is too large, is skipped with a message, the
+other files are still uploaded, and the exit status is 1. An error from the
+service, such as a rejected token, stops the batch.
 
 ``runs/*.json.gz`` is expanded by your shell. In the Windows command prompt,
 which does not expand it, name the files one by one.

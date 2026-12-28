@@ -241,6 +241,7 @@ Refer to [remote attach docs](https://viztracer.readthedocs.io/en/stable/remote_
 `vizcloud` stores traces on [viztracer.dev](https://viztracer.dev), where you can open them in the browser and share them with a link.
 
 ```sh
+# Sign in through the browser
 vizcloud auth login
 vizcloud upload result.json
 # Leave out the source code and anonymize paths, then get a public link
