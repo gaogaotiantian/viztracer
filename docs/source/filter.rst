@@ -71,8 +71,17 @@ OR
 
     tracer = VizTracer(exclude_files=["./not_interested.py"])
 
-Notice this will have a significant negative impact on performance,
-as VizTracer needs to check every function entry to see if it's in the list.
+The filters only skip the functions defined in the filtered out files, along with the C functions
+they call. The Python functions they call are still traced if their files pass the filter, so
+``include_files=["./src"]`` traces the functions in ``./src`` even when they are called from a
+library. The skipped functions don't count for ``max_stack_depth``.
+
+.. versionchanged:: 2.0
+    The functions called by a filtered out function used to be skipped too.
+
+On Python 3.12+, VizTracer stops getting the events of a skipped function after it runs once,
+so the skipped functions cost almost nothing. On Python 3.11, VizTracer checks the calls and
+returns of the skipped functions against the list every time.
 
 Ignore C Function
 -----------------

@@ -378,8 +378,7 @@ class TestLogSparse(CmdlineTmpl):
 
     def test_exception_in_excluded_caller(self):
         # After catching the exception of a log_sparse function, the excluded
-        # caller's later calls must still be excluded, and tracing must resume
-        # once the caller returns
+        # caller's later calls must be traced as before
         script = textwrap.dedent("""
             import os
             from viztracer import VizTracer, log_sparse
@@ -404,7 +403,7 @@ class TestLogSparse(CmdlineTmpl):
             [sys.executable, "cmdline_test.py"],
             script=script,
             expected_output_file="result.json",
-            check_func=functools.partial(self.check_func, target=["f", "g"]),
+            check_func=functools.partial(self.check_func, target=["f", "g", "g"]),
         )
 
 
@@ -445,6 +444,14 @@ class TestLogOnly(BaseTmpl):
         with self.trace(log_only=True) as tracer:
             outer()
         self.assertEqual(self.names(tracer), ["leaf", "child", "marked", "outer"])
+
+        # include_files skips the wrapper with trace_self, not its depth
+        with self.trace(
+            log_only=True, trace_self=True, include_files=[__file__]
+        ) as tracer:
+            marked()
+            marked()
+        self.assertEqual(self.names(tracer), ["child", "marked"] * 2)
 
         with self.assertRaises(ValueError):
             VizTracer(log_only=True, log_sparse=True)

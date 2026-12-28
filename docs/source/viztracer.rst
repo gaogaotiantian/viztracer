@@ -77,7 +77,7 @@ VizTracer
         :type: Optional[list[str]]
         :value: None
 
-        Specify the files or folders that VizTracer will trace. If it's not empty, VizTracer will function in whitelist mode, any files/folders not included will be ignored.
+        Specify the files or folders that VizTracer will trace. If it's not empty, VizTracer will function in whitelist mode, the functions in any files/folders not included will be ignored. The functions they call are still traced if they are in the included files, see :doc:`filter`.
         
         Each path is converted to an absolute path and matched against the file name of the code. A folder only matches the files under it, so ``pkg`` does not match ``pkgextra/a.py``. A path is treated as a folder if it ends with a path separator or is an existing folder when the tracer is created.
 
@@ -101,7 +101,7 @@ VizTracer
         :type: Optional[list[str]]
         :value: None
 
-        Specify the files or folders that VizTracer will not trace. If it's not empty, VizTracer will function in blacklist mode, any files/folders not included will be ignored.
+        Specify the files or folders that VizTracer will not trace. If it's not empty, VizTracer will function in blacklist mode, the functions in the files/folders listed will be ignored. The functions they call are still traced if they are not in the listed files, see :doc:`filter`.
 
         Each path is converted to an absolute path and matched against the file name of the code. A folder only matches the files under it, so ``pkg`` does not match ``pkgextra/a.py``. A path is treated as a folder if it ends with a path separator or is an existing folder when the tracer is created.
 

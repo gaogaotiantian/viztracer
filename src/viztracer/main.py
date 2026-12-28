@@ -117,7 +117,8 @@ class VizUI:
             nargs="*",
             default=None,
             help=(
-                "specify the files(directories) you want to exclude from tracing. "
+                "specify the files(directories) whose functions you don't want to trace. "
+                "The functions they call are still traced. "
                 "Can't be used with --include_files"
             ),
         )
@@ -126,7 +127,8 @@ class VizUI:
             nargs="*",
             default=None,
             help=(
-                "specify the only files(directories) you want to include from tracing. "
+                "specify the only files(directories) whose functions you want to trace, "
+                "even when other files call them. "
                 "Can't be used with --exclude_files"
             ),
         )
