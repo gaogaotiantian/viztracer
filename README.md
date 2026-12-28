@@ -236,6 +236,22 @@ VizTracer supports remote attach to an arbitrary Python process to trace it, as 
 
 Refer to [remote attach docs](https://viztracer.readthedocs.io/en/stable/remote_attach.html)
 
+### Upload and Share Traces
+
+`vizcloud` stores traces on [viztracer.dev](https://viztracer.dev), where you can open them in the browser and share them with a link.
+
+```sh
+vizcloud auth login
+vizcloud upload result.json
+# Leave out the source code and anonymize paths, then get a public link
+vizcloud upload result.json --scrub --share
+vizcloud download <trace id or link>
+```
+
+The same can be done from Python with `viztracer.cloud.VizCloud`.
+
+Refer to [vizcloud docs](https://viztracer.readthedocs.io/en/stable/vizcloud.html)
+
 ## Performance
 
 VizTracer puts in a lot of effort to achieve low overhead. The actual performance impact largely depends on your application.
