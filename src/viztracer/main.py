@@ -188,7 +188,7 @@ class VizUI:
             "--log_gc",
             action="store_true",
             default=False,
-            help="log each ref cycle garbage collection as a span on its own track",
+            help="log each ref cycle garbage collection as a span",
         )
         parser.add_argument(
             "--log_torch",

@@ -517,23 +517,22 @@ write_event(Dump* d, struct EventNode* node)
 
     if (node->ntype == RAW_NODE) {
         W_LIT(w, ",");
-        // The raw dict carries its own fields, including "ts". A copy of it
-        // gets the pid, and the tid of the thread that added it unless it has
-        // its own. The caller's dict is left as it is, it can be added again.
-        PyObject* dict = PyDict_Copy(node->data.raw);
+        // The raw dict carries its own fields, including "ts". The pid and
+        // tid are set on it.
+        PyObject* dict = node->data.raw;
         PyObject* py_pid = PyLong_FromUnsignedLong(d->pid);
         PyObject* py_tid = PyLong_FromUnsignedLong(node->tid);
-        int failed = dict == NULL || py_pid == NULL || py_tid == NULL ||
-                PyDict_SetItemString(dict, "pid", py_pid) < 0 ||
-                (!PyDict_ContainsString(dict, "tid") && PyDict_SetItemString(dict, "tid", py_tid) < 0);
-        Py_XDECREF(py_pid);
-        Py_XDECREF(py_tid);
-        if (failed) {
-            Py_XDECREF(dict);
+        if (py_pid == NULL || py_tid == NULL) {
+            Py_XDECREF(py_pid);
+            Py_XDECREF(py_tid);
             d->w.failed = 1;
             return;
         }
+        PyDict_SetItemString(dict, "pid", py_pid);
+        PyDict_SetItemString(dict, "tid", py_tid);
         w_json(w, dict);
+        Py_DECREF(py_pid);
+        Py_DECREF(py_tid);
         // Raw X events are functions the tracer can't see into; record the
         // name so the Python writer can resolve it to a file
         PyObject* ph = PyDict_GetItemString(dict, "ph");
@@ -547,7 +546,6 @@ write_event(Dump* d, struct EventNode* node)
                 }
             }
         }
-        Py_DECREF(dict);
         return;
     }
 

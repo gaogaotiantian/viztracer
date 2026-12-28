@@ -202,9 +202,9 @@ You can log the optional garbage collector module in Python. Notice that in CPyt
 reference count. The garbage collector module is only responsible for the cycle reference. So this feature is mainly used
 to detect cycle reference collection status, and the time consumed by running the optional garbage collector.
 
-Each collection is logged as a span on its own "garbage collection" track in the process, so it does not mix with the
-call stack of the thread that triggered it. The span has the ``generation`` that was collected, and the number of
-objects ``collected`` and ``uncollectable``. A collection is only logged if the tracer is collecting for all of it.
+Each collection is logged as a "garbage collection" span in the call that triggered it, on the thread that ran it. The
+span has the ``generation`` that was collected, and the number of objects ``collected`` and ``uncollectable``. A
+collection is only logged if the tracer is collecting for all of it.
 
 You can do this simply by:
 

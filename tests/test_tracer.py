@@ -141,14 +141,11 @@ class TestTracer(BaseTmpl):
         tracer.add_raw({"ph": "X", "name": "nul\0name", "ts": 1, "dur": 1})
         foo()
         tracer.add_raw({"ph": "X", "name": name, "ts": 1, "dur": 1})
-        instant = {"ph": "i", "name": "instant", "ts": 1}
-        tracer.add_raw(instant)
+        tracer.add_raw({"ph": "i", "name": "instant", "ts": 1})
         tracer.stop()
         buf = io.BytesIO()
         result = tracer.dump(buf, os.getpid(), "custom process")
         self.assertNotIn(b"\0", buf.getvalue())
-        # The event is written with the pid and tid, the dict is not changed
-        self.assertEqual(instant, {"ph": "i", "name": "instant", "ts": 1})
         events = json.loads(b"[" + buf.getvalue() + b"]")
         self.assertEqual(result["event_count"], len(events))
 
@@ -434,8 +431,6 @@ class TestTracerFeature(BaseTmpl):
         tracer.start()
         gc.collect()
         tracer.stop()
-        # The track keeps its name for the spans that were logged
-        tracer.log_gc = False
         tracer.parse()
         events = tracer.data["traceEvents"]
         self.assertEqual([e["ph"] for e in events if e["ph"] != "M"], ["X", "X"])
@@ -444,14 +439,11 @@ class TestTracerFeature(BaseTmpl):
         self.assertEqual(
             span["args"], {"generation": 2, "collected": 1, "uncollectable": 0}
         )
-        # The span is on a track of its own, inside the call that collected
-        self.assertIn(
-            {"name": "garbage collection"},
-            [e["args"] for e in events if e["ph"] == "M" and e["tid"] == span["tid"]],
-        )
-        self.assertNotEqual(span["tid"], collect["tid"])
+        # The span is inside the call that collected
+        self.assertEqual(span["tid"], collect["tid"])
         self.assertLess(collect["ts"], span["ts"])
         self.assertLess(span["ts"] + span["dur"], collect["ts"] + collect["dur"])
+        tracer.log_gc = False
         tracer.start()
         gc.collect()
         tracer.stop()

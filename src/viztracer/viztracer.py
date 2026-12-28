@@ -43,10 +43,6 @@ from .vizplugin import VizPluginBase, VizPluginManager
 # This is the interface of the package. Almost all user should use this
 # class for the functions
 class VizTracer(Tracer):
-    # The garbage collection spans get a track of their own in each process.
-    # No OS gives tid 0 to a user thread.
-    _GC_TID = 0
-
     @staticmethod
     def _control(method: Callable) -> Callable:
         # A method that controls the tracer, see Tracer._control_enter()
@@ -172,10 +168,8 @@ class VizTracer(Tracer):
         self.tracer_entries = tracer_entries
         self.data: dict[str, Any] = {}
         self.total_entries = 0
-        # The start of the collection that's running, and whether the buffer
-        # has a span, so dump() names the track
+        # The start of the garbage collection that's running
         self._gc_start: float | None = None
-        self._gc_logged = False
 
         self.report_socket_file: io.BufferedRWPair | None = None
         self.report_server_process: subprocess.Popen | None = None
@@ -589,23 +583,10 @@ class VizTracer(Tracer):
     @_control
     def clear(self) -> None:
         super().clear()
-        self._gc_logged = False
 
     @_control
     def dump(self, f: BinaryIO, pid: int, process_name: str) -> dict[str, Any]:
-        result = super().dump(f, pid, process_name)
-        if self._gc_logged:
-            self._gc_logged = False
-            track_name = {
-                "ph": "M",
-                "pid": pid,
-                "tid": self._GC_TID,
-                "name": "thread_name",
-                "args": {"name": "garbage collection"},
-            }
-            f.write(b"," + json.dumps(track_name).encode("utf-8"))
-            result["event_count"] += 1
-        return result
+        return super().dump(f, pid, process_name)
 
     @_control
     def parse(self) -> int:
@@ -1039,8 +1020,8 @@ class VizTracer(Tracer):
         self._gc_finalizer = weakref.finalize(self, discard)
 
     def add_garbage_collection(self, phase: str, info: dict[str, Any]) -> None:
-        # Each collection is a span on its own track, logged if the tracer
-        # collects for all of it
+        # Each collection is a span in the call that triggered it, logged if
+        # the tracer collects for all of it
         if phase == "start":
             self._gc_start = self.getts() if self.enable else None
         elif self._gc_start is not None:
@@ -1049,8 +1030,7 @@ class VizTracer(Tracer):
                 {
                     "ph": "X",
                     "name": "garbage collection",
-                    "cat": "gc",
-                    "tid": self._GC_TID,
+                    "cat": "GC",
                     "ts": self._gc_start,
                     "dur": self.getts() - self._gc_start,
                     "args": {
@@ -1060,7 +1040,6 @@ class VizTracer(Tracer):
                     },
                 }
             )
-            self._gc_logged = True
             self._gc_start = None
 
 
