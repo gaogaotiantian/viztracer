@@ -141,11 +141,14 @@ class TestTracer(BaseTmpl):
         tracer.add_raw({"ph": "X", "name": "nul\0name", "ts": 1, "dur": 1})
         foo()
         tracer.add_raw({"ph": "X", "name": name, "ts": 1, "dur": 1})
-        tracer.add_raw({"ph": "i", "name": "instant", "ts": 1})
+        instant = {"ph": "i", "name": "instant", "ts": 1}
+        tracer.add_raw(instant)
         tracer.stop()
         buf = io.BytesIO()
         result = tracer.dump(buf, os.getpid(), "custom process")
         self.assertNotIn(b"\0", buf.getvalue())
+        # The event is written with the pid and tid, the dict is not changed
+        self.assertEqual(instant, {"ph": "i", "name": "instant", "ts": 1})
         events = json.loads(b"[" + buf.getvalue() + b"]")
         self.assertEqual(result["event_count"], len(events))
 
@@ -425,12 +428,30 @@ class TestTracerFeature(BaseTmpl):
         # do collect first to get rid of the garbage tracer
         gc.collect()
         self.assertTrue(tracer.log_gc)
+        cycle = []
+        cycle.append(cycle)
+        del cycle
         tracer.start()
         gc.collect()
         tracer.stop()
-        tracer.parse()
-        self.assertEventNumber(tracer.data, 3)
+        # The track keeps its name for the spans that were logged
         tracer.log_gc = False
+        tracer.parse()
+        events = tracer.data["traceEvents"]
+        self.assertEqual([e["ph"] for e in events if e["ph"] != "M"], ["X", "X"])
+        span, collect = [e for e in events if e["ph"] == "X"]
+        self.assertEqual(span["name"], "garbage collection")
+        self.assertEqual(
+            span["args"], {"generation": 2, "collected": 1, "uncollectable": 0}
+        )
+        # The span is on a track of its own, inside the call that collected
+        self.assertIn(
+            {"name": "garbage collection"},
+            [e["args"] for e in events if e["ph"] == "M" and e["tid"] == span["tid"]],
+        )
+        self.assertNotEqual(span["tid"], collect["tid"])
+        self.assertLess(collect["ts"], span["ts"])
+        self.assertLess(span["ts"] + span["dur"], collect["ts"] + collect["dur"])
         tracer.start()
         gc.collect()
         tracer.stop()
@@ -499,7 +520,7 @@ class TestTracerFeature(BaseTmpl):
         with self.trace(register_global=False) as tracer:
             tracer.log_gc = True
             gc.collect()
-        self.assertEventNumber(tracer.data, 3)
+        self.assertEventNumber(tracer.data, 2)
 
     def test_min_duration(self):
         with self.trace(min_duration=100) as tracer:

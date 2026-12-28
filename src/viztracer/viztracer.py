@@ -43,6 +43,10 @@ from .vizplugin import VizPluginBase, VizPluginManager
 # This is the interface of the package. Almost all user should use this
 # class for the functions
 class VizTracer(Tracer):
+    # The garbage collection spans get a track of their own in each process.
+    # No OS gives tid 0 to a user thread.
+    _GC_TID = 0
+
     @staticmethod
     def _control(method: Callable) -> Callable:
         # A method that controls the tracer, see Tracer._control_enter()
@@ -168,7 +172,10 @@ class VizTracer(Tracer):
         self.tracer_entries = tracer_entries
         self.data: dict[str, Any] = {}
         self.total_entries = 0
-        self.gc_start_args: dict[str, int] = {}
+        # The start of the collection that's running, and whether the buffer
+        # has a span, so dump() names the track
+        self._gc_start: float | None = None
+        self._gc_logged = False
 
         self.report_socket_file: io.BufferedRWPair | None = None
         self.report_server_process: subprocess.Popen | None = None
@@ -571,6 +578,7 @@ class VizTracer(Tracer):
     def _stop(self, stop_option: str | None = None) -> None:
         super().stop(stop_option)
         self.enable = False
+        self._gc_start = None
 
     def _get_pid(self) -> int:
         return self._fixed_pid or os.getpid()
@@ -581,10 +589,23 @@ class VizTracer(Tracer):
     @_control
     def clear(self) -> None:
         super().clear()
+        self._gc_logged = False
 
     @_control
     def dump(self, f: BinaryIO, pid: int, process_name: str) -> dict[str, Any]:
-        return super().dump(f, pid, process_name)
+        result = super().dump(f, pid, process_name)
+        if self._gc_logged:
+            self._gc_logged = False
+            track_name = {
+                "ph": "M",
+                "pid": pid,
+                "tid": self._GC_TID,
+                "name": "thread_name",
+                "args": {"name": "garbage collection"},
+            }
+            f.write(b"," + json.dumps(track_name).encode("utf-8"))
+            result["event_count"] += 1
+        return result
 
     @_control
     def parse(self) -> int:
@@ -995,6 +1016,7 @@ class VizTracer(Tracer):
                     self.__register_gc_callback()
             elif self._gc_finalizer is not None:
                 self._gc_finalizer()
+                self._gc_start = None
         else:
             raise TypeError(f"log_gc needs to be True or False, not {log_gc}")
 
@@ -1017,27 +1039,29 @@ class VizTracer(Tracer):
         self._gc_finalizer = weakref.finalize(self, discard)
 
     def add_garbage_collection(self, phase: str, info: dict[str, Any]) -> None:
-        if self.enable:
-            if phase == "start":
-                args = {
-                    "collecting": 1,
-                    "collected": 0,
-                    "uncollectable": 0,
-                }
-                self.add_counter("garbage collection", args)
-                self.gc_start_args = args
-            if phase == "stop" and self.gc_start_args:
-                self.gc_start_args["collected"] = info["collected"]
-                self.gc_start_args["uncollectable"] = info["uncollectable"]
-                self.gc_start_args = {}
-                self.add_counter(
-                    "garbage collection",
-                    {
-                        "collecting": 0,
-                        "collected": 0,
-                        "uncollectable": 0,
+        # Each collection is a span on its own track, logged if the tracer
+        # collects for all of it
+        if phase == "start":
+            self._gc_start = self.getts() if self.enable else None
+        elif self._gc_start is not None:
+            # stop() drops the start, so the tracer has collected since then
+            self.add_raw(
+                {
+                    "ph": "X",
+                    "name": "garbage collection",
+                    "cat": "gc",
+                    "tid": self._GC_TID,
+                    "ts": self._gc_start,
+                    "dur": self.getts() - self._gc_start,
+                    "args": {
+                        "generation": info["generation"],
+                        "collected": info["collected"],
+                        "uncollectable": info["uncollectable"],
                     },
-                )
+                }
+            )
+            self._gc_logged = True
+            self._gc_start = None
 
 
 def get_tracer() -> VizTracer | None:

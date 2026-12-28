@@ -205,7 +205,7 @@ VizTracer
         :type: bool
         :value: False
 
-        Whether log garbage collector
+        Whether to log each garbage collection as a span on a "garbage collection" track
 
         Setting it to ``True`` is equivalent to 
 
@@ -427,7 +427,8 @@ VizTracer
         
         :param object raw: the raw chrome trace event to add to the report
 
-        Add a raw event to the report.
+        Add a raw event to the report. Its ``pid`` is set to the process, and its ``tid`` to the
+        current thread unless the event has one.
 
     .. py:method:: add_func_args(key, value)
         
