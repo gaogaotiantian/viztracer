@@ -87,12 +87,12 @@ class TestVizPlugin(CmdlineTmpl):
 
     def test_terminate(self):
         pl = MyPlugin()
-        with VizTracer(plugins=[pl], verbose=0):
+        with self.trace(plugins=[pl]):
             _ = []
 
         pl = MyPlugin(terminate_well=False)
         with self.assertRaises(VizPluginError):
-            with VizTracer(plugins=[pl], verbose=0):
+            with self.trace(plugins=[pl]):
                 _ = []
 
     def test_pre_start_error(self):
@@ -115,7 +115,7 @@ class TestVizPlugin(CmdlineTmpl):
         pl = MyPluginFuture()
         s = io.StringIO()
         with redirect_stdout(s):
-            with VizTracer(plugins=[pl], verbose=0):
+            with self.trace(plugins=[pl]):
                 _ = []
         output = s.getvalue()
         self.assertEqual(output.count("support version is higher"), 1)

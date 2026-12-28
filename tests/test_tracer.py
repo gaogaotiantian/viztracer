@@ -25,15 +25,20 @@ def fib(n):
 
 class TestTracer(BaseTmpl):
     def test_double_parse(self):
-        tracer = VizTracer(verbose=0, ignore_multiprocess=False)
-        tracer.start()
-        fib(10)
-        tracer.stop()
-        tracer.parse()
-        tracer.save()
-        tracer.parse()
-        with self.assertWarns(RuntimeWarning):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tracer = VizTracer(
+                verbose=0,
+                ignore_multiprocess=False,
+                output_file=os.path.join(tmpdir, "result.json"),
+            )
+            tracer.start()
+            fib(10)
+            tracer.stop()
+            tracer.parse()
             tracer.save()
+            tracer.parse()
+            with self.assertWarns(RuntimeWarning):
+                tracer.save()
 
     def test_dump_escaping(self):
         with tempfile.TemporaryDirectory() as tmpdir:
