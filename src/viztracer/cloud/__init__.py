@@ -15,9 +15,7 @@ Nothing here prints, prompts or exits, except for the command in ``cli.py``.
 """
 
 from .auth import (
-    DEFAULT_URL,
     DeviceLogin,
-    default_url,
     delete_token,
     load_token,
     save_token,
@@ -36,7 +34,6 @@ from .models import Account, TokenInfo, Trace
 from .report import scrub_trace
 
 __all__ = [
-    "DEFAULT_URL",
     "APIError",
     "Account",
     "AuthenticationError",
@@ -49,7 +46,6 @@ __all__ = [
     "UnsupportedTraceError",
     "VizCloud",
     "VizCloudError",
-    "default_url",
     "delete_token",
     "load_token",
     "save_token",

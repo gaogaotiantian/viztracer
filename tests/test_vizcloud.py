@@ -29,7 +29,6 @@ from viztracer.cloud import (
     UnsupportedTraceError,
     VizCloud,
     VizCloudError,
-    default_url,
     delete_token,
     load_token,
     save_token,
@@ -405,7 +404,6 @@ class TestSignIn(CloudTestCase):
         # A token that is passed in is not sent to VIZTRACER_URL.
         self.assertEqual(VizCloud(RW_TOKEN).url, "https://viztracer.dev")
         self.assertEqual(VizCloud(False).url, self.service.url)
-        self.assertEqual(default_url(), self.service.url)
 
     def test_token_lookup(self):
         self.assertFalse(delete_token())

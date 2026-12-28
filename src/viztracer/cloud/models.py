@@ -63,8 +63,8 @@ class TraceFields:
         return [cls._text(f"The tag {n!r}", n, cls.MAX_TAG_LENGTH) for n in names]
 
 
-def _time(ms: float | None) -> datetime | None:
-    return None if ms is None else datetime.fromtimestamp(ms / 1000, timezone.utc)
+def _time(ms: float) -> datetime:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -82,9 +82,9 @@ class Trace:
     view_url: str
     share_url: str | None
     compressed_bytes: int
-    created_at: datetime | None
-    updated_at: datetime | None
-    expires_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime
     raw: dict[str, Any] = field(repr=False)
 
     @classmethod
@@ -118,7 +118,7 @@ class TokenInfo:
     id: str
     name: str
     scopes: tuple[str, ...]
-    expires_at: datetime | None
+    expires_at: datetime
 
 
 @dataclass(frozen=True)

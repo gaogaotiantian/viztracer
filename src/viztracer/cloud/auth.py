@@ -18,16 +18,11 @@ from .transport import Transport
 DEFAULT_URL = "https://viztracer.dev"
 
 
-def default_url() -> str:
-    """The service address: ``VIZTRACER_URL`` if set, else viztracer.dev."""
-    return normalize_url(None)
-
-
 def normalize_url(url: str | None) -> str:
     """Return `url` as ``scheme://host[:port]``, or raise ValueError.
 
-    None stands for the default address, see `default_url`. Tokens are saved
-    for, and sent to, the address this returns.
+    None stands for ``VIZTRACER_URL`` if it is set, else viztracer.dev. Tokens
+    are saved for, and sent to, the address this returns.
     """
     if url is None:
         url = os.environ.get("VIZTRACER_URL") or DEFAULT_URL
@@ -78,7 +73,11 @@ class CredentialsFile:
 
 
 def load_token(url: str | None = None) -> str | None:
-    """The token saved for `url` (default: `default_url()`), or None."""
+    """The token saved for `url`, or None.
+
+    Without `url`, this and the functions below use ``VIZTRACER_URL`` if it is
+    set, else viztracer.dev.
+    """
     url = normalize_url(url)
     return CredentialsFile().read().get(url, {}).get("token")
 

@@ -13,12 +13,11 @@ import sys
 import warnings
 import webbrowser
 from collections.abc import Callable
-from datetime import datetime
 from typing import Any
 
 from .. import __version__
 from ..util import format_size
-from .auth import default_url, delete_token, save_token
+from .auth import delete_token, normalize_url, save_token
 from .client import SORTS, VizCloud
 from .errors import (
     APIError,
@@ -218,7 +217,7 @@ class CloudUI:
     # ---- auth ----------------------------------------------------------------
 
     def login(self) -> int:
-        url = default_url()
+        url = normalize_url(None)
         if self.args.with_token:
             token = self._read_token(url)
         else:
@@ -270,7 +269,7 @@ class CloudUI:
         return login.wait()
 
     def logout(self) -> int:
-        url = default_url()
+        url = normalize_url(None)
         if delete_token(url):
             self.console.info(
                 f"Signed out of {url}. The token still works until you delete it "
@@ -316,10 +315,9 @@ class CloudUI:
         assert account.user is not None and account.token is not None
         token = account.token
         access = "read and write" if "traces:write" in token.scopes else "read only"
-        expires = f"{token.expires_at:%Y-%m-%d}" if token.expires_at else "never"
         return (
             f"Signed in as {account.user['email']}\n"
-            f'Token:   "{token.name}", {access}, expires {expires}'
+            f'Token:   "{token.name}", {access}, expires {token.expires_at:%Y-%m-%d}'
         )
 
     # ---- traces --------------------------------------------------------------
@@ -447,25 +445,21 @@ class CloudUI:
             self._print_table(traces)
         else:
             for t in traces:
-                created = t.created_at.isoformat() if t.created_at else ""
-                fields = [t.id, t.title, str(t.compressed_bytes), created]
-                fields += [t.visibility, ",".join(t.tags)]
+                fields = [t.id, t.title, str(t.compressed_bytes)]
+                fields += [t.created_at.isoformat(), t.visibility, ",".join(t.tags)]
                 print("\t".join(" ".join(field.split()) for field in fields))
         if has_more:
             self.console.info(f"Showing the first {args.limit}; see --limit and --all.")
         return 0
 
     def _print_table(self, traces: list[Trace]) -> None:
-        def local(time: datetime | None) -> str:
-            return f"{time.astimezone():%Y-%m-%d %H:%M}" if time else ""
-
         rows = [("ID", "TITLE", "SIZE", "CREATED", "SHARED", "TAGS")]
         rows += [
             (
                 t.id,
                 t.title if len(t.title) <= 40 else t.title[:39] + "…",
                 format_size(t.compressed_bytes),
-                local(t.created_at),
+                f"{t.created_at.astimezone():%Y-%m-%d %H:%M}",
                 "link" if t.share_url else "-",
                 ", ".join(t.tags),
             )
