@@ -22,7 +22,7 @@ import time
 import traceback
 import warnings
 import weakref
-from typing import Any, BinaryIO, Callable, Literal, Sequence, cast
+from typing import Any, BinaryIO, Callable, Literal, Sequence, cast, overload
 
 from viztracer.snaptrace import Tracer
 
@@ -1040,5 +1040,37 @@ class VizTracer(Tracer):
                 )
 
 
-def get_tracer() -> VizTracer | None:
-    return builtins.__dict__.get("__viz_tracer__", None)
+class _NoopTracer:
+    def log_event(self, event_name: str) -> contextlib.nullcontext[None]:
+        return contextlib.nullcontext()
+
+    def log_instant(
+        self,
+        name: str,
+        args: Any = None,
+        scope: Literal["g", "p", "t"] = "t",
+        cond: bool = True,
+    ) -> None:
+        pass
+
+    def log_var(self, name: str, var: Any, cond: bool = True) -> None:
+        pass
+
+
+@overload
+def get_tracer(*, noop_object: Literal[False] = False) -> VizTracer | None: ...
+
+
+@overload
+def get_tracer(*, noop_object: Literal[True]) -> VizTracer | _NoopTracer: ...
+
+
+@overload
+def get_tracer(*, noop_object: bool) -> VizTracer | _NoopTracer | None: ...
+
+
+def get_tracer(*, noop_object: bool = False) -> VizTracer | _NoopTracer | None:
+    tracer = builtins.__dict__.get("__viz_tracer__")
+    if tracer is None and noop_object:
+        return _NoopTracer()
+    return tracer

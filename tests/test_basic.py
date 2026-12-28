@@ -556,7 +556,16 @@ class TestGlobalTracer(BaseTmpl):
         with self.assertRaises(NameError):
             _ = __viz_tracer__  # noqa: F821
         self.assertIs(get_tracer(), None)
+        fallback = get_tracer(noop_object=True)
+        with fallback.log_event("scope"):
+            fallback.log_instant("step")
+            fallback.log_var("count", 1)
+        with self.assertRaises(ValueError):
+            with fallback.log_event("error"):
+                raise ValueError
+        self.assertIsNone(get_tracer())
         tracer = VizTracer(verbose=0)
         builtins.__dict__["__viz_tracer__"] = tracer
         self.assertIs(get_tracer(), tracer)
+        self.assertIs(get_tracer(noop_object=True), tracer)
         builtins.__dict__.pop("__viz_tracer__")
