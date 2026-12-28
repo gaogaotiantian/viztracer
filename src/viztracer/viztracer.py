@@ -572,7 +572,6 @@ class VizTracer(Tracer):
     def _stop(self, stop_option: str | None = None) -> None:
         super().stop(stop_option)
         self.enable = False
-        self._gc_start = None
 
     def _get_pid(self) -> int:
         return self._fixed_pid or os.getpid()
@@ -997,7 +996,6 @@ class VizTracer(Tracer):
                     self.__register_gc_callback()
             elif self._gc_finalizer is not None:
                 self._gc_finalizer()
-                self._gc_start = None
         else:
             raise TypeError(f"log_gc needs to be True or False, not {log_gc}")
 
@@ -1021,11 +1019,10 @@ class VizTracer(Tracer):
 
     def add_garbage_collection(self, phase: str, info: dict[str, Any]) -> None:
         # Each collection is a span in the call that triggered it, logged if
-        # the tracer collects for all of it
+        # the tracer is collecting when it starts and when it ends
         if phase == "start":
             self._gc_start = self.getts() if self.enable else None
         elif self._gc_start is not None:
-            # stop() drops the start, so the tracer has collected since then
             self.add_raw(
                 {
                     "ph": "X",

@@ -204,7 +204,7 @@ to detect cycle reference collection status, and the time consumed by running th
 
 Each collection is logged as a "garbage collection" span in the call that triggered it, on the thread that ran it. The
 span has the ``generation`` that was collected, and the number of objects ``collected`` and ``uncollectable``. A
-collection is only logged if the tracer is collecting for all of it.
+collection is logged if the tracer is collecting when it starts and when it ends.
 
 You can do this simply by:
 
