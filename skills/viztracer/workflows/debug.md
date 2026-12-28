@@ -4,6 +4,11 @@ Use a timeline to answer what executed, in what order, which path led there,
 or how threads, processes and tasks interacted. A trace is evidence from one
 instrumented execution, not a replay of every possible execution.
 
+If the code already answers the question with confidence, answer without
+tracing. To check one specific theory, [confirm.md](confirm.md) is cheaper.
+If the problem happens only on another machine, record it there
+([share.md](share.md)).
+
 1. **State a falsifiable question.** Identify the expected and observed
    outcome, relevant input, execution window, suspect call/marker, and what
    result would distinguish the hypotheses. Reproduce safely; use a bounded

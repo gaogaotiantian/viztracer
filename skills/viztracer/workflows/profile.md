@@ -4,6 +4,10 @@ Use this when the question is "why is X slow" or "what is it doing". Work
 from the symptom to a measured cause, then stop. Change code only when the
 user asked for a fix.
 
+If the code already shows the cause with confidence, answer without tracing.
+If you already suspect one specific cause, [confirm.md](confirm.md) checks it
+with a smaller trace.
+
 Scratch files (traces, outputs) go in a new temporary directory, not in the
 project. Set `SKILL=<absolute path to the directory holding this skill>` once,
 then use `$SKILL/scripts/...`.

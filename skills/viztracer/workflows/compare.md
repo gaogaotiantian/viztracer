@@ -89,3 +89,7 @@ Give the user, in this order:
 3. The test result.
 4. What the numbers do not show (for example, a different input size, or a
    different machine).
+
+Keep `before.json` and `after.json` with the commands that made them, so the
+user or a reviewer can re-run the queries or open the traces in `vizviewer`
+([share.md](share.md#3-show-a-run-or-prove-a-fix)).

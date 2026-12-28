@@ -17,10 +17,13 @@ everything else here is for contributors.
 skills/
   README.md             this guide (not installed)
   viztracer/            the installed skill
-    SKILL.md            router: when to use, setup check, golden rules, reporting
-    workflows/          profile.md (find the cause), compare.md (verify a change)
-    references/         recording, trace model, querying, SQL cookbook
-    scripts/            ready-to-run SQL (overview, self/total time, call counts, threads)
+    SKILL.md            how to use VizTracer, when to trace, golden rules, reporting
+    workflows/          confirm.md (check one theory), debug.md (what happened),
+                        profile.md (why slow), compare.md (before/after),
+                        share.md (record elsewhere, show a run)
+    references/         recording, overhead, trace model, querying, SQL cookbook, timeline
+    scripts/            ready-to-run SQL (overview, self/total time, call counts,
+                        threads, timeline waits/instants/gaps)
     LICENSE.txt         Apache-2.0
     NOTICE.md           Perfetto attribution, pinned upstream commit, adapted files
   tests/                not installed; pytest suite and known-answer workloads

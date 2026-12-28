@@ -165,3 +165,25 @@ def test_inline_events_and_trace_and_save(query, tmp_path):
     saved = list(tmp_path.glob("result_saved_call_*.json"))
     assert len(saved) == 1
     assert "saved_call" in query(trace=saved[0], sql="SELECT name FROM slice;")
+
+
+def test_region_trace_records_only_the_region(query, tmp_path):
+    trace = tmp_path / "region.json"
+    subprocess.run(
+        [sys.executable, str(WORKLOADS / "confirm_driver.py"), str(trace)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    sql = (
+        "SELECT t.name AS thread, s.name FROM slice s "
+        "JOIN thread_track tt ON s.track_id = tt.id JOIN thread t USING (utid) "
+        "WHERE s.category = 'FEE';"
+    )
+    rows = csv.DictReader(io.StringIO(query(trace=trace, sql=sql)))
+    names = {(row["thread"], row["name"].split(" (")[0]) for row in rows}
+    assert ("MainThread", "target") in names
+    assert not any(name == "before" for _, name in names)
+    # A thread that was already running is recorded on 3.12+ only.
+    traced_background = ("background", "tick") in names
+    assert traced_background == (sys.version_info >= (3, 12))

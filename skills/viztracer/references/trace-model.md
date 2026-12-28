@@ -114,7 +114,33 @@ WHERE name GLOB 'json_metadata.viztracer_*' AND name NOT GLOB '*file_info';
 - `json_metadata.viztracer_base_time_ns` (int)
 - `json_metadata.viztracer_file_info` (str): the source text of every traced
   file, often hundreds of KB. Never select it wholesale; the overview script
-  excludes it.
+  excludes it. To read it, see [below](#source-of-the-traced-files).
+
+### Source of the traced files
+
+The trace keeps each traced file as it was when recorded, under
+`$.files."<path>"` as `[source, line_count]`, so its code can be read on a
+machine that doesn't have it. List the files:
+
+```sql
+SELECT f.key AS file, json_extract(f.value, '$[1]') AS lines
+FROM metadata m, json_each(m.str_value, '$.files') f
+WHERE m.name = 'json_metadata.viztracer_file_info'
+ORDER BY f.key
+LIMIT 50;
+```
+
+Then print one file, with the path exactly as listed, and read only the lines
+a query named:
+
+```sh
+vizquery query --format csv --no-agent trace.json \
+  "SELECT json_extract(str_value, '$.files.\"/path/to/app.py\"[0]') FROM metadata
+   WHERE name = 'json_metadata.viztracer_file_info'" \
+  | python3 -c 'import csv, sys; print(list(csv.reader(sys.stdin))[1][0])' \
+  > "$WORK/app.py"
+sed -n '40,75p' "$WORK/app.py"
+```
 
 Completeness has three separate sources of loss: buffer overflow (above),
 `--min_duration` (short calls are dropped, their parents keep their time), and
