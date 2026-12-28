@@ -275,8 +275,7 @@ class TestTracerFilter(BaseTmpl):
     def test_include_exclude_skip_code_only(self):
         # The filters skip the code in the filtered files, its C calls,
         # yields and unwinding included, but not the Python functions it
-        # calls, even after a skipped call of the tracer's own method, or a
-        # failed call that is not skipped. A new
+        # calls, even after a skipped call of the tracer's own method. A new
         # filter applies to all the code after stop() and start()
         code = (
             "def gen(f):\n    yield f()\n"
@@ -293,10 +292,6 @@ class TestTracerFilter(BaseTmpl):
             pass
 
         def run():
-            try:
-                tracer.setignorestackcounter("not an int")
-            except TypeError:
-                pass
             try:
                 ns["caller"](callee, tracer)
             except ValueError:

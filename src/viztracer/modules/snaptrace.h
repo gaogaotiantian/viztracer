@@ -97,9 +97,6 @@ struct ThreadInfo {
     struct MetadataNode* metadata_node;
     // The number of writers this thread is in, see writer_enter()
     int writer_depth;
-    // The tracer's own method of the last C call the callbacks counted, see
-    // own_call_counted()
-    PyCFunction counted_own_method;
 };
 
 struct MetadataNode {

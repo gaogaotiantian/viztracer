@@ -509,12 +509,12 @@ snaptrace_threaddestructor(void* key) {
 #endif
 
 // Return 1 and the thread info if the writer can write, 0 if it should skip
-// the event, and -1 on error. CPython doesn't call the callbacks while one
-// runs, so only the add_*() methods check if they run in another writer. A
-// callback can still run in an add_*() call, from a finalizer or __eq__(),
-// so writer_depth counts the writers the thread is in.
+// the event, and -1 on error. A writer skips what runs in another writer of
+// the thread: CPython doesn't call the callbacks while one runs, but they can
+// run in an add_*() call, from a finalizer or __eq__(). The code the tracer
+// runs isn't traced, like its own methods, see is_own_method_call().
 static inline int
-writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
+writer_enter(TracerObject* self, struct ThreadInfo** info_out)
 {
     if (!is_collecting(self)) {
         return 0;
@@ -526,7 +526,7 @@ writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
         }
         return -1;
     }
-    if (check_nested && info->writer_depth > 0) {
+    if (info->writer_depth > 0) {
         // Code run by the tracer
         return 0;
     }
@@ -655,17 +655,20 @@ snaptrace_atfork_child(void)
 // Tracing function, triggered when FEE
 // =============================================================================
 
-// Whether the callbacks counted this call of the tracer's own method in the
-// stack depths, they uncount it when it returns. They don't see it with
-// ignore_c_function, or when a skipped code calls it, see skip_code(). The
-// methods call this before they run any Python code, so the last counted C
-// call is theirs if the callbacks saw it
+// The callbacks ignore the C calls of the tracer's own methods, without
+// counting them in the stack depths, so the methods don't depend on whether
+// the callbacks see them. The Python code they run is in a writer, see
+// writer_enter(). Like is_cfunc_call() and get_cfunc_from_callable()
 static inline int
-own_call_counted(struct ThreadInfo* info, PyCFunction method)
+is_own_method_call(TracerObject* self, PyObject* callable, PyObject* self_arg)
 {
-    int counted = info->counted_own_method == method;
-    info->counted_own_method = NULL;
-    return counted;
+    if (Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
+        return self_arg == (PyObject*)self;
+    }
+    if (Py_IS_TYPE(callable, &PyMethod_Type)) {
+        callable = PyMethod_GET_FUNCTION(callable);
+    }
+    return PyCFunction_Check(callable) && PyCFunction_GET_SELF(callable) == (PyObject*)self;
 }
 
 // This function is called before we actually start tracing.
@@ -812,16 +815,7 @@ cleanup_ignore:
 static int
 tracer_ccall_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code, PyObject* arg)
 {
-    PyCFunctionObject* cfunc = (PyCFunctionObject*) arg;
-    int is_own_method = cfunc->m_self == (PyObject*)self;
-    // Every call that gets here is counted
-    info->counted_own_method = is_own_method ? cfunc->m_ml->ml_meth : NULL;
-
     if (!prepare_before_trace(self, 1, info)) {
-        goto cleanup_ignore;
-    }
-
-    if (is_own_method) {
         goto cleanup_ignore;
     }
 
@@ -937,9 +931,6 @@ cleanup_ignore:
 static int
 tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code, PyObject* arg)
 {
-    // A method can return before it calls own_call_counted()
-    info->counted_own_method = NULL;
-
     if (!prepare_before_trace(self, 0, info)) {
         goto cleanup_ignore;
     }
@@ -1023,12 +1014,13 @@ tracer_tracefunc(PyObject* obj, PyFrameObject* frame, int what, PyObject* arg)
     struct ThreadInfo* info = NULL;
     int ret = 0;
     
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) &&
-            (what == PyTrace_C_CALL || what == PyTrace_C_RETURN || what == PyTrace_C_EXCEPTION)) {
+    if ((what == PyTrace_C_CALL || what == PyTrace_C_RETURN || what == PyTrace_C_EXCEPTION) &&
+            (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) ||
+             is_own_method_call(self, arg, NULL))) {
         return 0;
     }
 
-    int entered = writer_enter(self, &info, 0);
+    int entered = writer_enter(self, &info);
     if (entered <= 0) {
         return entered;
     }
@@ -1165,7 +1157,7 @@ pystart_callback(PyObject* callback, PyCodeObject* code, int can_disable)
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 0);
+    int entered = writer_enter(self, &info);
     if (entered < 0) {
         return NULL;
     }
@@ -1200,7 +1192,7 @@ pyreturn_callback(PyObject* callback, PyCodeObject* code, PyObject* arg, int can
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 0);
+    int entered = writer_enter(self, &info);
     if (entered < 0) {
         return NULL;
     }
@@ -1237,11 +1229,11 @@ _ccall_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObje
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
-    if (!is_cfunc_call(args[2], args[3])) {
+    if (!is_cfunc_call(args[2], args[3]) || is_own_method_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
     struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 0);
+    int entered = writer_enter(self, &info);
     if (entered < 0) {
         return NULL;
     }
@@ -1271,11 +1263,11 @@ _creturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
     // The function is taken from the stack, no need to bind a method descriptor
-    if (!is_cfunc_call(args[2], args[3])) {
+    if (!is_cfunc_call(args[2], args[3]) || is_own_method_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
     struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 0);
+    int entered = writer_enter(self, &info);
     if (entered < 0) {
         return NULL;
     }
@@ -1783,8 +1775,7 @@ tracer_pause(TracerObject* self, PyObject* Py_UNUSED(unused))
 
         if (!info->paused) {
             // Only this thread pauses. Its events take the ignored path in
-            // the callbacks, which also keeps the call and return of
-            // pause() and resume() balanced.
+            // the callbacks.
             info->paused = 1;
             Py_RETURN_TRUE;
         }
@@ -2065,7 +2056,7 @@ add_event(TracerObject* self, PyObject* args, PyObject* kw,
           PyObject* (*add)(TracerObject*, struct ThreadInfo*, PyObject*, PyObject*))
 {
     struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 1);
+    int entered = writer_enter(self, &info);
     if (entered <= 0) {
         if (entered < 0) {
             return NULL;
@@ -2124,10 +2115,8 @@ tracer_setignorestackcounter(TracerObject* self, PyObject* value)
         return NULL;
     }
 
-    // This call may be counted, and uncounted when it returns
-    int this_call = own_call_counted(info, (PyCFunction)tracer_setignorestackcounter);
-    current_value = info->ignore_stack_depth - this_call;
-    info->ignore_stack_depth = PyLong_AsLong(value) + this_call;
+    current_value = info->ignore_stack_depth;
+    info->ignore_stack_depth = PyLong_AsLong(value);
 
     return Py_BuildValue("i", current_value);
 }
@@ -2160,11 +2149,9 @@ tracer_log_only_enter(TracerObject* self, PyObject* depth_obj)
         Py_RETURN_NONE;
     }
 
-    // This call may be counted, and uncounted when it returns
-    int this_call = own_call_counted(info, (PyCFunction)tracer_log_only_enter);
-    PyObject* saved = Py_BuildValue("ii", info->ignore_stack_depth - this_call, info->log_only_depth);
+    PyObject* saved = Py_BuildValue("ii", info->ignore_stack_depth, info->log_only_depth);
     if (saved) {
-        info->ignore_stack_depth = this_call;
+        info->ignore_stack_depth = 0;
         if (info->log_only_depth) {
             // Nested @log_only calls count from the outermost one, without
             // the frame of this wrapper
@@ -2174,7 +2161,7 @@ tracer_log_only_enter(TracerObject* self, PyObject* depth_obj)
                 depth = INT_MAX / 2;
             }
             // The decorated function is at the depth of the caller of this call
-            info->log_only_depth = info->curr_stack_depth - this_call + (int)depth;
+            info->log_only_depth = info->curr_stack_depth + (int)depth;
         }
     }
     return saved;
@@ -2193,8 +2180,7 @@ tracer_log_only_exit(TracerObject* self, PyObject* saved)
     if (!PyArg_ParseTuple(saved, "ii", &ignore_stack_depth, &log_only_depth)) {
         return NULL;
     }
-    info->ignore_stack_depth = ignore_stack_depth +
-                               own_call_counted(info, (PyCFunction)tracer_log_only_exit);
+    info->ignore_stack_depth = ignore_stack_depth;
     info->log_only_depth = log_only_depth;
     Py_RETURN_NONE;
 }
