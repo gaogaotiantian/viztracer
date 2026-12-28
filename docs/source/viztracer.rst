@@ -205,7 +205,7 @@ VizTracer
         :type: bool
         :value: False
 
-        Whether log garbage collector
+        Whether to log each garbage collection as a span
 
         Setting it to ``True`` is equivalent to 
 

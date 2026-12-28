@@ -425,11 +425,24 @@ class TestTracerFeature(BaseTmpl):
         # do collect first to get rid of the garbage tracer
         gc.collect()
         self.assertTrue(tracer.log_gc)
+        cycle = []
+        cycle.append(cycle)
+        del cycle
         tracer.start()
         gc.collect()
         tracer.stop()
         tracer.parse()
-        self.assertEventNumber(tracer.data, 3)
+        events = tracer.data["traceEvents"]
+        self.assertEqual([e["ph"] for e in events if e["ph"] != "M"], ["X", "X"])
+        span, collect = [e for e in events if e["ph"] == "X"]
+        self.assertEqual(span["name"], "garbage collection")
+        self.assertEqual(
+            span["args"], {"generation": 2, "collected": 1, "uncollectable": 0}
+        )
+        # The span is inside the call that collected
+        self.assertEqual(span["tid"], collect["tid"])
+        self.assertLess(collect["ts"], span["ts"])
+        self.assertLess(span["ts"] + span["dur"], collect["ts"] + collect["dur"])
         tracer.log_gc = False
         tracer.start()
         gc.collect()
@@ -499,7 +512,7 @@ class TestTracerFeature(BaseTmpl):
         with self.trace(register_global=False) as tracer:
             tracer.log_gc = True
             gc.collect()
-        self.assertEventNumber(tracer.data, 3)
+        self.assertEventNumber(tracer.data, 2)
 
     def test_min_duration(self):
         with self.trace(min_duration=100) as tracer:
