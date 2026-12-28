@@ -245,6 +245,8 @@ class CloudUI:
         else:
             token = sys.stdin.readline()
         token = token.strip()
+        if not token:
+            raise ValueError("no access token was given.")
         account = VizCloud(token, url).me()
         # Someone else could have approved the code with their own account.
         if not self.args.with_token and sys.stdin.isatty():

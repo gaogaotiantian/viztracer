@@ -17,7 +17,6 @@ from .errors import APIError, AuthenticationError, TransportError, VizCloudError
 from .transport import Transport
 
 DEFAULT_URL = "https://viztracer.dev"
-TOKEN_PREFIX = "vt_pat_"
 
 
 def default_url() -> str:
@@ -99,8 +98,6 @@ def save_token(token: str, url: str | None = None) -> str:
 
     The token is not checked against the service; use `VizCloud(token).me()`.
     """
-    if not token.startswith(TOKEN_PREFIX):
-        raise ValueError(f"A viztracer.dev token starts with {TOKEN_PREFIX}.")
     url = default_url() if url is None else normalize_url(url)
     file = CredentialsFile()
     file.write({**file.read(), url: {"token": token}})

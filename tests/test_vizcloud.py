@@ -471,8 +471,6 @@ class TestSignIn(CloudTestCase):
         save_token(RW_TOKEN, "https://viztracer.dev")
         self.assertTrue(delete_token())
         self.assertEqual(load_token("https://viztracer.dev"), RW_TOKEN)
-        with self.assertRaises(ValueError):
-            save_token("not-a-token")
         with self.assertRaises(ValueError) as caught:
             VizCloud("vt_pat_secret\nline")
         self.assertNotIn("secret", str(caught.exception))
@@ -1062,6 +1060,10 @@ class TestCommand(CloudTestCase):
         self.assertEqual(code, 1)
         self.assertIn("vizcloud auth login", err)
         with_token = ("auth", "login", "--with-token")
+        # In CI, a secret that is not set.
+        code, _, err = self.cli(*with_token, stdin="\n")
+        self.assertEqual((code, load_token()), (2, None))
+        self.assertIn("no access token was given", err)
         code, _, err = self.cli(*with_token, stdin="vt_pat_wrong\n")
         self.assertEqual((code, load_token()), (1, None))
         self.assertIn("UNAUTHORIZED happened", err)
