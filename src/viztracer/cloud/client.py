@@ -1,22 +1,19 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
-import base64
 import contextlib
 import gzip
-import hashlib
-import io
-import json
+import itertools
 import os
 import re
 import shutil
-import tempfile
 import urllib.parse
 import zlib
 from collections.abc import Iterable, Iterator
 from typing import IO, Any, Literal, cast
 
-from .auth import DEFAULT_URL, DeviceLogin, default_url, load_token, normalize_url
+from ..util import replace_file
+from .auth import DEFAULT_URL, DeviceLogin, load_token, normalize_url
 from .errors import (
     AuthenticationError,
     DownloadError,
@@ -25,10 +22,9 @@ from .errors import (
 )
 from .models import Account, Trace, TraceFields
 from .report import Report
-from .transport import ProgressCallback, ProgressReader, Transport
+from .transport import ProgressCallback, Transport
 
 SORTS = ("created_desc", "created_asc", "size_desc")
-PAGE_SIZE = 50
 _UNSET: Any = object()
 
 
@@ -50,10 +46,9 @@ class VizCloud:
         url: str | None = None,
         timeout: float = 60,
     ) -> None:
-        if url is not None:
-            self.url = normalize_url(url)
-        else:
-            self.url = DEFAULT_URL if token else default_url()
+        if url is None and token:
+            url = DEFAULT_URL
+        self.url = normalize_url(url)
         self.token: str | None = token or None
         self.token_source: str | None = "argument" if token else None
         if token is None:
@@ -117,18 +112,15 @@ class VizCloud:
         meta = TraceFields.check(
             {"title": title, "description": description, "tags": tags}
         )
-
-        def enter(phase: str) -> None:
-            if progress is not None:
-                progress(phase, 0, None)
+        progress = progress or (lambda phase, done, total: None)
 
         account = self._writable_account()
-        enter("reading")
+        progress("reading", 0, None)
         report = Report.read(path)
         scrub = strip_source or anonymize_paths
         try:
             if scrub:
-                enter("scrubbing")
+                progress("scrubbing", 0, None)
                 report = report.scrub(strip_source, anonymize_paths)
             meta["summary"] = report.summary()
         except (AttributeError, LookupError, TypeError, ValueError) as e:
@@ -137,21 +129,9 @@ class VizCloud:
             ) from None
         meta["hasSourceCode"] = bool(report.files)
         meta["isScrubbed"] = scrub
-        enter("compressing")
-        body = report.compressed()
-        account._check_upload(len(report.raw()), len(body))
-
-        encoded_meta = base64.urlsafe_b64encode(json.dumps(meta).encode())
-        reply = self._transport.upload(
-            "/uploads",
-            ProgressReader(io.BytesIO(body), "uploading", len(body), progress),
-            {
-                "Content-Type": "application/gzip",
-                "Content-Length": str(len(body)),
-                "X-Trace-Sha256": hashlib.sha256(body).hexdigest(),
-                "X-Trace-Meta": encoded_meta.rstrip(b"=").decode(),
-            },
-        )
+        progress("compressing", 0, None)
+        account._check_upload(len(report.raw), len(report.compressed))
+        reply = self._transport.upload(report.compressed, meta, progress)
         try:
             return self._trace(reply)
         except TransportError as e:
@@ -193,12 +173,11 @@ class VizCloud:
         default that happens when the output path ends in ``.json``.
         """
         trace_id, url = self._find_download(target)
-        if output is not None and hasattr(output, "write"):
-            sink = cast(IO[bytes], output)
-            self._fetch(url, sink, bool(decompress), progress)
+        if output is not None and not isinstance(output, (str, os.PathLike)):
+            self._fetch(url, output, bool(decompress), progress)
             return None
 
-        dest = os.fspath(cast("str | os.PathLike[str]", output or ""))
+        dest = os.fspath(output or "")
         if not dest or os.path.isdir(dest):
             # Never named after the title: for a shared trace, someone else
             # wrote it.
@@ -212,20 +191,14 @@ class VizCloud:
                 open(dest, "x").close()
             except FileExistsError:
                 raise FileExistsError(f"{dest} already exists.") from None
-        tmp = None
         try:
-            fd, tmp = tempfile.mkstemp(
-                dir=os.path.dirname(dest) or ".", prefix=".vizcloud-"
-            )
-            with os.fdopen(fd, "wb") as f:
+            with replace_file(dest) as f:
                 self._fetch(url, f, decompress, progress)
-            os.replace(tmp, dest)
         except BaseException:
             # A failed or interrupted download leaves nothing behind.
-            for path in (tmp, None if overwrite else dest):
-                if path is not None:
-                    with contextlib.suppress(OSError):
-                        os.unlink(path)
+            if not overwrite:
+                with contextlib.suppress(OSError):
+                    os.unlink(dest)
             raise
         return dest
 
@@ -287,25 +260,23 @@ class VizCloud:
             raise ValueError(f"sort must be one of {', '.join(SORTS)}.")
         if limit is not None and limit < 0:
             raise ValueError("limit cannot be negative.")
-        params: dict[str, Any] = {"sort": sort}
+        # 50 is the most the service returns at once.
+        params: dict[str, Any] = {"sort": sort, "limit": min(limit or 50, 50)}
         if query:
             params["q"] = query
         if tag:
             params["tag"] = tag
         if visibility is not None:
             params.update(TraceFields.check({"visibility": visibility}))
-        return self._pages(params, limit)
+        return itertools.islice(self._pages(params), limit)
 
-    def _pages(self, params: dict[str, Any], limit: int | None) -> Iterator[Trace]:
-        while limit is None or limit > 0:
-            params["limit"] = PAGE_SIZE if limit is None else min(PAGE_SIZE, limit)
+    def _pages(self, params: dict[str, Any]) -> Iterator[Trace]:
+        while True:
             page = self._transport.request(
                 "GET", f"/traces?{urllib.parse.urlencode(params)}"
             )
             for record in page["items"]:
                 yield Trace._from_reply(record, self.url)
-            if limit is not None:
-                limit -= len(page["items"])
             if page["nextCursor"] is None:
                 return
             params["cursor"] = page["nextCursor"]

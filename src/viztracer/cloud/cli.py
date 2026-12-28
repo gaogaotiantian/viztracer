@@ -43,10 +43,10 @@ class Console:
         """`text` without the control characters that could drive the terminal."""
         return "".join(c if c.isprintable() or c == "\n" else " " for c in text)
 
-    def show(self, text: str) -> None:
+    def show(self, text: str, end: str = "\n") -> None:
         """Print a message that is needed even with --quiet."""
         self.end_progress()
-        print(self.printable(text), file=sys.stderr, flush=True)
+        print(self.printable(text), end=end, file=sys.stderr, flush=True)
 
     def info(self, text: str) -> None:
         if not self.quiet:
@@ -56,8 +56,7 @@ class Console:
         self.show(f"vizcloud: {text}")
 
     def confirm(self, question: str) -> bool:
-        self.end_progress()
-        print(self.printable(question), end=" [y/N] ", file=sys.stderr, flush=True)
+        self.show(question, end=" [y/N] ")
         return sys.stdin.readline().strip().lower() in ("y", "yes")
 
     def progress(self, phase: str, done: int, total: int | None) -> None:
@@ -94,30 +93,29 @@ class CloudUI:
         parser.add_argument(
             "-V", "--version", action="version", version=f"vizcloud {__version__}"
         )
-        parser.set_defaults(run=None, parser=parser, quiet=False)
+        parser.set_defaults(run=parser.print_help, quiet=False)
         commands = parser.add_subparsers(title="commands", metavar="<command>")
         auth = commands.add_parser("auth", help="sign in and out")
-        auth.set_defaults(parser=auth)
+        auth.set_defaults(run=auth.print_help)
         auth_commands = auth.add_subparsers(title="commands", metavar="<command>")
 
-        flag: dict[str, Any] = {"action": "store_true"}
+        def add_flag(group: Any, *names: str, help: str) -> None:
+            group.add_argument(*names, action="store_true", help=help)
 
         def add_command(
             group: Any, name: str, run: Callable[[], int], text: str, **kwargs: Any
         ) -> argparse.ArgumentParser:
             command = group.add_parser(name, help=text, description=text, **kwargs)
             command.set_defaults(run=run)
-            command.add_argument("-q", "--quiet", **flag, help="show only results")
+            add_flag(command, "-q", "--quiet", help="show only results")
             return command
 
         p = add_command(auth_commands, "login", self.login, "sign in to viztracer.dev")
         group = p.add_mutually_exclusive_group()
-        group.add_argument(
-            "-w", "--web", **flag, help="open the page where you enter the code"
-        )
-        group.add_argument(
+        add_flag(group, "-w", "--web", help="open the page where you enter the code")
+        add_flag(
+            group,
             "--with-token",
-            **flag,
             help="use an access token from the website settings instead; "
             "it is asked for, or read from standard input",
         )
@@ -127,7 +125,7 @@ class CloudUI:
 
         text = "show who is signed in, and the account's usage"
         p = add_command(auth_commands, "status", self.status, text)
-        p.add_argument("--json", **flag, help="print JSON")
+        add_flag(p, "--json", help="print JSON")
 
         text = "upload reports from VizTracer 2.0.0 or newer"
         p = add_command(commands, "upload", self.upload, text)
@@ -140,27 +138,21 @@ class CloudUI:
             default=[],
             help="a tag; repeat it or separate tags with commas",
         )
-        p.add_argument(
-            "--strip-source", **flag, help="leave out the source code in the report"
-        )
-        p.add_argument(
+        add_flag(p, "--strip-source", help="leave out the source code in the report")
+        add_flag(
+            p,
             "--anonymize-paths",
-            **flag,
             help="replace home, project and library folders in paths with short names",
         )
-        p.add_argument(
-            "--scrub", **flag, help="both --strip-source and --anonymize-paths"
-        )
-        p.add_argument(
+        add_flag(p, "--scrub", help="both --strip-source and --anonymize-paths")
+        add_flag(
+            p,
             "--share",
-            **flag,
             help="create a public link and print it instead of the private address",
         )
-        p.add_argument(
-            "-y", "--yes", **flag, help="do not ask before sharing source code"
-        )
-        p.add_argument("-w", "--web", **flag, help="open the trace in a browser")
-        p.add_argument("--json", **flag, help="print JSON")
+        add_flag(p, "-y", "--yes", help="do not ask before sharing source code")
+        add_flag(p, "-w", "--web", help="open the trace in a browser")
+        add_flag(p, "--json", help="print JSON")
 
         text = "download a trace by id or link"
         p = add_command(commands, "download", self.download, text)
@@ -172,30 +164,27 @@ class CloudUI:
             help="file or folder to write to, or - for standard output "
             "(default: <id>.json.gz); a name ending in .json is decompressed",
         )
-        p.add_argument("--decompress", **flag, help="write JSON instead of gzip")
-        p.add_argument("-f", "--force", **flag, help="replace an existing file")
+        add_flag(p, "--decompress", help="write JSON instead of gzip")
+        add_flag(p, "-f", "--force", help="replace an existing file")
 
         text = "list your traces"
         p = add_command(commands, "list", self.list_traces, text, aliases=["ls"])
         p.add_argument(
             "-L", "--limit", type=int, default=25, help="how many to show (default 25)"
         )
-        p.add_argument("--all", **flag, help="show every trace")
+        add_flag(p, "--all", help="show every trace")
         p.add_argument("-S", "--search", help="only traces matching this text")
         p.add_argument("--tag", help="only traces with this tag")
         p.add_argument("--visibility", choices=VISIBILITIES)
         p.add_argument("--sort", choices=SORTS, default="created_desc")
-        p.add_argument("--json", **flag, help="print JSON")
+        add_flag(p, "--json", help="print JSON")
         return parser
 
-    def run(self, argv: list[str] | None = None) -> int:
-        self.args = self.create_parser().parse_args(argv)
+    def run(self) -> int:
+        self.args = self.create_parser().parse_args()
         self.console.quiet = self.args.quiet
-        if self.args.run is None:
-            self.args.parser.print_help()
-            return 0
         try:
-            return self.args.run()
+            return self.args.run() or 0  # print_help returns None.
         except ValueError as e:  # The library's word for a bad argument.
             self.console.error(str(e))
             return 2
@@ -230,23 +219,10 @@ class CloudUI:
 
     def login(self) -> int:
         url = default_url()
-        if not self.args.with_token:
-            token = self._device_login(url)
-        elif sys.stdin.isatty():
-            with warnings.catch_warnings():
-                # Fail instead of showing the token on the screen.
-                warnings.simplefilter("error", getpass.GetPassWarning)
-                try:
-                    token = getpass.getpass(f"Paste the token from {url}/settings: ")
-                except getpass.GetPassWarning:
-                    raise ValueError(
-                        "this terminal cannot hide the token; pipe it in instead."
-                    ) from None
+        if self.args.with_token:
+            token = self._read_token(url)
         else:
-            token = sys.stdin.readline()
-        token = token.strip()
-        if not token:
-            raise ValueError("no access token was given.")
+            token = self._device_login(url)
         account = VizCloud(token, url).me()
         # Someone else could have approved the code with their own account.
         if not self.args.with_token and sys.stdin.isatty():
@@ -262,6 +238,25 @@ class CloudUI:
         if os.environ.get("VIZTRACER_TOKEN"):
             self.console.info("VIZTRACER_TOKEN is set and is used instead of it.")
         return 0
+
+    @staticmethod
+    def _read_token(url: str) -> str:
+        if sys.stdin.isatty():
+            with warnings.catch_warnings():
+                # Fail instead of showing the token on the screen.
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                try:
+                    token = getpass.getpass(f"Paste the token from {url}/settings: ")
+                except getpass.GetPassWarning:
+                    raise ValueError(
+                        "this terminal cannot hide the token; pipe it in instead."
+                    ) from None
+        else:
+            token = sys.stdin.readline()
+        token = token.strip()
+        if not token:
+            raise ValueError("no access token was given.")
+        return token
 
     def _device_login(self, url: str) -> str:
         # The name tells the user's tokens apart in the website settings.
@@ -334,13 +329,9 @@ class CloudUI:
         if len(args.files) > 1 and (args.title or args.web):
             raise ValueError("--title and --web can only be used with one file.")
         cloud = VizCloud()
+        not_attempted = {"code": "NotAttempted", "message": "Not attempted."}
         results: list[dict[str, Any]] = [
-            {
-                "file": path,
-                "ok": False,
-                "error": {"code": "NotAttempted", "message": "Not attempted."},
-            }
-            for path in args.files
+            {"file": path, "ok": False, "error": not_attempted} for path in args.files
         ]
         for result in results:
             path = result["file"]
@@ -362,20 +353,11 @@ class CloudUI:
                 break
             del result["error"]
             self.console.info(f"Uploaded {path} as {trace.id} (private)")
-            if args.share and self._confirm_share(trace, result):
-                try:
-                    trace = cloud.update(trace.id, visibility="unlisted_link")
-                except VizCloudError as e:
-                    result["shareError"] = self._error_record(e)
-                    self.console.error(
-                        f"{path} was uploaded, but sharing it failed: {e}\n"
-                        f"Check whether it has a public link at {trace.view_url}; "
-                        "do not upload it again."
-                    )
+            if args.share:
+                trace = self._share(cloud, trace, result)
             result.update(ok=True, viewUrl=trace.view_url, shareUrl=trace.share_url)
             result["trace"] = trace.raw
             url = trace.share_url or trace.view_url
-            self.console.end_progress()
             if not args.json:
                 print(url, flush=True)
             if args.web:
@@ -388,23 +370,37 @@ class CloudUI:
     def _error_record(e: Exception) -> dict[str, str]:
         return {"code": getattr(e, "code", type(e).__name__), "message": str(e)}
 
-    def _confirm_share(self, trace: Trace, result: dict[str, Any]) -> bool:
+    def _share(self, cloud: VizCloud, trace: Trace, result: dict[str, Any]) -> Trace:
+        """Create the public link and return the changed trace.
+
+        If that fails or the user says no, `trace` is returned as it is.
+        """
         self.console.info(
             "Anyone with the link can see the function arguments, return values "
             "and print or logging events in the trace."
         )
-        if not trace.has_source_code or self.args.yes:
-            return True
-        warning = (
-            "This trace contains your source code, which anyone with the link could "
-            "read. (Upload with --strip-source to leave it out.)"
-        )
-        if not sys.stdin.isatty():
-            message = "Not shared: pass --yes to confirm."
-            result["shareError"] = {"code": "NotConfirmed", "message": message}
-            self.console.error(f"{message}\n{warning}")
-            return False
-        return self.console.confirm(f"{warning}\nCreate the public link?")
+        if trace.has_source_code and not self.args.yes:
+            warning = (
+                "This trace contains your source code, which anyone with the link "
+                "could read. (Upload with --strip-source to leave it out.)"
+            )
+            if not sys.stdin.isatty():
+                message = "Not shared: pass --yes to confirm."
+                result["shareError"] = {"code": "NotConfirmed", "message": message}
+                self.console.error(f"{message}\n{warning}")
+                return trace
+            if not self.console.confirm(f"{warning}\nCreate the public link?"):
+                return trace
+        try:
+            return cloud.update(trace.id, visibility="unlisted_link")
+        except VizCloudError as e:
+            result["shareError"] = self._error_record(e)
+            self.console.error(
+                f"{result['file']} was uploaded, but sharing it failed: {e}\n"
+                f"Check whether it has a public link at {trace.view_url}; "
+                "do not upload it again."
+            )
+            return trace
 
     def download(self) -> int:
         args = self.args

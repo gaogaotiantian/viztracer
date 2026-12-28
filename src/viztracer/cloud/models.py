@@ -98,7 +98,7 @@ class Trace:
                 visibility=record["visibility"],
                 has_source_code=record["hasSourceCode"],
                 is_scrubbed=record["isScrubbed"],
-                summary=record["summary"] or {},
+                summary=record["summary"],
                 view_url=f"{url}/t/{record['id']}",
                 share_url=record["shareUrl"],
                 compressed_bytes=record["compressedBytes"],
@@ -154,14 +154,11 @@ class Account:
     def _check_upload(self, raw_bytes: int, compressed_bytes: int) -> None:
         """Raise LimitError if an upload of this size would be refused."""
         usage = self.usage
+        stored_bytes = usage["usedBytes"] + compressed_bytes
         for limit, value, what in (
             ("maxRawBytes", raw_bytes, "The uncompressed trace"),
             ("maxCompressedBytes", compressed_bytes, "The compressed trace"),
-            (
-                "maxTotalBytes",
-                usage["usedBytes"] + compressed_bytes,
-                "The storage of the account",
-            ),
+            ("maxTotalBytes", stored_bytes, "The storage of the account"),
             ("maxStoredTraces", usage["traceCount"] + 1, "The number of stored traces"),
             ("maxUploadsPerDay", usage["dailyUploadsUsed"] + 1, "Today's upload count"),
         ):

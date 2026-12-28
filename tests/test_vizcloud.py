@@ -52,8 +52,8 @@ LIMITS = {
 SHARE_TOKEN = "s" * 22
 
 
-def make_report(version="2.0.0", home="/home/alice/proj/", **extra):
-    app = f"{home}app.py"
+def make_report(version="2.0.0", **extra):
+    app = "/home/alice/proj/app.py"
     name = f"main ({app}:4)"
     return {
         "traceEvents": [
@@ -135,10 +135,8 @@ class FakeService:
             def log_message(self, *args):
                 pass
 
-            def reply(self, status, body=None, headers=None, raw=None):
-                data = raw if raw is not None else b""
-                if body is not None:
-                    data = json.dumps(body).encode()
+            def reply(self, status, body=b"", headers=None):
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(status)
                 for key, value in (headers or {}).items():
                     self.send_header(key, value)
@@ -182,15 +180,10 @@ class FakeService:
                     self.close_connection = True
                     return None
                 if planned is not None:
-                    status, payload, headers = planned
-                    if isinstance(payload, bytes):
-                        return self.reply(status, raw=payload, headers=headers)
-                    return self.reply(status, payload, headers)
+                    return self.reply(*planned)
                 if path.startswith("/dl/"):
                     return self.download(path[4:])
-                if not path.startswith("/api/v1/"):
-                    return self.reply(404, raw=b"not found")
-                route = path[len("/api/v1") :]
+                route = path.removeprefix("/api/v1")
                 auth = self.headers.get("Authorization")
                 scopes = None
                 if auth is not None:
@@ -201,12 +194,11 @@ class FakeService:
                     return self.device(route, auth, json.loads(body))
                 if route == "/me":
                     return self.me(scopes)
-                m = re.fullmatch(r"/share/([^/]+)", route)
-                if m and self.command == "GET":
-                    return self.share(m.group(1))
+                if route.startswith("/share/") and self.command == "GET":
+                    return self.share(route.removeprefix("/share/"))
                 if scopes is None:
                     return self.error(401, "UNAUTHORIZED")
-                write = self.command not in ("GET",) and not route.endswith("/ticket")
+                write = self.command != "GET" and not route.endswith("/ticket")
                 if write and "traces:write" not in scopes:
                     return self.error(
                         403, "FORBIDDEN", {"requiredScope": "traces:write"}
@@ -223,12 +215,8 @@ class FakeService:
                     return self.error(400, "VALIDATION_ERROR")
                 if m.group(2) == "/ticket":
                     url = f"{service.url}/dl/{trace['id']}"
-                    return self.reply(
-                        200, {"viewUrl": "x", "downloadUrl": url, "expiresAt": 1}
-                    )
+                    return self.reply(200, {"downloadUrl": url})
                 if m.group(2) == "/share/rotate":
-                    if trace["visibility"] != "unlisted_link":
-                        return self.error(400, "VALIDATION_ERROR")
                     trace["shareUrl"] = f"{service.url}/s/{'n' * 22}"
                     return self.reply(200, {"shareUrl": trace["shareUrl"]})
                 if self.command == "GET":
@@ -238,15 +226,11 @@ class FakeService:
                     return self.reply(204)
                 if self.command == "PATCH":
                     change = json.loads(body)
-                    visibility = change.pop("visibility", trace["visibility"])
                     if change.pop("extendExpiry", False):
                         trace["expiresAt"] += 1000
-                    trace.update(change, visibility=visibility)
-                    trace["shareUrl"] = (
-                        f"{service.url}/s/{SHARE_TOKEN}"
-                        if visibility == "unlisted_link"
-                        else None
-                    )
+                    trace.update(change)
+                    if trace["visibility"] == "unlisted_link":
+                        trace["shareUrl"] = f"{service.url}/s/{SHARE_TOKEN}"
                     return self.reply(200, {"trace": trace})
                 return self.error(404, "NOT_FOUND")
 
@@ -266,14 +250,12 @@ class FakeService:
                             "interval": 5,
                         },
                     )
-                if body["deviceCode"] != "d" * 40:
-                    return self.reply(200, {"status": "invalid_grant"})
                 reply = service.device_replies.pop(0)
                 if reply == "RATE_LIMITED":
                     headers = {"Retry-After": "60"}
                     return self.error(429, reply, {"scope": "device:poll"}, headers)
                 if reply == "disconnect":
-                    return self.reply(502, raw=b"bad gateway")
+                    return self.reply(502, b"bad gateway")
                 if reply == "complete":
                     return self.reply(200, {"status": reply, "secret": RW_TOKEN})
                 return self.reply(200, {"status": reply})
@@ -282,13 +264,7 @@ class FakeService:
                 token = None
                 user = None
                 if scopes is not None:
-                    user = {
-                        "id": "u1",
-                        "name": "Alice",
-                        "email": "alice@example.com",
-                        "status": "active",
-                        "tier": "free",
-                    }
+                    user = {"name": "Alice", "email": "alice@example.com"}
                     token = {
                         "id": "tok_1",
                         "name": "My laptop",
@@ -310,6 +286,7 @@ class FakeService:
                 meta = json.loads(
                     base64.urlsafe_b64decode(meta + "=" * (-len(meta) % 4))
                 )
+                service.requests[-1]["meta"] = meta
                 n = len(service.traces) + 1
                 trace_id = service.add_trace(
                     n,
@@ -322,15 +299,7 @@ class FakeService:
                     compressedBytes=len(body),
                 )
                 service.files[trace_id] = body
-                self.reply(
-                    201,
-                    {
-                        "trace": service.traces[trace_id],
-                        "viewUrl": f"{service.url}/t/{trace_id}",
-                        "shareUrl": None,
-                        "anonDeleteToken": None,
-                    },
-                )
+                self.reply(201, {"trace": service.traces[trace_id]})
 
             def list(self, params):
                 items = sorted(service.traces.values(), key=lambda t: -t["createdAt"])
@@ -349,24 +318,14 @@ class FakeService:
 
             def share(self, token):
                 for trace in service.traces.values():
-                    if trace["shareUrl"] and trace["shareUrl"].endswith("/" + token):
+                    if trace["shareUrl"] == f"{service.url}/s/{token}":
                         url = f"{service.url}/dl/{trace['id']}"
                         public = {"id": trace["id"], "title": "../../evil"}
-                        return self.reply(
-                            200,
-                            {
-                                "trace": public,
-                                "viewUrl": "x",
-                                "downloadUrl": url,
-                                "expiresAt": 1,
-                            },
-                        )
+                        return self.reply(200, {"trace": public, "downloadUrl": url})
                 self.error(404, "NOT_FOUND")
 
             def download(self, trace_id):
-                if trace_id not in service.files:
-                    return self.reply(404, raw=b"gone")
-                self.reply(200, raw=service.files[trace_id])
+                self.reply(200, service.files[trace_id])
 
         return Handler
 
@@ -398,13 +357,11 @@ class CloudTestCase(CmdlineTmpl):
             f.write(gzip.compress(data) if name.endswith(".gz") else data)
         return path
 
-    def uploaded(self, index=-1):
-        request = [r for r in self.service.requests if r["path"] == "/api/v1/uploads"][
-            index
-        ]
-        meta = request["headers"]["x-trace-meta"]
-        meta = json.loads(base64.urlsafe_b64decode(meta + "=" * (-len(meta) % 4)))
-        return request, meta, json.loads(gzip.decompress(request["body"]))
+    def uploaded(self):
+        """The last upload: the request, its metadata and the report in it."""
+        request = [r for r in self.service.requests if "meta" in r][-1]
+        report = json.loads(gzip.decompress(request["body"]))
+        return request, request["meta"], report
 
     def cli(self, *argv, stdin="", tty=False):
         """Run the command in this process with controlled streams."""
@@ -808,13 +765,20 @@ class TestDownload(CloudTestCase):
         for name in ("a.json", "a.json.gz"):
             with self.assertRaisesRegex(TransportError, "before the end"):
                 self.cloud.download(self.trace_id, self.output(name))
-        self.service.fail = {}
         self.service.fail = {file: "stalled"}
         self.cloud = VizCloud(RW_TOKEN, self.service.url, timeout=0.5)
         with self.assertRaisesRegex(TransportError, "timed out"):
             self.cloud.download(self.trace_id, self.output("a.json"))
         self.service.stalled.set()
         self.assertEqual(os.listdir(self.tmp), [])
+
+        # Nor does a failed download replace a file.
+        path = self.write_report("a.json")
+        self.service.fail = {file: "truncated"}
+        with self.assertRaises(TransportError):
+            self.cloud.download(self.trace_id, path, overwrite=True)
+        self.assertEqual(json.loads(self.read(path)), make_report())
+        self.assertEqual(os.listdir(self.tmp), ["a.json"])
 
 
 class TestManage(CloudTestCase):

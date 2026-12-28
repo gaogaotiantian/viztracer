@@ -1,7 +1,10 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
+import base64
+import hashlib
 import http.client
+import io
 import json
 import urllib.error
 import urllib.parse
@@ -18,7 +21,7 @@ from .errors import (
     VizCloudError,
 )
 
-ProgressCallback = Callable[[str, int, "int | None"], None]
+ProgressCallback = Callable[[str, int, int | None], None]
 
 
 class ProgressReader:
@@ -103,12 +106,18 @@ class Transport:
         return self._send(request)
 
     def upload(
-        self, path: str, body: ProgressReader, headers: dict[str, str]
+        self, body: bytes, meta: dict[str, Any], progress: ProgressCallback | None
     ) -> dict[str, Any]:
-        request = self._api_request("PUT", path, auth=True)
-        request.data = body  # type: ignore[assignment]
-        for name, value in headers.items():
-            request.add_header(name, value)
+        """Send a gzipped trace that `meta` describes."""
+        request = self._api_request("PUT", "/uploads", auth=True)
+        request.data = ProgressReader(
+            io.BytesIO(body), "uploading", len(body), progress
+        )
+        encoded_meta = base64.urlsafe_b64encode(json.dumps(meta).encode())
+        request.add_header("Content-Type", "application/gzip")
+        request.add_header("Content-Length", str(len(body)))
+        request.add_header("X-Trace-Sha256", hashlib.sha256(body).hexdigest())
+        request.add_header("X-Trace-Meta", encoded_meta.rstrip(b"=").decode())
         return self._send(request, is_upload=True)
 
     def download(self, url: str, progress: ProgressCallback | None) -> DownloadStream:

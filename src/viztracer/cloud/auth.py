@@ -3,16 +3,15 @@
 
 """The service address, saved tokens, and signing in through the browser."""
 
-import contextlib
 import json
 import os
 import sys
-import tempfile
 import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from ..util import replace_file
 from .errors import APIError, AuthenticationError, TransportError, VizCloudError
 from .transport import Transport
 
@@ -21,24 +20,24 @@ DEFAULT_URL = "https://viztracer.dev"
 
 def default_url() -> str:
     """The service address: ``VIZTRACER_URL`` if set, else viztracer.dev."""
-    return normalize_url(os.environ.get("VIZTRACER_URL") or DEFAULT_URL)
+    return normalize_url(None)
 
 
-def normalize_url(url: str) -> str:
+def normalize_url(url: str | None) -> str:
     """Return `url` as ``scheme://host[:port]``, or raise ValueError.
 
-    Tokens are saved for, and sent to, the address this returns.
+    None stands for the default address, see `default_url`. Tokens are saved
+    for, and sent to, the address this returns.
     """
+    if url is None:
+        url = os.environ.get("VIZTRACER_URL") or DEFAULT_URL
     parts = urllib.parse.urlsplit(url.strip())
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError(f"{url!r} is not a valid address: use https://host.")
     if "@" in parts.netloc or parts.path.strip("/") or parts.query or parts.fragment:
         raise ValueError(f"{url!r} must be only an address, such as {DEFAULT_URL}.")
-    if parts.scheme == "http" and parts.hostname not in (
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    ):
+    is_local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if parts.scheme == "http" and not is_local:
         raise ValueError("Plain http is only allowed for localhost; use https.")
     host = parts.netloc.lower()
     port = 443 if parts.scheme == "https" else 80
@@ -73,23 +72,14 @@ class CredentialsFile:
         return data
 
     def write(self, data: dict[str, dict[str, Any]]) -> None:
-        folder = os.path.dirname(self.path)
-        os.makedirs(folder, mode=0o700, exist_ok=True)
-        # mkstemp makes the file readable by the user only, from the start.
-        fd, tmp = tempfile.mkstemp(dir=folder)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
-            os.replace(tmp, self.path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        with replace_file(self.path) as f:
+            f.write(json.dumps(data, indent=2).encode())
 
 
 def load_token(url: str | None = None) -> str | None:
     """The token saved for `url` (default: `default_url()`), or None."""
-    url = default_url() if url is None else normalize_url(url)
+    url = normalize_url(url)
     return CredentialsFile().read().get(url, {}).get("token")
 
 
@@ -98,7 +88,7 @@ def save_token(token: str, url: str | None = None) -> str:
 
     The token is not checked against the service; use `VizCloud(token).me()`.
     """
-    url = default_url() if url is None else normalize_url(url)
+    url = normalize_url(url)
     file = CredentialsFile()
     file.write({**file.read(), url: {"token": token}})
     return file.path
@@ -109,7 +99,7 @@ def delete_token(url: str | None = None) -> bool:
 
     The token itself stays valid until it is deleted in the website settings.
     """
-    url = default_url() if url is None else normalize_url(url)
+    url = normalize_url(url)
     file = CredentialsFile()
     data = file.read()
     if url not in data:

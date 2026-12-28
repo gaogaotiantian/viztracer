@@ -46,10 +46,10 @@ class PathAnonymizer:
         self._roots: dict[str, str] = {}
         self._counts: dict[str, int] = {}
         self._names: dict[str, str] = {}
-        in_names = (self._split_name(name)[1][-1:] for name in names)
-        self._project = self._find_project(
-            {*paths, *(p for ps in in_names for p in ps)}
-        )
+        paths = set(paths)
+        for name in set(names):
+            paths.update(self._split_name(name)[1][-1:])
+        self._project = self._find_project(paths)
         if self._project:
             self._replace(self._project, "project", len(self._project))
 
@@ -70,12 +70,12 @@ class PathAnonymizer:
             ("project", project),
             ("site-packages", packages),
             ("python", stdlib),
+            ("~", home),
+            ("share", share),
         ):
             if length >= required:
                 return self._replace(path, kind, length)
-        if home:
-            return self._replace(path, "~", home)
-        return self._replace(path, "share", share) if share else path
+        return path
 
     def rewrite_name(self, name: str) -> str:
         """Rewrite the paths in `func (path:line)`; other names stay as is."""

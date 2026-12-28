@@ -5,6 +5,7 @@ import gzip
 import json
 import re
 import zlib
+from functools import cached_property
 from typing import Any
 
 from .errors import UnsupportedTraceError
@@ -39,8 +40,6 @@ class Report:
         file_info = metadata.get("viztracer_file_info") or {}
         self.files: dict[str, Any] = file_info.get("files") or {}
         self.functions: dict[str, Any] = file_info.get("functions") or {}
-        self._raw: bytes | None = None
-        self._compressed: bytes | None = None
 
     @classmethod
     def read(cls, path: str) -> "Report":
@@ -54,8 +53,9 @@ class Report:
         except (gzip.BadGzipFile, EOFError, zlib.error, ValueError) as e:
             raise UnsupportedTraceError(f"This is not a JSON report: {e}") from None
         report = cls(data)
-        report._raw = raw
-        report._compressed = content if is_gzip else None
+        report.raw = raw
+        if is_gzip:
+            report.compressed = content
         return report
 
     @staticmethod
@@ -67,15 +67,13 @@ class Report:
             raise ValueError("an object has the same key twice")
         return result
 
+    @cached_property
     def raw(self) -> bytes:
-        if self._raw is None:
-            self._raw = json.dumps(self.data, separators=(",", ":")).encode()
-        return self._raw
+        return json.dumps(self.data, separators=(",", ":")).encode()
 
+    @cached_property
     def compressed(self) -> bytes:
-        if self._compressed is None:
-            self._compressed = gzip.compress(self.raw(), compresslevel=6)
-        return self._compressed
+        return gzip.compress(self.raw, compresslevel=6)
 
     def summary(self) -> dict[str, Any]:
         """The numbers the website shows for a trace."""
