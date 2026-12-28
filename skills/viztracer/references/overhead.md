@@ -231,9 +231,9 @@ on the few functions that matter, or a smaller input.
 
 | Question | Options | Distortion to read for |
 | --- | --- | --- |
-| Which of my functions is slow? | `--include_files <your package>` | Library time moves into your callers' self time |
+| Which of my functions is slow? | `--include_files <script> <your package>`, single-threaded code only | Library time moves into your callers' self time; calls under threads, tasks, pytest or library callbacks vanish |
 | Is a C call (`json.dumps`, `re.match`) slow? | Default | `--ignore_c_function` moves C time into the caller |
-| How often is my function called? | `--include_files` on its file | Counts for included code are exact; library calls are not shown |
+| How often is my function called? | Default, or `--include_files` if every caller is in the listed files | Counts are exact only for calls whose whole stack is included |
 | Where does the library spend time? | Default, `--exclude_files` for noisy parts | Hooks inflate the small calls; confirm with the plain run |
 | How much does a fix save? | Uninstrumented timing, same options and input | Trace diffs overstate gains that remove calls |
 

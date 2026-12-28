@@ -156,9 +156,11 @@ Slices describe elapsed wall time, not which thread held the GIL or ran on a
 CPU. A long wait call or overlapping elapsed intervals alone does not establish
 lock ownership, concurrent CPU execution, a race, or a deadlock. Instrument
 lock ownership and handoffs with thread-scoped instants; compare them with the
-wait slice. Python's implicit `with lock:` did not expose the contended
-acquisition as a long C slice in the tested workload, whereas an explicit
-`lock.acquire()` did. Different Python versions and C implementations can
+wait slice. A contended `with lock:` fires no call event, so its wait shows
+only as the caller's own time; an explicit `lock.acquire()` appears as a C
+slice. So a slow call that is all its own time, with no slow child, is
+usually waiting where the trace shows no call: a `with lock:`, the GIL held by
+another thread's C call, or garbage collection (record with `--log_gc`). Different Python versions and C implementations can
 show different names; inspect names rather than relying on a fixed list. Run
 [timeline_waits.sql](../scripts/timeline_waits.sql) for candidate calls and
 [timeline_gaps.sql](../scripts/timeline_gaps.sql) for unrecorded gaps. Waiting

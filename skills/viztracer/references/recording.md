@@ -14,11 +14,12 @@ viztracer -o trace.json -c "import mypkg; mypkg.main()"
 Translate `python script.py ...` by dropping `python`. Put `--` before the
 script and its arguments, or after the module name and before its arguments.
 Otherwise VizTracer can consume the target's flags (including `-o`). This is
-especially important for options taking lists.
+especially important for options taking lists. Flags take no value
+(`--log_gc`, not `--log_gc=true`), and `--quiet` has no short form.
 
-First choices: `--include_files PATH`, `--max_stack_depth N`,
-`--ignore_c_function`, `--log_func_args`, and `--log_async`. Choose them for
-the question, not by default. Check trace health after recording. For costs and
+First choices: `--ignore_c_function`, `--max_stack_depth N`,
+`--log_func_args`, and `--log_async`. Choose them for the question, not by
+default. Check trace health after recording. For costs and
 measurement see [overhead](overhead.md#cost-of-each-option); for using these
 events to understand behavior see [debugging](../workflows/debug.md).
 
@@ -26,8 +27,8 @@ events to understand behavior see [debugging](../workflows/debug.md).
 
 | Option | Effect and when to use |
 | --- | --- |
-| `--include_files PATH ...` | Record only code in the named files/directories; focus on your project. |
-| `--exclude_files PATH ...` | Exclude named files/directories; drop known noise. Cannot be combined with include. |
+| `--include_files PATH ...` | Record a call only if it and every traced caller are in the named files/directories, so include the entry script. Calls in worker threads, asyncio tasks, pytest tests and library callbacks are dropped, because their stacks start in other files. |
+| `--exclude_files PATH ...` | Drop the named files/directories and everything they call, including callbacks into your code. Cannot be combined with include. |
 | `--max_stack_depth N` | Keep only the top N stack levels from tracing start; use to limit deep call trees. The entry module consumes a level. |
 | `--ignore_c_function` | Drop C/builtin calls (e.g. `builtins.len`); their time remains in the parent. |
 | `--ignore_frozen` | Drop frozen functions such as import machinery. |
@@ -35,10 +36,13 @@ events to understand behavior see [debugging](../workflows/debug.md).
 | `--log_sparse` | Record individual calls decorated with `@log_sparse`; see selection below. |
 | `--log_only` | Record calls inside `@log_only` functions; see selection below. |
 
-Example with two paths: `viztracer --include_files pkg/ app.py -- script.py`.
+Example with two paths: `viztracer --include_files pkg/ app.py -- app.py`.
 List options consume words until the next option or `--`; always use the
 separator. Filters affect evidence: a missing slice does not mean the call
-never happened. Filters shrink the trace, not the run: only
+never happened. On threaded, async or pytest code a file filter can leave
+only the main thread's entry frames; shrink those traces with
+`--max_stack_depth`, `--min_duration` or a smaller input instead. Filters
+shrink the trace, not the run: only
 `--ignore_c_function` (on 3.12+) and `--log_sparse` remove hook cost. See
 [filter costs](overhead.md#filters-reduce-size-not-overhead).
 
@@ -93,6 +97,10 @@ if tracer is not None:
     tracer.log_var("queue-size", queue_size)
 ```
 
+A tracer started mid-run with `start()` (or the context manager) also records
+threads that are already running on Python 3.12+; on 3.11 it records only the
+calling thread and threads started later.
+
 `log_event` adds a named duration; `log_instant` adds an instant with optional
 arguments and thread (`t`), process (`p`), or global (`g`) scope. `log_var`
 records numbers as counters and other values as instants (using objprint).
@@ -145,7 +153,10 @@ child tracing. When using the Python API, explicitly set
   Memory is allocated as events are written, so a large buffer costs nothing
   until it fills. On overflow the oldest entries are lost. Check
   `json_metadata.viztracer_overflow`, especially with `--quiet`, which hides
-  the warning. Increase capacity or narrow the trace and record again.
+  the warning. Each call takes about 150 bytes of JSON: 2M calls make a
+  300 MB trace that loads in seconds, while 10M make one too large to query
+  comfortably. Rather than raising the capacity past 2-3M, narrow the trace
+  and record again.
 - `--pid_suffix` appends a PID; `--output_dir DIR` directs output there.
   `--unique_output_file` (`-u`) generates a unique filename; it is mutually
   exclusive with `-o`. Both PID suffixes and unique names can be used with an

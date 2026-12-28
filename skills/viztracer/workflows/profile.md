@@ -50,8 +50,9 @@ For `python -m pkg <args>` use `-m pkg -- <args>`. See
 
 - JSON only (`.json` or `.json.gz`). Never HTML, never `.cvf`.
 - The file is large for long runs. If the run takes many seconds, narrow the
-  trace first: `--include_files <project dir>` to drop library noise, or
-  `--min_duration 1ms` to drop tiny calls. Narrowing shrinks the file, not
+  trace first: `--include_files <entry script> <project dir>` to drop library
+  noise in single-threaded code (in threaded, async or pytest code it drops
+  the workers' calls too), or `--min_duration 1ms` to drop tiny calls. Narrowing shrinks the file, not
   the overhead: dropped calls still pay their hook, so the traced run stays
   slower than the plain one
   ([overhead.md](../references/overhead.md#filters-reduce-size-not-overhead)).

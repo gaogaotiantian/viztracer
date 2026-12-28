@@ -41,6 +41,24 @@ def test_filters_change_recorded_slices(
     assert not (absent & names)
 
 
+def test_file_filter_drops_calls_whose_stack_starts_elsewhere(
+    viztracer, query, tmp_path
+):
+    # A worker thread's stack starts in threading.py, so --include_files on
+    # the script drops the worker's call to a function defined in the script.
+    workload = WORKLOADS / "options_threads.py"
+    trace = record(
+        viztracer, tmp_path / "trace.json", workload, "--include_files", str(workload)
+    )
+    sql = (
+        "SELECT t.name AS thread, COUNT(*) AS calls FROM slice s "
+        "JOIN thread_track tt ON s.track_id = tt.id JOIN thread t USING (utid) "
+        "WHERE s.name GLOB 'work (*' GROUP BY t.name;"
+    )
+    rows = csv.DictReader(io.StringIO(query(trace=trace, sql=sql)))
+    assert {row["thread"]: row["calls"] for row in rows} == {"MainThread": "1"}
+
+
 def test_list_option_and_separator(viztracer, tmp_path):
     record(
         viztracer,
