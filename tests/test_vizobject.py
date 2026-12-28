@@ -1,7 +1,6 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
-from viztracer import VizTracer
 from viztracer.vizobject import VizObject
 
 from .base_tmpl import BaseTmpl
@@ -93,14 +92,10 @@ class TestVizObject(BaseTmpl):
             change_invalid()
 
     def test_buffer_wrap(self):
-        tracer = VizTracer(tracer_entries=10, verbose=0)
-        tracer.start()
-        a = VizObject(tracer, "my variable")
-        for i in range(15):
-            a.hello = i
-        tracer.stop()
-        tracer.parse()
-        tracer.save()
+        with self.trace(tracer_entries=10) as tracer:
+            a = VizObject(tracer, "my variable")
+            for i in range(15):
+                a.hello = i
         self.assertEventNumber(tracer.data, 10)
 
     def test_notracer(self):

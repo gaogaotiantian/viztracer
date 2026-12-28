@@ -242,13 +242,9 @@ class TestSubprocess(CmdlineTmpl):
 
     def test_subprocess_shell_true(self):
         script = textwrap.dedent("""
-            import os
             import subprocess
             import sys
-            with open(os.path.join(os.path.dirname(__file__), "sub.py"), "w") as f:
-                f.write("print('hello')")
-            path = os.path.join(os.path.dirname(__file__), "sub.py")
-            print(subprocess.call(f"{sys.executable} {path}", shell=True))
+            print(subprocess.call(f"{sys.executable} {sys.argv[1]}", shell=True))
         """)
 
         def check_func(data):
@@ -259,8 +255,10 @@ class TestSubprocess(CmdlineTmpl):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = os.path.join(tmpdir, "result.json")
+            sub_path = os.path.join(tmpdir, "sub.py")
+            self.build_script("print('hello')", sub_path)
             self.template(
-                ["viztracer", "-o", output_path, "cmdline_test.py"],
+                ["viztracer", "-o", output_path, "cmdline_test.py", sub_path],
                 expected_output_file=output_path,
                 script=script,
                 expected_stdout=".*hello.*",

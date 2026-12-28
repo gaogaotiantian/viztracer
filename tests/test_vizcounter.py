@@ -1,7 +1,6 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
-from viztracer import VizTracer
 from viztracer.vizcounter import VizCounter
 
 from .base_tmpl import BaseTmpl
@@ -31,16 +30,12 @@ class TestCounterClass(BaseTmpl):
                 counter.c = []
 
     def test_inherit(self):
-        tracer = VizTracer(verbose=0)
-        tracer.start()
-        a = Hello(tracer, "name")
-        a.b = 1
-        a.c = 2
-        a.d = 3
-        a.log()
-        tracer.stop()
-        tracer.parse()
-        tracer.save()
+        with self.trace() as tracer:
+            a = Hello(tracer, "name")
+            a.b = 1
+            a.c = 2
+            a.d = 3
+            a.log()
         self.assertEventNumber(tracer.data, 2)
 
     def test_notracer(self):
