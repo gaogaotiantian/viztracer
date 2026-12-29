@@ -2,7 +2,7 @@
 
 [![build](https://github.com/gaogaotiantian/viztracer/workflows/build/badge.svg)](https://github.com/gaogaotiantian/viztracer/actions?query=workflow%3Abuild)  [![ruff](https://github.com/gaogaotiantian/viztracer/workflows/lint/badge.svg)](https://github.com/gaogaotiantian/viztracer/actions?query=workflow%3ALint)  [![readthedocs](https://img.shields.io/readthedocs/viztracer)](https://viztracer.readthedocs.io/en/stable/)  [![coverage](https://img.shields.io/codecov/c/github/gaogaotiantian/viztracer)](https://codecov.io/gh/gaogaotiantian/viztracer)  [![pypi](https://img.shields.io/pypi/v/viztracer.svg)](https://pypi.org/project/viztracer/)  [![support-version](https://img.shields.io/pypi/pyversions/viztracer)](https://img.shields.io/pypi/pyversions/viztracer)  [![license](https://img.shields.io/github/license/gaogaotiantian/viztracer)](https://github.com/gaogaotiantian/viztracer/blob/master/LICENSE)  [![commit](https://img.shields.io/github/last-commit/gaogaotiantian/viztracer)](https://github.com/gaogaotiantian/viztracer/commits/master)  [![sponsor](https://img.shields.io/badge/%E2%9D%A4-Sponsor%20me-%23c96198?style=flat&logo=GitHub)](https://github.com/sponsors/gaogaotiantian)
 
-VizTracer is a low-overhead logging/debugging/profiling tool that can trace and visualize your python code execution.
+VizTracer is a low-overhead logging/debugging/profiling tool that can trace and visualize your Python code execution.
 
 The front-end UI is powered by [Perfetto](https://perfetto.dev/). **Use "AWSD" to zoom/navigate**.
 More help can be found in "Support - Controls".
@@ -13,10 +13,12 @@ More help can be found in "Support - Controls".
 ## Highlights
 
 * Detailed function entry/exit information on timeline with source code
-* Super easy to use, no source code change for most features, no package dependency
+* Super easy to use, no source code change for most features
 * Low overhead, probably the fastest tracer in the market
 * Supports threading, multiprocessing, subprocess, async and PyTorch
 * Powerful front-end, able to render GB-level trace smoothly
+* Query traces with SQL using `vizquery`
+* Share traces with a link on [viztracer.dev](https://viztracer.dev) using `vizcloud`
 * Works on Linux/MacOS/Windows
 
 ## Install
@@ -157,6 +159,33 @@ with VizTracer(log_torch=True) as tracer:
 viztracer --log_torch your_model.py
 ```
 
+## Query and Share
+
+### Query Traces with SQL
+
+`vizquery` runs SQL on a trace file, which is handy for scripts and AI agents.
+
+```sh
+vizquery query result.json "SELECT name, dur FROM slice ORDER BY dur DESC LIMIT 10"
+```
+
+Refer to [vizquery docs](https://viztracer.readthedocs.io/en/stable/vizquery.html) for details
+
+### Share Traces on viztracer.dev
+
+`vizcloud` uploads traces to [viztracer.dev](https://viztracer.dev), where you can open them in the browser and share them with a link.
+
+```sh
+# Sign in through the browser
+vizcloud auth login
+# Leave out the source code and anonymize paths, then get a public link
+vizcloud upload result.json --scrub --share
+```
+
+Scrubbing does not remove recorded values like arguments and logs, so review a trace before sharing it.
+
+Refer to [vizcloud docs](https://viztracer.readthedocs.io/en/stable/vizcloud.html) for details
+
 ## Advanced Usage
 
 ### Trace Filter
@@ -165,8 +194,7 @@ VizTracer can filter out the data you don't want to reduce overhead and keep inf
 
 * [Min Duration](https://viztracer.readthedocs.io/en/stable/filter.html#min-duration)
 * [Max Stack Depth](https://viztracer.readthedocs.io/en/stable/filter.html#max-stack-depth)
-* [Include Files](https://viztracer.readthedocs.io/en/stable/filter.html#include-files)
-* [Exclude Files](https://viztracer.readthedocs.io/en/stable/filter.html#exclude-files)
+* [Include and Exclude Files](https://viztracer.readthedocs.io/en/stable/filter.html#include-and-exclude-files)
 * [Ignore C Function](https://viztracer.readthedocs.io/en/stable/filter.html#ignore-c-function)
 * [Sparse Log](https://viztracer.readthedocs.io/en/stable/filter.html#log-sparse)
 
@@ -195,11 +223,11 @@ VizTracer supports inserting custom events while the program is running. This wo
 
 ### Multi Thread Support
 
-For Python3.12+, VizTracer supports Python-level multi-thread tracing without the need to do any modification to your code.
+For Python 3.12+, VizTracer supports Python-level multi-thread tracing without the need to do any modification to your code.
 
-For versions before 3.12, VizTracer supports python native ```threading``` module. Just start ```VizTracer``` before you create threads and it will just work.
+For Python 3.11, VizTracer supports Python native ```threading``` module. Just start ```VizTracer``` before you create threads and it will just work.
 
-For other multi-thread scenarios, you can use ``enable_thread_tracing()`` to notice VizTracer about the thread to trace it.
+For other multi-thread scenarios, you can call ``enable_thread_tracing()`` in the thread to notify VizTracer to trace it.
 
 [![example_img](https://github.com/gaogaotiantian/viztracer/blob/master/img/multithread_example.png)](https://github.com/gaogaotiantian/viztracer/blob/master/img/multithread_example.png)
 
@@ -232,26 +260,9 @@ Perfetto supports native flamegraph, just select slices on the UI and choose "Sl
 
 ### Remote attach
 
-VizTracer supports remote attach to an arbitrary Python process to trace it, as long as viztracer is importable
+On Linux, VizTracer supports remote attach to an arbitrary Python process to trace it, as long as viztracer is importable.
 
 Refer to [remote attach docs](https://viztracer.readthedocs.io/en/stable/remote_attach.html)
-
-### Upload and Share Traces
-
-`vizcloud` stores traces on [viztracer.dev](https://viztracer.dev), where you can open them in the browser and share them with a link.
-
-```sh
-# Sign in through the browser
-vizcloud auth login
-vizcloud upload result.json
-# Leave out the source code and anonymize paths, then get a public link
-vizcloud upload result.json --scrub --share
-vizcloud download <trace id or link>
-```
-
-The same can be done from Python with `viztracer.cloud.VizCloud`.
-
-Refer to [vizcloud docs](https://viztracer.readthedocs.io/en/stable/vizcloud.html)
 
 ## Performance
 
@@ -299,10 +310,10 @@ For full documentation, please see [https://viztracer.readthedocs.io/en/stable](
 
 ## Bugs/Requests
 
-Please send bug reports and feature requests through [github issue tracker](https://github.com/gaogaotiantian/viztracer/issues). VizTracer is currently under development now and it's open to any constructive suggestions.
+Please send bug reports and feature requests through [github issue tracker](https://github.com/gaogaotiantian/viztracer/issues). VizTracer is under active development and open to any constructive suggestions.
 
 ## License
 
-Copyright 2020-2025 Tian Gao.
+Copyright 2020-2026 Tian Gao.
 
-Distributed under the terms of the  [Apache 2.0 license](https://github.com/gaogaotiantian/viztracer/blob/master/LICENSE).
+Distributed under the terms of the [Apache 2.0 license](https://github.com/gaogaotiantian/viztracer/blob/master/LICENSE).
