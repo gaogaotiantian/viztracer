@@ -13,7 +13,7 @@ Or with conda:
 
     conda install conda-forge::viztracer
 
-This installs the ``viztracer``, ``vizviewer`` and ``vizquery`` commands.
+This installs the ``viztracer``, ``vizviewer``, ``vizquery`` and ``vizcloud`` commands.
 ``python -m viztracer`` is the same as ``viztracer``.
 
 To trace a program, install VizTracer in the environment that runs the program.

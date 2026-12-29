@@ -17,9 +17,9 @@ and the plugin can add its own events to the trace.
         def message(self, m_type, payload):
             if m_type == "event":
                 if payload["when"] == "pre-start":
-                    self.start_recording()
+                    ...  # start collecting your data
                 elif payload["when"] == "post-stop":
-                    self.stop_recording()
+                    ...  # stop collecting
                 elif payload["when"] == "pre-save":
                     return {"action": "handle_data", "handler": self.add_data}
             elif m_type == "command":
@@ -29,6 +29,7 @@ and the plugin can add its own events to the trace.
             return {}
 
         def add_data(self, data):
+            # my_events is the list of events you collected
             data["traceEvents"].extend(self.my_events)
 
 .. py:class:: VizPluginBase()
@@ -109,5 +110,5 @@ in the module that users name, and return the plugin object from it.
 .. code-block:: python
 
     def get_vizplugin(arg):
-        options = parse(arg.split()[1:])
-        return MyPlugin(options)
+        options = arg.split()[1:]
+        return MyPlugin()

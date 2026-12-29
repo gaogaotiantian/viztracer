@@ -4,7 +4,7 @@ Remote Attach
 You can trace a process that is already running, without restarting it. The process runs at full speed
 until you attach.
 
-**Remote attach only works on Linux.** On Python 3.11, the threads that started before you attach are not traced.
+**Remote attach only works on Linux.** On Python 3.11, the threads other than the main thread that started before you attach are not traced.
 
 There are two ways:
 

@@ -6,6 +6,7 @@ Decorator
     from viztracer import ignore_function, log_only, log_sparse, trace_and_save
 
 All of them work with and without parentheses: ``@log_sparse`` and ``@log_sparse(dynamic_tracer_check=True)``.
+They are for normal functions, not for ``async`` functions or generators.
 
 .. py:decorator:: ignore_function(tracer=None)
 

@@ -13,8 +13,9 @@ viztracer
 
 ``python -m viztracer`` is the same command.
 
-* Options go before the script. Everything after the script goes to the script.
-* ``--`` ends the options. It's required after an option that takes a list, marked with ``...`` below.
+* Options go before the script. Without ``--``, an argument after the script that is also a ``viztracer`` option
+  is taken by ``viztracer``, so use ``--`` when your script has options of the same name.
+* ``--`` ends the options. It's also required after an option that takes a list, marked with ``...`` below.
 * The trace is written when the program exits, also when it exits with an exception or ``sys.exit()``.
 * The exit code is the one of your program. It's ``1`` if the program succeeded but the trace can't be saved.
 * If the output file can't be written, ``viztracer`` fails before it runs the program.
@@ -78,7 +79,7 @@ Most options are also arguments of :py:class:`VizTracer` with the same name.
     * - ``--ignore_c_function``
       - Don't record C functions.
     * - ``--ignore_frozen``
-      - Don't record the functions without a source file, like the import machinery.
+      - Don't record the functions of frozen modules, like the import machinery.
     * - ``--log_sparse``
       - Only record the functions decorated with ``@log_sparse``.
     * - ``--log_only``
@@ -86,7 +87,7 @@ Most options are also arguments of :py:class:`VizTracer` with the same name.
     * - ``--ignore_multiprocess``
       - Don't trace child processes. See :doc:`concurrency`.
     * - ``--log_async``
-      - Show every ``asyncio`` task as its own thread.
+      - Show every ``asyncio`` or ``trio`` task as its own thread.
     * - ``--report_endpoint <host:port>``
       - Send the trace to a report server instead of writing a file. See :ref:`report_server`.
 
@@ -99,9 +100,9 @@ Most options are also arguments of :py:class:`VizTracer` with the same name.
     * - Option
       - Description
     * - ``--log_func_args``
-      - Log the arguments of every function. Slow.
+      - Log the arguments of every Python function. Slow.
     * - ``--log_func_retval``
-      - Log the return value of every function.
+      - Log the return value of every Python function.
     * - ``--log_func_with_objprint``
       - Use ``objprint`` instead of ``repr`` for the two options above.
     * - ``--log_print``
@@ -140,7 +141,7 @@ Most options are also arguments of :py:class:`VizTracer` with the same name.
     * - Option
       - Description
     * - ``--combine <file>...``
-      - Merge traces into one.
+      - Merge traces into one. Takes ``.json`` files only.
     * - ``--align_combine <file>...``
       - Merge traces and make them start at the same time.
     * - ``--compress <file>``
@@ -168,7 +169,7 @@ Most options are also arguments of :py:class:`VizTracer` with the same name.
     * - Option
       - Description
     * - ``--attach <pid>``
-      - Trace a running process. Takes the options under "Output" and "What to record".
+      - Trace a running process. Takes ``-o`` and the options under "What to record".
     * - ``--attach_installed <pid>``
       - Trace a running process that called ``tracer.install()``.
     * - ``-t <seconds>``

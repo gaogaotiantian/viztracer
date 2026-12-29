@@ -19,7 +19,7 @@ in the buffer, or to reduce the overhead.
     * - `Ignore C Function`_
       - only Python functions
     * - `Ignore Non File`_
-      - only functions that have a source file
+      - everything but the functions of frozen modules
     * - `Ignore Function`_
       - everything but the functions you mark
     * - `Log Sparse`_
@@ -111,7 +111,7 @@ and they are called a lot, so this often makes the trace much smaller and the ov
 Ignore Non File
 ---------------
 
-Don't record the functions without a source file, which is mostly the import machinery (``<frozen importlib._bootstrap>``).
+Don't record the functions of frozen modules, which is mostly the import machinery (``<frozen importlib._bootstrap>``).
 
 .. code-block::
 

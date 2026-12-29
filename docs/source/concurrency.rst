@@ -24,7 +24,7 @@ asyncio
 -------
 
 ``asyncio`` code is traced like any other code, but all the tasks run in one thread, so their calls
-are mixed together in the trace. ``--log_async`` shows every task as its own "thread" instead.
+are mixed together in the trace. ``--log_async`` shows every task as its own "thread" instead. It works for ``trio`` tasks too.
 
 .. code-block::
 

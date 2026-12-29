@@ -74,6 +74,8 @@ Inline tracing only traces the current process by default, see :doc:`concurrency
 Jupyter
 -------
 
+This needs ``ipywidgets`` (``pip install ipywidgets``).
+
 .. code-block:: python
 
     %load_ext viztracer
@@ -212,6 +214,7 @@ Combine Reports
 
 ``--combine`` merges traces into one, for example the traces of different processes.
 Timestamps of traces from the same machine line up without any extra work.
+Both options take ``.json`` files only, so ``gunzip`` a ``.json.gz`` first.
 
 .. code-block::
 

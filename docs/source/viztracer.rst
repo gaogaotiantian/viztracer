@@ -60,7 +60,7 @@ VizTracer
           - ``bool``. Don't record C functions.
         * - ``ignore_frozen``
           - ``False``
-          - ``bool``. Don't record the functions without a source file, like the import machinery.
+          - ``bool``. Don't record the functions of frozen modules, like the import machinery.
         * - ``log_sparse``
           - ``False``
           - ``bool``. Only record the functions decorated with :py:func:`log_sparse`.
@@ -69,10 +69,10 @@ VizTracer
           - ``bool``. Only record the functions decorated with :py:func:`log_only` and what they call. Can't be used with ``log_sparse``.
         * - ``log_func_args``
           - ``False``
-          - ``bool``. Log the arguments of every function. Slow.
+          - ``bool``. Log the arguments of every Python function. Slow.
         * - ``log_func_retval``
           - ``False``
-          - ``bool``. Log the return value of every function.
+          - ``bool``. Log the return value of every Python function.
         * - ``log_func_repr``
           - ``None``
           - ``Callable[[Any], str]``. Used instead of ``repr`` for ``log_func_args`` and ``log_func_retval``. Not on the command line.
@@ -87,7 +87,7 @@ VizTracer
           - ``bool``. Log garbage collections.
         * - ``log_async``
           - ``False``
-          - ``bool``. Show every ``asyncio`` task as its own thread.
+          - ``bool``. Show every ``asyncio`` or ``trio`` task as its own thread.
         * - ``log_torch``
           - ``False``
           - ``bool``. Log PyTorch native calls and GPU events. Needs ``torch``.
@@ -119,7 +119,7 @@ VizTracer
           - ``Sequence[VizPluginBase | str]``. The plugins to use, see :doc:`plugins`.
 
     The arguments are also attributes of the same name. Except ``tracer_entries``, you can change them
-    while the tracer is stopped. Changing them while tracing raises ``RuntimeError``.
+    while the tracer is stopped. Changing what to record while tracing raises ``RuntimeError``.
 
     ``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``, ``--log_exception``,
     ``--magic_comment`` and ``--log_exit`` only exist on the command line.
@@ -134,7 +134,7 @@ VizTracer
 
         Stop tracing. The collected events are kept, and :py:meth:`start` continues to add to them.
 
-        The functions that have not returned yet are not in the trace. Pass ``stop_option="flush_as_finish"``
+        The functions that have not returned yet are recorded without an end. Pass ``stop_option="flush_as_finish"``
         to record them as if they returned now.
 
     .. py:method:: save(output_file=None, file_info=None)
@@ -175,8 +175,8 @@ VizTracer
         call it for you.
 
         If it's called on the main thread and ``SIGTERM`` has the default action, the trace is also saved on ``SIGTERM``.
-        The process is then terminated by the signal like it is without VizTracer, so ``finally`` blocks and
-        ``atexit`` callbacks don't run. A ``SIGTERM`` handler of your own is never replaced.
+        The process is then terminated by the signal like it is without VizTracer, so ``atexit`` callbacks
+        don't run. A ``SIGTERM`` handler of your own is never replaced.
 
     .. py:method:: install()
 
@@ -278,7 +278,7 @@ VizTracer
 
     .. py:method:: get_base_time()
 
-        Return the Unix time, in ``ns``, at timestamp 0 of the tracer. Add it to a timestamp to get the wall clock time.
+        Return the Unix time, in ``ns``, at timestamp 0 of the tracer. ``get_base_time() + getts() * 1000`` is the wall clock time in ``ns``.
 
     .. py:method:: set_sync_marker()
 
