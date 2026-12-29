@@ -12,150 +12,110 @@ metadata:
 <!-- The Reporting section is adapted from the Perfetto Agent Skill (Apache-2.0),
 google/perfetto at c08bce1177386ac10290c1715df522d2528f3000. See NOTICE.md. -->
 
-`viztracer` records every Python call (and C call) a run makes, on every
-thread, process and asyncio task, with timestamps on one clock, into a JSON
-trace file. `vizquery` runs SQL over that file. Analysis powered by Perfetto
-Trace Processor.
+`viztracer` records every Python and C call of a run, on every thread and
+process, on one clock, into a JSON trace. `vizquery` runs SQL over it.
 
-## When to use it
+If the code or one quick check (a timer, a print, a test) answers the question
+with confidence, do that and stop. Otherwise pick a workflow:
+[confirm](workflows/confirm.md) one theory with a small trace;
+[debug](workflows/debug.md) paths, threads, processes, tasks or a hang;
+[profile](workflows/profile.md) an unclear slowdown;
+[share](workflows/share.md) a bug seen only elsewhere;
+[compare](workflows/compare.md) before and after a change.
+Not for native code, memory, GPU or non-Python traces.
 
-If reading the code, or one quick check (a timer, a print, a single test),
-answers the question with confidence, do that and stop. Don't trace for its
-own sake. Reach for VizTracer when:
+## Setup
 
-- **You have a theory and want one measurement that could prove it wrong.**
-  Trace only the region it is about: [workflows/confirm.md](workflows/confirm.md).
-- **The code doesn't tell you what happened at runtime**: which path led to a
-  call, an error or a wrong result; what threads, processes or tasks were doing,
-  and who waited on whom; where a hang stopped. [workflows/debug.md](workflows/debug.md)
-- **Something is slow and the cause isn't clear**: [workflows/profile.md](workflows/profile.md).
-- **The issue happens somewhere else** (CI, another machine or Python, the
-  user's environment, only now and then): record there, analyze here.
-  [workflows/share.md](workflows/share.md)
-- **A run or a fix has to be shown**, to the user, a reviewer or yourself:
-  before/after traces with their numbers. [workflows/compare.md](workflows/compare.md)
+`vizquery --version` works offline. If `vizquery` is missing:
+`pip install -U "viztracer>=2.0.0"`, or `uvx --from "viztracer>=2.0.0"
+vizquery ...`. If it runs, use it whatever version it reports. The first query
+downloads the trace processor (network and curl). If that fails, say why,
+don't guess numbers, and offer the human `vizviewer trace.json`.
 
-Not for native (C/C++) profiling, memory leaks or allocation growth, GPU
-work, or non-Python traces. Say that another tool fits better.
+## Record
 
-## How to use VizTracer
+`viztracer [options] -o trace.json -- script.py <args>`, or
+`-m pkg -- <args>`: drop `python`, options go before `--`. `trace.json.gz`
+works too; nothing else can be queried. Child processes (fork, spawn,
+`subprocess`) are traced by default. Pick options by question:
 
-### Setup check
+| Need | Option |
+| --- | --- |
+| asyncio tasks on their own tracks | `--log_async` |
+| arguments, return values (repr strings) | `--log_func_args`, `--log_func_retval` |
+| raised exceptions, caught or not | `--log_exception` (Python `raise` only, not C) |
+| a variable's values | `--log_var REGEX` |
+| a hang | `timeout 60 viztracer ...`: saved on stop; stuck calls end then, not `dur = -1` |
+| a run over ~1M calls | narrow it, or `--tracer_entries N`: a full buffer drops the oldest |
+| less noise | `--max_stack_depth N`, `--ignore_c_function`, `--min_duration 1ms` |
 
-```sh
-vizquery --version            # viztracer and Perfetto versions, offline
-vizquery perfetto --version   # runs the trace processor (first call downloads it)
+Other options: [recording.md](references/recording.md); costs:
+[overhead.md](references/overhead.md).
+
+**Only a region**: a scratch driver, run from the project root as
+`PYTHONPATH=. python driver.py`.
+
+```python
+from viztracer import VizTracer
+
+import mypkg
+
+with VizTracer(output_file="trace.json", log_func_args=True):
+    mypkg.suspect(...)
 ```
 
-- `vizquery` missing: the installed viztracer is too old. Say so, and suggest
-  `pip install -U "viztracer>=2.0.0"`, or running it without installing with
-  `uvx --from "viztracer>=2.0.0" vizquery ...`. If `vizquery` runs, use it
-  whatever version it reports.
-- `vizquery perfetto --version` fails (no network, no curl, unsupported
-  platform): say why. Do not guess at numbers. Offer the human the viewer:
-  `vizviewer trace.json`, which opens the trace in a browser.
+Most other options are keyword arguments too, but not `--log_exception`,
+`--log_var` and the other source-rewriting ones (CLI only); `min_duration` is
+in µs, and child processes need `ignore_multiprocess=False`.
 
-### Record
-
-- **A whole run**: drop `python` and put `--` before the script:
-  `viztracer -o trace.json -- script.py <args>`, or
-  `viztracer -o trace.json -m pkg -- <args>`. Options go before `--`.
-- **Only a region**, without editing the project: a scratch driver that wraps
-  the suspect call.
-
-  ```python
-  from viztracer import VizTracer
-
-  import mypkg
-
-  with VizTracer(output_file="trace.json"):
-      mypkg.suspect(...)
-  ```
-
-  Run it from the project root with `PYTHONPATH=. python driver.py`.
-- **A hang**: `timeout 60 viztracer -o trace.json -- script.py`. The trace is
-  saved when the program is stopped, with the stuck calls in it.
-- What to record (filters, arguments and return values, variables, exceptions,
-  asyncio tasks, child processes, buffer size): [recording.md](references/recording.md).
-  What tracing costs: [overhead.md](references/overhead.md).
-
-### Query
+## Query
 
 ```sh
 vizquery query --format csv --no-agent -f "$SKILL/scripts/overview.sql" trace.json
 ```
 
-`$SKILL` is the directory holding this file. Run `overview.sql` first (trace
-health), then the scripts and references below. For more than a couple of
-queries, load the trace once into a warm session
+`$SKILL` is this directory. Run `overview.sql` first (overflow, open calls,
+import errors). Other scripts: `top_self_time`, `top_total_time`,
+`call_counts`, `threads`, `timeline_instants`, `timeline_waits`,
+`timeline_gaps`. For several queries use a warm session
 ([querying.md](references/querying.md)).
 
-- [references/trace-model.md](references/trace-model.md): what a slice, name,
-  argument, instant, counter, and metadata row means.
-- [references/querying.md](references/querying.md): output modes, one-off and
-  warm-session queries, query rules.
-- [references/sql-cookbook.md](references/sql-cookbook.md): tested SQL for
-  common profiling questions.
-- [references/timeline.md](references/timeline.md): tested SQL for ordering,
-  call paths, event context, thread overlap and cross-process questions.
-- Ready scripts: `scripts/overview.sql` (trace health, run first),
-  `scripts/top_self_time.sql`, `scripts/top_total_time.sql`,
-  `scripts/call_counts.sql`, `scripts/threads.sql`; for debugging
-  `scripts/timeline_instants.sql`, `scripts/timeline_waits.sql`,
-  `scripts/timeline_gaps.sql`.
-
-### A trace is a file
-
-`trace.json.gz` works everywhere `trace.json` does. The file carries the
-VizTracer version and the source of every traced file, so it can be queried
-on a machine that doesn't have the code. A human can open it with
-`vizviewer trace.json`. Because it holds source code and any logged values,
-share it only where the code may go.
+- A call is a `slice` row, `category = 'FEE'`, named `qualname (file:line)`:
+  match with `GLOB 'name (*'`. `ts` and `dur` are ns; `dur = -1` is a call
+  still open at the end, so leave it out of totals.
+- Nested and recursive calls overlap: sum `dur` only over the outermost call
+  of a name (`top_total_time.sql`). Self time subtracts children
+  (`top_self_time.sql`).
+- A coroutine or generator gets one slice per run segment (the call and each
+  resume), so its slice count is not its call count.
+- Arguments: `EXTRACT_ARG(arg_set_id, 'args.func_args.<name>')`, and
+  `'args.return_value'`. Join threads and processes on `utid`/`upid`.
+- The trace holds the source of every traced file
+  ([read it](references/trace-model.md#source-of-the-traced-files)).
+- More: [trace-model.md](references/trace-model.md),
+  [sql-cookbook.md](references/sql-cookbook.md),
+  [timeline.md](references/timeline.md) (order, paths, concurrency).
 
 ## Golden rules
 
-1. **Record JSON only**: `viztracer -o trace.json ...` or `trace.json.gz`.
-   HTML output is not supported. `.cvf` cannot be queried.
-2. **Never read a trace file directly** (no `cat`, `head`, editor, or JSON
-   parser). Query it. A 1M-call trace is about 180 MB.
-3. **Check trace health first** with `scripts/overview.sql`: overflow, open
-   calls, and import errors change every number that follows.
-4. **Aggregate, and use LIMIT.** Never dump raw slices.
-5. **Uninstrumented timing is the primary evidence.** VizTracer adds overhead to
-   every hooked call, recorded or not, so tiny, frequent functions look
-   costlier than they are, and a small trace (from a filter or a limit) does
-   not mean a small overhead. Tracing also changes scheduling, so races and
-   hangs can appear or vanish ([overhead.md](references/overhead.md)).
-6. **Wall time, not CPU time.** Time spent waiting, blocked, or sleeping shows
-   up in wall time. Say which one you measured.
-7. **Cite every claim** with the query and its numbers. Separate facts from
-   hypotheses, and test each hypothesis with a query that could prove it wrong.
-8. **Absence is conditional.** Zero recorded matches is not proof a call never
-   ran: check filters, overflow, the recording window and process coverage.
-9. **Order is not causality.** Overlap is not parallel CPU execution, and a
-   long wait does not name the lock owner.
-10. **Read targeted source.** Pick code by the names a query returned and your
-    hypothesis. Never read a whole file to find a hotspot.
-11. **Change code only when asked.** Record through a scratch driver instead of
-    editing the project; remove any temporary instrumentation you were allowed
-    to add.
-12. **Kill every warm session** you started: `vizquery server kill <name>`.
+1. **Never read a trace file directly** (`cat`, `head`, a JSON parser): query
+   it. Aggregate, and use `LIMIT`.
+2. **Uninstrumented timing is the evidence for speed.** Hooks make tiny,
+   frequent calls look costly and change scheduling. Slices are wall time.
+3. **Absence is conditional**: zero matches can be a filter, an overflow, the
+   recording window or a missing process.
+4. **Order is not causality**; overlap is not parallel CPU.
+5. **Read only the source lines** a query named.
+6. **Change code only when asked**; record through a scratch driver. A trace
+   holds source and logged values: share it only where the code may go.
+7. **Kill every warm session**: `vizquery server kill <name>`.
 
 ## Reporting
 
-Answer with numbers from the trace and the query that produced them, and
-keep model-generated theories clearly separate from measured facts.
-
-Structure the answer as:
-
-1. **Question and workload**: the command, the input, and the recording options;
-   for performance, the uninstrumented baseline timing (median, N runs).
-2. **Trace health**: overflow, open calls, import errors, and what they mean for
-   the result. For a slow run, also the overhead estimate
-   ([overhead.md](references/overhead.md#measuring-overhead)).
-3. **Findings**: each with the query (or script name) and the key numbers.
-4. **Hypotheses**: each marked confirmed, refuted, or unknown, with the reason.
-5. **Next steps or fix**: only what the evidence supports. Say what you did not verify.
-
-Keep the trace file path and the session names in the answer so the analysis
-can be re-run.
+Answer with trace numbers and the queries behind them, theories kept apart
+from facts. Give: the command, input and recording options; trace health; for
+speed, the uninstrumented baseline and the
+[overhead estimate](references/overhead.md#measuring-overhead); each finding
+with its query and numbers; each hypothesis as confirmed, refuted or unknown;
+then only the next steps the evidence supports, and what you did not verify.
+Keep the trace path and session names so the analysis can be re-run.
