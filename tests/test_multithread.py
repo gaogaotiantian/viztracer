@@ -7,7 +7,7 @@ import threading
 import time
 import unittest
 
-from viztracer import VizTracer, get_tracer
+from viztracer import VizTracer, get_tracer, ignore_function
 
 from .base_tmpl import BaseTmpl
 from .cmdline_tmpl import CmdlineTmpl
@@ -92,6 +92,40 @@ class TestMultithread(BaseTmpl):
                 self.assertFunctionInEvents(tracer.data, "worker_call")
                 self.assertFunctionInEvents(tracer.data, "call_after_resume")
                 self.assertFunctionNotInEvents(tracer.data, "call_while_paused")
+
+    def test_stop_in_ignore_function(self):
+        waiting = threading.Semaphore(0)
+        proceed = threading.Semaphore(0)
+
+        @ignore_function
+        def wait():
+            waiting.release()
+            proceed.acquire()
+
+        def work():
+            pass
+
+        def loop():
+            for _ in range(2):
+                wait()
+                work()
+
+        tracer = VizTracer(verbose=0)
+        thread = threading.Thread(target=loop, daemon=True)
+        tracer.start()
+        thread.start()
+        waiting.acquire()
+        tracer.stop()
+        proceed.release()
+        waiting.acquire()
+        tracer.clear()
+
+        tracer.start()
+        proceed.release()
+        thread.join()
+        tracer.stop()
+        tracer.parse()
+        self.assertFunctionInEvents(tracer.data, "work")
 
     def test_with_small_buffer(self):
         with self.trace(tracer_entries=300) as tracer:
