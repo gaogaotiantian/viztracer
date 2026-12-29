@@ -378,8 +378,7 @@ class TestLogSparse(CmdlineTmpl):
 
     def test_exception_in_excluded_caller(self):
         # After catching the exception of a log_sparse function, the excluded
-        # caller's later calls must still be excluded, and tracing must resume
-        # once the caller returns
+        # caller's later calls must be traced as before
         script = textwrap.dedent("""
             import os
             from viztracer import VizTracer, log_sparse
@@ -404,7 +403,7 @@ class TestLogSparse(CmdlineTmpl):
             [sys.executable, "cmdline_test.py"],
             script=script,
             expected_output_file="result.json",
-            check_func=functools.partial(self.check_func, target=["f", "g"]),
+            check_func=functools.partial(self.check_func, target=["f", "g", "g"]),
         )
 
 
@@ -453,7 +452,8 @@ class TestLogOnly(BaseTmpl):
 
     def test_pause_and_recursion(self):
         # print() pauses the tracer with log_print, which used to shift the
-        # depth. A recursive @log_only counts from the outermost call
+        # depth. A recursive @log_only counts from the outermost call, also
+        # when include_files skips its wrapper with trace_self
         def leaf():
             pass
 
@@ -469,12 +469,13 @@ class TestLogOnly(BaseTmpl):
         def tree(n):
             return 1 if n < 2 else tree(n - 1) + tree(n - 2)
 
-        with self.trace(log_only=True, log_print=True) as tracer:
-            marked()
-            tree(3)
-        self.assertEqual(
-            self.names(tracer), ["child", "marked", "tree", "tree", "tree"]
-        )
+        for kwargs in ({}, {"trace_self": True, "include_files": [__file__]}):
+            with self.trace(log_only=True, log_print=True, **kwargs) as tracer:
+                marked()
+                tree(3)
+            self.assertEqual(
+                self.names(tracer), ["child", "marked", "tree", "tree", "tree"]
+            )
 
         def generator():
             yield

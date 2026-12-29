@@ -37,6 +37,9 @@ PyObject* trio_module = NULL;
 PyObject* trio_lowlevel_module = NULL;
 PyObject* sys_module = NULL;
 PyObject* sys_monitoring_missing = NULL;
+PyObject* sys_monitoring_disable = NULL;
+// Whether the callbacks disabled any events since the last restart_events()
+static int events_disabled = 0;
 
 PyObject* curr_task_getters[2] = {0};
 
@@ -506,12 +509,12 @@ snaptrace_threaddestructor(void* key) {
 #endif
 
 // Return 1 and the thread info if the writer can write, 0 if it should skip
-// the event, and -1 on error. CPython doesn't call the callbacks while one
-// runs, so only the add_*() methods check if they run in another writer. A
-// callback can still run in an add_*() call, from a finalizer or __eq__(),
-// so writer_depth counts the writers the thread is in.
+// the event, and -1 on error. A writer skips what runs in another writer of
+// the thread: CPython doesn't call the callbacks while one runs, but they can
+// run in an add_*() call, from a finalizer or __eq__(). The code the tracer
+// runs isn't traced, like its own methods, see is_traced_cfunc_call().
 static inline int
-writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
+writer_enter(TracerObject* self, struct ThreadInfo** info_out)
 {
     if (!is_collecting(self)) {
         return 0;
@@ -523,7 +526,7 @@ writer_enter(TracerObject* self, struct ThreadInfo** info_out, int check_nested)
         }
         return -1;
     }
-    if (check_nested && info->writer_depth > 0) {
+    if (info->writer_depth > 0) {
         // Code run by the tracer
         return 0;
     }
@@ -652,14 +655,6 @@ snaptrace_atfork_child(void)
 // Tracing function, triggered when FEE
 // =============================================================================
 
-// Whether the callbacks counted this C call of the tracer's own methods in the
-// stack depths, they uncount it when it returns
-static inline int
-own_c_call_counted(TracerObject* self)
-{
-    return !CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION);
-}
-
 // This function is called before we actually start tracing.
 // Check if we should trace based on all the flags
 //   * 0: Not trace
@@ -698,6 +693,56 @@ prepare_before_trace(TracerObject* self, int is_call, struct ThreadInfo* info) {
     return 1;
 }
 
+// VizTracer's own code is ignored with everything it calls
+static inline int
+is_tracer_file(TracerObject* self, PyObject* co_filename)
+{
+    return !CHECK_FLAG(self->check_flags, SNAPTRACE_TRACE_SELF) &&
+           self->lib_file_path && co_filename && PyUnicode_Check(co_filename) &&
+           unicode_startswith(co_filename, self->lib_file_path, self->lib_file_path_len);
+}
+
+// Whether include_files/exclude_files filter out the code, see skip_code().
+// Out of line, so skip_code() is small enough to inline
+static Py_NO_INLINE int
+filter_skips_code(TracerObject* self, PyCodeObject* code)
+{
+    PyObject* co_filename = code->co_filename;
+    if (is_tracer_file(self, co_filename)) {
+        return 0;
+    }
+    int is_include = CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES);
+    Py_ssize_t length = PyTuple_GET_SIZE(self->filter_files);
+    for (Py_ssize_t i = 0; i < length; i++) {
+        PyObject* f = PyTuple_GET_ITEM(self->filter_files, i);
+        if (PyUnicode_Tailmatch(co_filename, f, 0, PyUnicode_GET_LENGTH(co_filename), -1) > 0) {
+            return !is_include;
+        }
+    }
+    return is_include;
+}
+
+// Whether include_files/exclude_files skip the code. Unlike the other
+// filters, this skips only the code itself, not what it calls, so the
+// callbacks skip all the events of the code, its C calls included, and stop
+// the ones they can with sys.monitoring.DISABLE. A skipped code is never on
+// the stack, so the code on top of it, or below the C function on top,
+// passes. That saves the check for most events of traced code. The settings
+// can't change while tracing, so a code is either always skipped or never in
+// a session
+static inline int
+skip_code(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code)
+{
+    if (!CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES | SNAPTRACE_EXCLUDE_FILES)) {
+        return 0;
+    }
+    struct FunctionNode* top = info->stack_top;
+    if (top->func == (PyObject*)code || (top->prev && top->prev->func == (PyObject*)code)) {
+        return 0;
+    }
+    return filter_skips_code(self, code);
+}
+
 static int
 tracer_pycall_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code)
 {
@@ -707,39 +752,8 @@ tracer_pycall_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject
 
     PyObject* co_filename = code->co_filename;
 
-    if (!CHECK_FLAG(self->check_flags, SNAPTRACE_TRACE_SELF)) {
-        if (self->lib_file_path && co_filename && PyUnicode_Check(co_filename) &&
-                unicode_startswith(co_filename, self->lib_file_path, self->lib_file_path_len)) {
-            goto cleanup_ignore;
-        }
-    }
-
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES | SNAPTRACE_EXCLUDE_FILES)) {
-        if (info->ignore_stack_depth == 0) {
-            PyObject* files = NULL;
-            int record = 0;
-            int is_include = CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES);
-            if (is_include) {
-                files = self->include_files;
-                record = 0;
-            } else {
-                files = self->exclude_files;
-                record = 1;
-            }
-            Py_ssize_t length = PyList_GET_SIZE(files);
-            for (int i = 0; i < length; i++) {
-                PyObject* f = PyList_GET_ITEM(files, i);
-                if (PyUnicode_Tailmatch(co_filename, f, 0, PyUnicode_GET_LENGTH(co_filename), -1) > 0) {
-                    record = 1 - record;
-                    break;
-                }
-            }
-            if (record == 0) {
-                goto cleanup_ignore;
-            }
-        } else {
-            goto cleanup_ignore;
-        }
+    if (is_tracer_file(self, co_filename)) {
+        goto cleanup_ignore;
     }
 
     if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_FROZEN)) {
@@ -796,12 +810,6 @@ static int
 tracer_ccall_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code, PyObject* arg)
 {
     if (!prepare_before_trace(self, 1, info)) {
-        goto cleanup_ignore;
-    }
-
-    PyCFunctionObject* cfunc = (PyCFunctionObject*) arg;
-
-    if (cfunc->m_self == (PyObject*)self) {
         goto cleanup_ignore;
     }
 
@@ -1000,34 +1008,40 @@ tracer_tracefunc(PyObject* obj, PyFrameObject* frame, int what, PyObject* arg)
     struct ThreadInfo* info = NULL;
     int ret = 0;
     
-    if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) &&
-            (what == PyTrace_C_CALL || what == PyTrace_C_RETURN || what == PyTrace_C_EXCEPTION)) {
+    // arg is the C function, its __self__ is the tracer for its own methods,
+    // see is_traced_cfunc_call()
+    if ((what == PyTrace_C_CALL || what == PyTrace_C_RETURN || what == PyTrace_C_EXCEPTION) &&
+            (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) ||
+             ((PyCFunctionObject*)arg)->m_self == (PyObject*)self)) {
         return 0;
     }
 
-    int entered = writer_enter(self, &info, 0);
+    int entered = writer_enter(self, &info);
     if (entered <= 0) {
         return entered;
     }
 
     PyCodeObject* code = PyFrame_GetCode(frame);
 
-    switch (what) {
-    case PyTrace_CALL:
-        ret = tracer_pycall_callback(self, info, code);
-        break;
-    case PyTrace_C_CALL:
-        ret = tracer_ccall_callback(self, info, code, arg);
-        break;
-    case PyTrace_RETURN:
-        ret = tracer_pyreturn_callback(self, info, code, arg);
-        break;
-    case PyTrace_C_RETURN:
-    case PyTrace_C_EXCEPTION:
-        ret = tracer_creturn_callback(self, info, code, arg);
-        break;
-    default:
-        break;
+    // The C calls of the code are skipped with it
+    if (!skip_code(self, info, code)) {
+        switch (what) {
+        case PyTrace_CALL:
+            ret = tracer_pycall_callback(self, info, code);
+            break;
+        case PyTrace_C_CALL:
+            ret = tracer_ccall_callback(self, info, code, arg);
+            break;
+        case PyTrace_RETURN:
+            ret = tracer_pyreturn_callback(self, info, code, arg);
+            break;
+        case PyTrace_C_RETURN:
+        case PyTrace_C_EXCEPTION:
+            ret = tracer_creturn_callback(self, info, code, arg);
+            break;
+        default:
+            break;
+        }
     }
 
     Py_DECREF(code);
@@ -1068,31 +1082,35 @@ tracer_threadtracefunc(PyObject* obj, PyObject* args)
 // sys.monitoring mechanism
 
 // CALL pushes the C function on the stack and C_RETURN/C_RAISE pops it, so
-// they must agree on which calls to trace.
+// they must agree on which calls to trace. The calls of the tracer's own
+// methods are neither traced nor counted in the stack depths, so the methods
+// don't depend on whether the callbacks see them, which a skipped code or a
+// disabled call site hides. The Python code they run is in a writer, see
+// writer_enter()
 static inline int
-is_cfunc_call(PyObject* callable, PyObject* self_arg)
+is_traced_cfunc_call(TracerObject* self, PyObject* callable, PyObject* self_arg)
 {
     if (Py_IS_TYPE(callable, &PyFunction_Type)) {
         // The most common case, skip the subtype check in PyCFunction_Check
         return 0;
     }
     if (PyCFunction_Check(callable)) {
-        return 1;
+        return PyCFunction_GET_SELF(callable) != (PyObject*)self;
     }
     if (Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
         // Binding raises TypeError if self_arg is not an instance of the
         // descriptor's type, and the call raises it without our callback
-        return self_arg != sys_monitoring_missing &&
+        return self_arg != sys_monitoring_missing && self_arg != (PyObject*)self &&
                PyObject_TypeCheck(self_arg, PyDescr_TYPE(callable));
     }
     if (Py_IS_TYPE(callable, &PyMethod_Type)) {
         PyObject* func = PyMethod_GET_FUNCTION(callable);
-        return func && PyCFunction_Check(func);
+        return func && PyCFunction_Check(func) && PyCFunction_GET_SELF(func) != (PyObject*)self;
     }
     return 0;
 }
 
-// Return a new reference to the C function of a call accepted by is_cfunc_call()
+// Return a new reference to the C function of a call accepted by is_traced_cfunc_call()
 static inline PyObject*
 get_cfunc_from_callable(PyObject* callable, PyObject* self_arg)
 {
@@ -1117,19 +1135,39 @@ typedef struct {
     TracerObject* tracer;
 } MonitoringCallbackObject;
 
+// What a callback returns for a skipped event. PY_THROW, PY_UNWIND, C_RETURN
+// and C_RAISE can't be disabled, the last two stop with the CALL at the same
+// place. The disabled events stay disabled for the tool until
+// sys.monitoring.restart_events(), see restart_disabled_events(). Call it
+// before writer_exit(), so stop() sees events_disabled after waiting for the
+// writers
 static PyObject*
-_pystart_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+skip_event(int can_disable)
+{
+    if (!can_disable) {
+        Py_RETURN_NONE;
+    }
+    STORE_FLAG(events_disabled, 1);
+    return Py_NewRef(sys_monitoring_disable);
+}
+
+static PyObject*
+pystart_callback(PyObject* callback, PyCodeObject* code, int can_disable)
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 0);
+    int entered = writer_enter(self, &info);
     if (entered < 0) {
         return NULL;
     }
     if (!entered) {
         Py_RETURN_NONE;
     }
-    PyCodeObject* code = (PyCodeObject*)args[0];
+    if (skip_code(self, info, code)) {
+        PyObject* ret = skip_event(can_disable);
+        writer_exit(info);
+        return ret;
+    }
     int ret = tracer_pycall_callback(self, info, code);
     writer_exit(info);
     if (ret != 0) {
@@ -1139,16 +1177,33 @@ _pystart_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
 }
 
 static PyObject*
-pyreturn_callback(PyObject* callback, PyCodeObject* code, PyObject* arg)
+_pystart_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    return pystart_callback(callback, (PyCodeObject*)args[0], 1);
+}
+
+static PyObject*
+_pythrow_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    return pystart_callback(callback, (PyCodeObject*)args[0], 0);
+}
+
+static PyObject*
+pyreturn_callback(PyObject* callback, PyCodeObject* code, PyObject* arg, int can_disable)
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 0);
+    int entered = writer_enter(self, &info);
     if (entered < 0) {
         return NULL;
     }
     if (!entered) {
         Py_RETURN_NONE;
+    }
+    if (skip_code(self, info, code)) {
+        PyObject* ret = skip_event(can_disable);
+        writer_exit(info);
+        return ret;
     }
     int ret = tracer_pyreturn_callback(self, info, code, arg);
     writer_exit(info);
@@ -1161,7 +1216,7 @@ pyreturn_callback(PyObject* callback, PyCodeObject* code, PyObject* arg)
 static PyObject*
 _pyreturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
 {
-    return pyreturn_callback(callback, (PyCodeObject*)args[0], args[2]);
+    return pyreturn_callback(callback, (PyCodeObject*)args[0], args[2], 1);
 }
 
 static PyObject*
@@ -1169,7 +1224,7 @@ _pyunwind_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyO
 {
     // args[2] is the exception, not a return value. Match PyTrace_RETURN,
     // which passes NULL when the function exits with an exception.
-    return pyreturn_callback(callback, (PyCodeObject*)args[0], NULL);
+    return pyreturn_callback(callback, (PyCodeObject*)args[0], NULL, 0);
 }
 
 static PyObject*
@@ -1177,21 +1232,26 @@ _ccall_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObje
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
-    if (!is_cfunc_call(args[2], args[3])) {
+    if (!is_traced_cfunc_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
+    }
+    struct ThreadInfo* info = NULL;
+    int entered = writer_enter(self, &info);
+    if (entered < 0) {
+        return NULL;
+    }
+    if (!entered) {
+        Py_RETURN_NONE;
+    }
+    if (skip_code(self, info, code)) {
+        PyObject* ret = skip_event(1);
+        writer_exit(info);
+        return ret;
     }
     PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
     if (!cfunc) {
+        writer_exit(info);
         return NULL;
-    }
-    struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 0);
-    if (entered <= 0) {
-        Py_DECREF(cfunc);
-        if (entered < 0) {
-            return NULL;
-        }
-        Py_RETURN_NONE;
     }
     int ret = tracer_ccall_callback(self, info, code, cfunc);
     writer_exit(info);
@@ -1208,15 +1268,20 @@ _creturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
     // The function is taken from the stack, no need to bind a method descriptor
-    if (!is_cfunc_call(args[2], args[3])) {
+    if (!is_traced_cfunc_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
     struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 0);
+    int entered = writer_enter(self, &info);
     if (entered < 0) {
         return NULL;
     }
     if (!entered) {
+        Py_RETURN_NONE;
+    }
+    // The call that disabled its CALL event can still return here
+    if (skip_code(self, info, code)) {
+        writer_exit(info);
         Py_RETURN_NONE;
     }
     int ret = tracer_creturn_callback(self, info, code, args[2]);
@@ -1265,7 +1330,7 @@ static struct {
 } callback_table[] = {
     {PY_MONITORING_EVENT_PY_START, _pystart_callback},
     {PY_MONITORING_EVENT_PY_RESUME, _pystart_callback},
-    {PY_MONITORING_EVENT_PY_THROW, _pystart_callback},
+    {PY_MONITORING_EVENT_PY_THROW, _pythrow_callback},
     {PY_MONITORING_EVENT_PY_RETURN, _pyreturn_callback},
     {PY_MONITORING_EVENT_PY_YIELD, _pyreturn_callback},
     {PY_MONITORING_EVENT_PY_UNWIND, _pyunwind_callback},
@@ -1274,6 +1339,24 @@ static struct {
     {PY_MONITORING_EVENT_C_RAISE, _creturn_callback},
     {0, NULL}
 };
+
+// The events disabled by skip_event() would stay disabled for whoever uses
+// the tool id next, like the next session or cProfile, so a stopping session
+// restarts them. A callback of another thread can still return DISABLE
+// after that, so the next session restarts them again.
+static int
+restart_disabled_events(PyObject* monitoring)
+{
+    if (!LOAD_FLAG(events_disabled)) {
+        return 0;
+    }
+    PyObject* ret = PyObject_CallMethod(monitoring, "restart_events", NULL);
+    if (!ret) {
+        return -1;
+    }
+    Py_DECREF(ret);
+    return 0;
+}
 
 int
 enable_monitoring(TracerObject* self)
@@ -1297,6 +1380,11 @@ enable_monitoring(TracerObject* self)
         }
     }
     Py_DECREF(ret);
+
+    if (restart_disabled_events(monitoring) < 0) {
+        goto cleanup;
+    }
+    STORE_FLAG(events_disabled, 0);
 
     for (int i = 0; callback_table[i].callback != NULL; i++) {
         if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) && 
@@ -1366,6 +1454,10 @@ int disable_monitoring(TracerObject* self)
         goto cleanup;
     }
     Py_DECREF(event_result);
+
+    if (restart_disabled_events(monitoring) < 0) {
+        goto cleanup;
+    }
 
     for (int i = 0; callback_table[i].callback != NULL; i++) {
         if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) && 
@@ -1531,6 +1623,18 @@ tracer_claim(TracerObject* self, PyObject* Py_UNUSED(unused))
 static PyObject*
 tracer_start(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
+    // The lists of include_files and exclude_files can change in place, so
+    // the callbacks use a copy that can't change while collecting
+    if (!is_collecting(self) &&
+            CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES | SNAPTRACE_EXCLUDE_FILES)) {
+        PyObject* files = CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES) ?
+                          self->include_files : self->exclude_files;
+        PyObject* filter_files = PySequence_Tuple(files);
+        if (!filter_files) {
+            return NULL;
+        }
+        Py_XSETREF(self->filter_files, filter_files);
+    }
     if (claim_tracer(self) < 0) {
         return NULL;
     }
@@ -1689,8 +1793,7 @@ tracer_pause(TracerObject* self, PyObject* Py_UNUSED(unused))
 
         if (!info->paused) {
             // Only this thread pauses. Its events take the ignored path in
-            // the callbacks, which also keeps the call and return of
-            // pause() and resume() balanced.
+            // the callbacks.
             info->paused = 1;
             Py_RETURN_TRUE;
         }
@@ -1971,7 +2074,7 @@ add_event(TracerObject* self, PyObject* args, PyObject* kw,
           PyObject* (*add)(TracerObject*, struct ThreadInfo*, PyObject*, PyObject*))
 {
     struct ThreadInfo* info = NULL;
-    int entered = writer_enter(self, &info, 1);
+    int entered = writer_enter(self, &info);
     if (entered <= 0) {
         if (entered < 0) {
             return NULL;
@@ -2030,9 +2133,8 @@ tracer_setignorestackcounter(TracerObject* self, PyObject* value)
         return NULL;
     }
 
-    // This call is counted, and uncounted when it returns
-    current_value = info->ignore_stack_depth - own_c_call_counted(self);
-    info->ignore_stack_depth = PyLong_AsLong(value) + own_c_call_counted(self);
+    current_value = info->ignore_stack_depth;
+    info->ignore_stack_depth = PyLong_AsLong(value);
 
     return Py_BuildValue("i", current_value);
 }
@@ -2065,21 +2167,22 @@ tracer_log_only_enter(TracerObject* self, PyObject* depth_obj)
         Py_RETURN_NONE;
     }
 
-    // This call is counted, and uncounted when it returns
-    int this_call = own_c_call_counted(self);
-    PyObject* saved = Py_BuildValue("ii", info->ignore_stack_depth - this_call, info->log_only_depth);
+    PyObject* saved = Py_BuildValue("ii", info->ignore_stack_depth, info->log_only_depth);
     if (saved) {
-        info->ignore_stack_depth = this_call;
+        info->ignore_stack_depth = 0;
         if (info->log_only_depth) {
             // Nested @log_only calls count from the outermost one, without
-            // the frame of this wrapper
-            info->log_only_depth += 1;
+            // the frame of this wrapper, which counts unless the filters
+            // skip it with trace_self
+            PyCodeObject* wrapper = PyFrame_GetCode(PyEval_GetFrame());
+            info->log_only_depth += !skip_code(self, info, wrapper);
+            Py_DECREF(wrapper);
         } else {
             if (depth <= 0 || depth > INT_MAX / 2) {
                 depth = INT_MAX / 2;
             }
             // The decorated function is at the depth of the caller of this call
-            info->log_only_depth = info->curr_stack_depth - this_call + (int)depth;
+            info->log_only_depth = info->curr_stack_depth + (int)depth;
         }
     }
     return saved;
@@ -2098,7 +2201,7 @@ tracer_log_only_exit(TracerObject* self, PyObject* saved)
     if (!PyArg_ParseTuple(saved, "ii", &ignore_stack_depth, &log_only_depth)) {
         return NULL;
     }
-    info->ignore_stack_depth = ignore_stack_depth + own_c_call_counted(self);
+    info->ignore_stack_depth = ignore_stack_depth;
     info->log_only_depth = log_only_depth;
     Py_RETURN_NONE;
 }
@@ -2208,6 +2311,7 @@ Tracer_New(PyTypeObject* type, PyObject* args, PyObject* kwargs)
         self->max_stack_depth = 0;
         self->include_files = NULL;
         self->exclude_files = NULL;
+        self->filter_files = NULL;
         self->min_duration = 0;
         self->buffer = NULL;
         self->buffer_head_idx = 0;
@@ -2265,6 +2369,7 @@ Tracer_dealloc(TracerObject* self)
     }
     Py_XDECREF(self->include_files);
     Py_XDECREF(self->exclude_files);
+    Py_XDECREF(self->filter_files);
     PyMem_FREE(self->buffer);
 
     // A thread that exits later must not reach this tracer through its info,
@@ -2404,6 +2509,7 @@ PyInit_snaptrace(void)
     sys_module = PyImport_ImportModule("sys");
     PyObject* monitoring = PyObject_GetAttrString(sys_module, "monitoring");
     sys_monitoring_missing = PyObject_GetAttrString(monitoring, "MISSING");
+    sys_monitoring_disable = PyObject_GetAttrString(monitoring, "DISABLE");
     Py_DECREF(monitoring);
 #endif
 

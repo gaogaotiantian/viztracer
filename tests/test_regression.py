@@ -441,11 +441,18 @@ class TestIssue508(CmdlineTmpl):
                 call_self(10)
         """)
 
+        def check_func(data):
+            # inspect calls other modules, which are traced
+            names = [
+                e["name"].split()[0] for e in data["traceEvents"] if e["ph"] == "X"
+            ]
+            self.assertEqual(names.count("call_self"), 6)
+
         self.template(
             [sys.executable, "cmdline_test.py"],
             script=script,
             expected_output_file="result.json",
-            expected_entries=6,
+            check_func=check_func,
         )
 
 

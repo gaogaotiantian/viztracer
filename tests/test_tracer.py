@@ -277,6 +277,66 @@ class TestTracerFilter(BaseTmpl):
                 names = {e["name"].split()[0] for e in events if e["ph"] == "X"}
                 self.assertEqual(names, expected)
 
+    def test_include_exclude_skip_code_only(self):
+        # The filters skip the code in the filtered files, its C calls,
+        # yields and unwinding included, but not the Python functions it
+        # calls, even after a skipped call of the tracer's own method or a
+        # change of the filter while tracing. A new filter, or a change in
+        # place, applies to all the code after stop() and start()
+        code = (
+            "def gen(f):\n    yield f()\n"
+            "def invoke(f, arg):\n    return f(arg)\n"
+            "def caller(f, tracer):\n"
+            "    invoke(len, [])\n    invoke(tracer.setignorestackcounter, 0)\n"
+            "    (tracer.exclude_files or tracer.include_files).clear()\n"
+            "    sorted(gen(f))\n    raise ValueError\n"
+        )
+        filtered = os.path.abspath("filtered.py")
+        ns = {}
+        exec(compile(code, filtered, "exec"), ns)
+
+        def callee():
+            pass
+
+        def trace_names():
+            tracer.start()
+            try:
+                ns["caller"](callee, tracer)
+            except ValueError:
+                pass
+            tracer.stop()
+            tracer.parse()
+            events = tracer.data["traceEvents"]
+            tracer.clear()
+            return [
+                e["name"].split()[0].split(".")[-1] for e in events if e["ph"] == "X"
+            ]
+
+        tracer = VizTracer(verbose=0)
+        excluded = ["callee"]
+        included = [
+            "len",
+            "invoke",
+            "invoke",
+            "clear",
+            "gen",
+            "gen",
+            "sorted",
+            "caller",
+        ]
+        for include_files, exclude_files, expected in (
+            (None, [filtered], excluded),
+            ([filtered], None, included),
+            (None, [filtered], excluded),
+        ):
+            tracer.include_files = include_files
+            tracer.exclude_files = exclude_files
+            self.assertEqual(trace_names(), expected)
+
+        tracer.exclude_files = ["/nowhere/"]
+        tracer.exclude_files.append(filtered)
+        self.assertEqual(trace_names(), excluded)
+
     def test_include_exclude_exception(self):
         tracer = VizTracer(exclude_files=["./src/"], include_files=["./"])
         with self.assertRaises(Exception):
