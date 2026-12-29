@@ -533,7 +533,6 @@ class VizTracer(Tracer):
         active = HookManager().tracer
         if (
             active is None
-            or active is self
             or not active._started
             or active._exit_finalizer is None  # Not a traced child process
             or active.report_server_process is not None

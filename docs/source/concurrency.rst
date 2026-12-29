@@ -133,7 +133,6 @@ In the child process:
     tracer.start()
 
 The trace of the child process is sent to the main process when the child exits, and ends up in the same file.
-This also works in a child process that VizTracer already traces.
 
 .. _report_server:
 
