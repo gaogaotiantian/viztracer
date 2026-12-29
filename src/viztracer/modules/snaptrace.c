@@ -512,7 +512,7 @@ snaptrace_threaddestructor(void* key) {
 // the event, and -1 on error. A writer skips what runs in another writer of
 // the thread: CPython doesn't call the callbacks while one runs, but they can
 // run in an add_*() call, from a finalizer or __eq__(). The code the tracer
-// runs isn't traced, like its own methods, see is_own_method_call().
+// runs isn't traced, like its own methods, see is_traced_cfunc_call().
 static inline int
 writer_enter(TracerObject* self, struct ThreadInfo** info_out)
 {
@@ -655,22 +655,6 @@ snaptrace_atfork_child(void)
 // Tracing function, triggered when FEE
 // =============================================================================
 
-// The callbacks ignore the C calls of the tracer's own methods, without
-// counting them in the stack depths, so the methods don't depend on whether
-// the callbacks see them. The Python code they run is in a writer, see
-// writer_enter(). Like is_cfunc_call() and get_cfunc_from_callable()
-static inline int
-is_own_method_call(TracerObject* self, PyObject* callable, PyObject* self_arg)
-{
-    if (Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
-        return self_arg == (PyObject*)self;
-    }
-    if (Py_IS_TYPE(callable, &PyMethod_Type)) {
-        callable = PyMethod_GET_FUNCTION(callable);
-    }
-    return PyCFunction_Check(callable) && PyCFunction_GET_SELF(callable) == (PyObject*)self;
-}
-
 // This function is called before we actually start tracing.
 // Check if we should trace based on all the flags
 //   * 0: Not trace
@@ -718,27 +702,17 @@ is_tracer_file(TracerObject* self, PyObject* co_filename)
            unicode_startswith(co_filename, self->lib_file_path, self->lib_file_path_len);
 }
 
-// Whether include_files/exclude_files filter out the code. Unlike the other
-// filters, this skips only the code itself, not what it calls, so the
-// callbacks skip all the events of the code, its C calls included, and stop
-// the ones they can with sys.monitoring.DISABLE. A skipped code is never on
-// the stack, so the code on top of it, or below the C function on top,
-// passes. That saves the check for most events of traced code. The settings
-// can't change while tracing, so a code is either always skipped or never in
-// a session
-static int
-skip_code(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code)
+// Whether include_files/exclude_files filter out the code, see skip_code().
+// Out of line, so skip_code() is small enough to inline
+static Py_NO_INLINE int
+filter_skips_code(TracerObject* self, PyCodeObject* code)
 {
-    struct FunctionNode* top = info->stack_top;
-    if (!CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES | SNAPTRACE_EXCLUDE_FILES) ||
-            top->func == (PyObject*)code ||
-            (top->prev && top->prev->func == (PyObject*)code) ||
-            is_tracer_file(self, code->co_filename)) {
+    PyObject* co_filename = code->co_filename;
+    if (is_tracer_file(self, co_filename)) {
         return 0;
     }
     int is_include = CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES);
     PyObject* files = is_include ? self->include_files : self->exclude_files;
-    PyObject* co_filename = code->co_filename;
     Py_ssize_t length = PyList_GET_SIZE(files);
     for (Py_ssize_t i = 0; i < length; i++) {
         PyObject* f = PyList_GET_ITEM(files, i);
@@ -747,6 +721,27 @@ skip_code(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code)
         }
     }
     return is_include;
+}
+
+// Whether include_files/exclude_files skip the code. Unlike the other
+// filters, this skips only the code itself, not what it calls, so the
+// callbacks skip all the events of the code, its C calls included, and stop
+// the ones they can with sys.monitoring.DISABLE. A skipped code is never on
+// the stack, so the code on top of it, or below the C function on top,
+// passes. That saves the check for most events of traced code. The settings
+// can't change while tracing, so a code is either always skipped or never in
+// a session
+static inline int
+skip_code(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code)
+{
+    if (!CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES | SNAPTRACE_EXCLUDE_FILES)) {
+        return 0;
+    }
+    struct FunctionNode* top = info->stack_top;
+    if (top->func == (PyObject*)code || (top->prev && top->prev->func == (PyObject*)code)) {
+        return 0;
+    }
+    return filter_skips_code(self, code);
 }
 
 static int
@@ -1014,9 +1009,11 @@ tracer_tracefunc(PyObject* obj, PyFrameObject* frame, int what, PyObject* arg)
     struct ThreadInfo* info = NULL;
     int ret = 0;
     
+    // arg is the C function, its __self__ is the tracer for its own methods,
+    // see is_traced_cfunc_call()
     if ((what == PyTrace_C_CALL || what == PyTrace_C_RETURN || what == PyTrace_C_EXCEPTION) &&
             (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) ||
-             is_own_method_call(self, arg, NULL))) {
+             ((PyCFunctionObject*)arg)->m_self == (PyObject*)self)) {
         return 0;
     }
 
@@ -1086,31 +1083,35 @@ tracer_threadtracefunc(PyObject* obj, PyObject* args)
 // sys.monitoring mechanism
 
 // CALL pushes the C function on the stack and C_RETURN/C_RAISE pops it, so
-// they must agree on which calls to trace.
+// they must agree on which calls to trace. The calls of the tracer's own
+// methods are neither traced nor counted in the stack depths, so the methods
+// don't depend on whether the callbacks see them, which a skipped code or a
+// disabled call site hides. The Python code they run is in a writer, see
+// writer_enter()
 static inline int
-is_cfunc_call(PyObject* callable, PyObject* self_arg)
+is_traced_cfunc_call(TracerObject* self, PyObject* callable, PyObject* self_arg)
 {
     if (Py_IS_TYPE(callable, &PyFunction_Type)) {
         // The most common case, skip the subtype check in PyCFunction_Check
         return 0;
     }
     if (PyCFunction_Check(callable)) {
-        return 1;
+        return PyCFunction_GET_SELF(callable) != (PyObject*)self;
     }
     if (Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
         // Binding raises TypeError if self_arg is not an instance of the
         // descriptor's type, and the call raises it without our callback
-        return self_arg != sys_monitoring_missing &&
+        return self_arg != sys_monitoring_missing && self_arg != (PyObject*)self &&
                PyObject_TypeCheck(self_arg, PyDescr_TYPE(callable));
     }
     if (Py_IS_TYPE(callable, &PyMethod_Type)) {
         PyObject* func = PyMethod_GET_FUNCTION(callable);
-        return func && PyCFunction_Check(func);
+        return func && PyCFunction_Check(func) && PyCFunction_GET_SELF(func) != (PyObject*)self;
     }
     return 0;
 }
 
-// Return a new reference to the C function of a call accepted by is_cfunc_call()
+// Return a new reference to the C function of a call accepted by is_traced_cfunc_call()
 static inline PyObject*
 get_cfunc_from_callable(PyObject* callable, PyObject* self_arg)
 {
@@ -1232,7 +1233,7 @@ _ccall_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObje
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
-    if (!is_cfunc_call(args[2], args[3]) || is_own_method_call(self, args[2], args[3])) {
+    if (!is_traced_cfunc_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
     struct ThreadInfo* info = NULL;
@@ -1268,7 +1269,7 @@ _creturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
     // The function is taken from the stack, no need to bind a method descriptor
-    if (!is_cfunc_call(args[2], args[3]) || is_own_method_call(self, args[2], args[3])) {
+    if (!is_traced_cfunc_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
     struct ThreadInfo* info = NULL;
