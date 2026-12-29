@@ -19,8 +19,8 @@ Sign In
 
 This shows a short code and the address of a page on viztracer.dev. Open the
 page in any browser, on any machine, enter the code and approve it. The command
-then shows which account approved the code and asks you to confirm it. Say no if
-it is not yours: your traces would go to that account.
+then shows which account approved the code and, on a terminal, asks you to
+confirm it. Say no if it is not yours: your traces would go to that account.
 
 What you get is an access token that can read and write your traces and expires
 after 90 days. It is listed under the name of your machine in **Settings** on
@@ -163,12 +163,14 @@ Python API
 
             from viztracer.cloud import VizCloud, save_token
 
-            login = VizCloud(token=False).device_login()
+            cloud = VizCloud(token=False)
+            login = cloud.device_login()
             print(f"Open {login.verification_url} and enter {login.user_code}")
             token = login.wait()
             # Anyone who sees the code can approve it with their own account.
-            print("Signed in as", VizCloud(token).me().user["email"])
-            save_token(token)
+            account = VizCloud(token, cloud.url).me()
+            print("Signed in as", account.user["email"])
+            save_token(token, cloud.url)
 
     .. py:method:: me()
 
@@ -200,9 +202,13 @@ Python API
     Return a scrubbed copy of a report loaded with ``json.load``, without
     uploading anything. The input is not changed.
 
-    Scrubbing removes source code and anonymizes paths. It does not touch
-    function arguments, return values, or print, logging and audit events,
-    which can also hold private data. Paths outside the home, library and
+    Scrubbing removes the source code VizTracer stores for the viewer, and
+    anonymizes paths. It does not touch anything else that was recorded:
+    arguments, return values, variables, exception messages, thread names,
+    custom events, and print, logging and audit events. These can hold private
+    data too; ``--log_audit compile`` even records source code. Home folders are
+    recognized in the usual places, such as ``/home``, ``/Users`` and
+    ``C:\Users``, but not in ``/export/home``. Paths outside the home, library and
     project folders, such as ``/srv/app/run.py``, are kept, and a report has a
     project folder only if all of the user's own files share one.
 
@@ -245,7 +251,8 @@ Command Line
 
 Every command has ``--help``, and ``-q`` to print only results
 and errors. Results go to standard output and everything else to standard
-error, so a script can capture the result:
+error, so a script can capture the result. The exit status is 0 on success, 1
+if something failed and 2 for a mistake in the command line.
 
 .. code-block::
 

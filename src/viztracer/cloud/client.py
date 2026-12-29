@@ -1,7 +1,6 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
-import contextlib
 import gzip
 import itertools
 import os
@@ -10,7 +9,7 @@ import shutil
 import urllib.parse
 import zlib
 from collections.abc import Iterable, Iterator
-from typing import IO, Any, Literal, cast
+from typing import IO, Any, Literal
 
 from ..util import replace_file
 from .auth import DEFAULT_URL, DeviceLogin, load_token, normalize_url
@@ -22,7 +21,7 @@ from .errors import (
 )
 from .models import Account, Trace, TraceFields
 from .report import Report
-from .transport import ProgressCallback, Transport
+from .transport import ProgressCallback, Transport, expect_fields
 
 SORTS = ("created_desc", "created_asc", "size_desc")
 
@@ -115,9 +114,9 @@ class VizCloud:
 
         account = self._writable_account()
         progress("reading", 0, None)
-        report = Report.read(path)
         scrub = strip_source or anonymize_paths
         try:
+            report = Report.read(path)
             if scrub:
                 progress("scrubbing", 0, None)
                 report = report.scrub(strip_source, anonymize_paths)
@@ -184,23 +183,19 @@ class VizCloud:
             dest = os.path.join(dest, trace_id + suffix)
         if decompress is None:
             decompress = dest.lower().endswith(".json")
-        if not overwrite:
-            # Claims the name, so that a file made meanwhile is not replaced.
-            try:
-                open(dest, "x").close()
-            except FileExistsError:
-                raise FileExistsError(f"{dest} already exists.") from None
-        try:
-            with replace_file(dest) as f:
-                self._fetch(url, f, decompress, progress)
-        except BaseException:
-            # A failed or interrupted download leaves nothing behind.
+        if os.path.lexists(dest):
             if not overwrite:
-                with contextlib.suppress(OSError):
-                    os.unlink(dest)
-            raise
+                raise FileExistsError(f"{dest} already exists.")
+            if not os.path.isfile(dest):
+                raise ValueError(f"{dest} is not a regular file.")
+        with replace_file(dest) as f:
+            self._fetch(url, f, decompress, progress)
+            if not overwrite:
+                # Claims the name, in case a file was made there meanwhile.
+                open(dest, "x").close()
         return dest
 
+    @expect_fields()
     def _find_download(self, target: str) -> tuple[str, str]:
         """The trace id and download address of a trace id or link."""
         link = re.fullmatch(
@@ -230,14 +225,16 @@ class VizCloud:
         progress: ProgressCallback | None,
     ) -> None:
         with self._transport.download(url, progress) as stream:
+            if stream.peek(2)[:2] != b"\x1f\x8b":
+                raise DownloadError("The downloaded file is not a trace.")
             if not decompress:
                 shutil.copyfileobj(stream, sink)
                 return
             try:
-                with gzip.GzipFile(fileobj=cast(IO[bytes], stream)) as f:
+                with gzip.GzipFile(fileobj=stream) as f:
                     shutil.copyfileobj(f, sink)
             except (gzip.BadGzipFile, EOFError, zlib.error):
-                raise DownloadError("The downloaded file is not valid gzip.") from None
+                raise DownloadError("The downloaded file is damaged.") from None
 
     # ---- list and manage -----------------------------------------------------
 
@@ -274,11 +271,12 @@ class VizCloud:
             page = self._transport.request(
                 "GET", f"/traces?{urllib.parse.urlencode(params)}"
             )
-            for record in page["items"]:
+            with expect_fields():
+                records, params["cursor"] = page["items"], page["nextCursor"]
+            for record in records:
                 yield Trace._from_reply(record, self.url)
-            if page["nextCursor"] is None:
+            if params["cursor"] is None:
                 return
-            params["cursor"] = page["nextCursor"]
 
     def get(self, trace_id: str) -> Trace:
         """One of your traces, by id."""

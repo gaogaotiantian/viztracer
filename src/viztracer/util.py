@@ -8,7 +8,6 @@ import errno
 import os
 import re
 import sys
-import tempfile
 from collections.abc import Iterator
 from typing import IO
 
@@ -256,14 +255,17 @@ def frame_stack_has_func(frame, funcs):
 
 
 @contextlib.contextmanager
-def replace_file(path: str) -> Iterator[IO[bytes]]:
+def replace_file(path: str, mode: int = 0o666) -> Iterator[IO[bytes]]:
     """Open a new file that takes the place of `path` when the block ends.
 
-    Only the user can read it. If the block fails, `path` stays as it was.
+    If the block fails, `path` stays as it was. As with `open`, the umask
+    applies to `mode`, and a symlink is followed.
     """
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".")
+    path = os.path.realpath(path)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    f = open(tmp, "xb", opener=lambda name, flags: os.open(name, flags, mode))
     try:
-        with os.fdopen(fd, "wb") as f:
+        with f:
             yield f
         os.replace(tmp, path)
     except BaseException:

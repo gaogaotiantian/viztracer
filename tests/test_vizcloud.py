@@ -431,19 +431,26 @@ class TestSignIn(CloudTestCase):
         self.assertNotIn("secret", str(caught.exception))
 
         # A damaged file is reported, never overwritten.
-        for content in ("{", "[]"):
+        for content in ("{", "[]", '{"https://viztracer.dev": "token"}'):
             with open(path, "w") as f:
                 f.write(content)
             for function in (load_token, delete_token, lambda: save_token(RW_TOKEN)):
                 with self.assertRaisesRegex(VizCloudError, "damaged"):
                     function()
         with open(path) as f:
-            self.assertEqual(f.read(), "[]")
+            self.assertEqual(f.read(), content)
         os.unlink(path)
         with mock.patch("os.replace", side_effect=PermissionError):
             with self.assertRaises(PermissionError):
                 save_token(RW_TOKEN)
         self.assertEqual(os.listdir(os.path.dirname(path)), [])
+        if sys.platform != "win32":
+            # A file that is kept elsewhere stays there.
+            target = os.path.join(self.tmp, "elsewhere.json")
+            os.symlink(target, path)
+            save_token(RW_TOKEN)
+            self.assertTrue(os.path.islink(path))
+            self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
 
     def test_token_only_goes_to_its_origin(self):
         other = FakeService()
@@ -577,6 +584,10 @@ class TestUpload(CloudTestCase):
             "no metadata": {"traceEvents": []},
             "old layout": make_report(file_info={"files": {"/a.py": ["x", 1]}}),
             "no events": {"metadata": {"viztracer_version": "2.0.0"}},
+            "strange source": {
+                "traceEvents": [],
+                "metadata": {"viztracer_version": "2.0.0", "viztracer_file_info": [1]},
+            },
             "strange events": {**make_report(), "traceEvents": [1]},
             "strange time": {**make_report(), "traceEvents": [{"ts": "x"}]},
             "not an object": [1],
@@ -682,8 +693,17 @@ class TestUpload(CloudTestCase):
                 self.cloud.upload(path)
             self.assertIs(caught.exception.outcome_unknown, unknown)
         self.service.fail["GET /api/v1/traces/tr_1"] = (200, {"trace": {}}, None)
-        with self.assertRaisesRegex(TransportError, "unusable trace"):
+        with self.assertRaisesRegex(TransportError, "unusable reply"):
             self.cloud.get("tr_1")
+        for route, call in {
+            "GET /api/v1/me": self.cloud.me,
+            "GET /api/v1/traces": lambda: list(self.cloud.list()),
+            "POST /api/v1/traces/tr_1/ticket": lambda: self.cloud.download("tr_1"),
+            "POST /api/v1/device/code": self.cloud.device_login,
+        }.items():
+            self.service.fail[route] = (200, {}, None)
+            with self.assertRaisesRegex(TransportError, "unusable reply"):
+                call()
         with self.assertRaisesRegex(TransportError, "Could not reach"):
             VizCloud(RW_TOKEN, "http://127.0.0.1:1").me()
 
@@ -709,6 +729,18 @@ class TestDownload(CloudTestCase):
             self.cloud.download(self.trace_id, self.tmp)
         self.cloud.download(self.trace_id, self.tmp, overwrite=True)
         self.assertEqual(self.read(path), self.data)
+        with open(self.output("new"), "w"):
+            pass  # Permissions are those of any new file.
+        self.assertEqual(os.stat(path).st_mode, os.stat(self.output("new")).st_mode)
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            self.cloud.download(self.trace_id, os.devnull, overwrite=True)
+        # A file that appears during the download is kept.
+        path = self.output("late.json.gz")
+        with self.assertRaises(FileExistsError):
+            self.cloud.download(
+                self.trace_id, path, progress=lambda *_: open(path, "w").close()
+            )
+        self.assertEqual(os.path.getsize(path), 0)
 
         path = self.cloud.download(self.trace_id, self.output("a.json"))
         self.assertEqual(json.loads(self.read(path)), make_report())
@@ -745,6 +777,8 @@ class TestDownload(CloudTestCase):
             (DownloadError, file, (403, b"expired", None)),
             (DownloadError, file, (404, b"gone", None)),
             (DownloadError, file, (200, b"not gzip", None)),
+            (DownloadError, file, (200, b"", None)),
+            (DownloadError, file, (200, self.data[:-9] + b"damaged!!", None)),
             (
                 TransportError,
                 ticket,
@@ -997,12 +1031,17 @@ class TestCommand(CloudTestCase):
             self.assertIn(
                 f"{self.service.url}/device and enter the code ABCD-EFGH", err
             )
-            self.assertIn("Sign in as alice@example.com? [y/N]", err)
+            self.assertIn("Sign in as alice@example.com? (If not,", err)
             self.assertNotIn(RW_TOKEN, err)
             self.assertEqual(load_token(), RW_TOKEN)
 
             # Someone else approved it.
             delete_token()
+            # Nothing is requested if the token could not be saved.
+            with mock.patch("os.replace", side_effect=PermissionError("read-only")):
+                n = len(self.service.requests)
+                code, _, err = self.cli("auth", "login", tty=True)
+                self.assertEqual((code, len(self.service.requests)), (1, n))
             code, _, err = self.cli("auth", "login", stdin="\n", tty=True)
             self.assertEqual((code, load_token()), (1, None))
             self.assertIn("not signed in", err)
@@ -1070,6 +1109,17 @@ class TestCommand(CloudTestCase):
         self.assertIn("may still have been stored", err)
         self.service.fail.clear()
 
+        # What was uploaded before Ctrl-C is not lost.
+        upload = VizCloud.upload
+        with mock.patch.object(VizCloud, "upload", autospec=True) as interrupted:
+            interrupted.side_effect = [upload(self.cloud, good), KeyboardInterrupt]
+            code, out, err = self.cli("upload", good, good, good, "--json")
+        self.assertEqual(code, 130)
+        results = json.loads(out)
+        self.assertEqual([result["ok"] for result in results], [True, False, False])
+        self.assertEqual(results[1]["error"]["code"], "Interrupted")
+        self.assertIn("vizcloud list", err)
+
         with mock.patch("webbrowser.open") as browser:
             code, out, err = self.cli("upload", good, "-t", "T", "--web", tty=True)
         browser.assert_called_once_with(out.strip())
@@ -1117,6 +1167,13 @@ class TestCommand(CloudTestCase):
         self.assertEqual((code, out), (0, ""))
         self.assertEqual(json.loads(self.last_bytes), make_report())
         self.assertEqual(self.cli(*download, "-", tty=True)[0], 2)
+        # A share link works without a usable token.
+        link = self.cloud.update(trace_id, visibility="unlisted_link").share_url
+        with mock.patch.dict(os.environ, {"VIZTRACER_TOKEN": "a b"}):
+            self.assertEqual(self.cli("download", link, "-o", path, "-f")[0], 0)
+            self.assertEqual(self.cli("download", trace_id)[0], 2)
+        with mock.patch.dict(os.environ, {"VIZTRACER_TOKEN": "vt_pat_wrong"}):
+            self.assertIn("Check the VIZTRACER_TOKEN", self.cli("list")[2])
         code, _, err = self.cli("download", "tr_0000000000000009")
         self.assertEqual(code, 1)
         self.assertIn("(request id: req_1)", err)
@@ -1138,6 +1195,13 @@ class TestCommand(CloudTestCase):
         code, out, _ = self.cli("list", "--all", tty=True)
         self.assertRegex(out, "ID +TITLE +SIZE .*\ntr_0+2 +trace 2 +2.0 KiB ")
         self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x1b", self.cli("list")[1])
+        if sys.platform != "win32":  # vizcloud list | head
+            reader, writer = os.pipe()
+            os.close(reader)
+            with open(writer, "w") as stdout:
+                with mock.patch.multiple(sys, stdout=stdout, argv=["vizcloud", "ls"]):
+                    self.assertEqual(cloud_main(), 1)
         self.assertIn("…", out)
 
         error = {"code": "RATE_LIMITED", "message": "Too many requests"}

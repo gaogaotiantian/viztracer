@@ -17,7 +17,7 @@ from typing import Any
 
 from .. import __version__
 from ..util import format_size
-from .auth import delete_token, normalize_url, save_token
+from .auth import CredentialsFile, delete_token, normalize_url, save_token
 from .client import SORTS, VizCloud
 from .errors import (
     APIError,
@@ -183,7 +183,12 @@ class CloudUI:
         self.args = self.create_parser().parse_args()
         self.console.quiet = self.args.quiet
         try:
-            return self.args.run() or 0  # print_help returns None.
+            status = self.args.run() or 0  # print_help returns None.
+            sys.stdout.flush()
+            return status
+        except BrokenPipeError:  # vizcloud list | head
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            return 1
         except ValueError as e:  # The library's word for a bad argument.
             self.console.error(str(e))
             return 2
@@ -191,7 +196,10 @@ class CloudUI:
             self.console.error(self.explain(e))
             return 1
         except KeyboardInterrupt:
-            self.console.error("interrupted")
+            hint = ""
+            if self.args.run == self.upload:
+                hint = "; check `vizcloud list` before uploading again"
+            self.console.error(f"interrupted{hint}")
             return 130
         finally:
             self.console.end_progress()
@@ -207,7 +215,10 @@ class CloudUI:
             )
         if isinstance(e, APIError):
             if isinstance(e, AuthenticationError) and e.status is not None:
-                text += "\nSign in again with: vizcloud auth login"
+                if os.environ.get("VIZTRACER_TOKEN"):
+                    text += "\nCheck the VIZTRACER_TOKEN variable."
+                else:
+                    text += "\nSign in again with: vizcloud auth login"
             if e.retry_after:
                 text += f"\nTry again in {e.retry_after} seconds."
             if e.request_id:
@@ -221,15 +232,18 @@ class CloudUI:
         if self.args.with_token:
             token = self._read_token(url)
         else:
+            # Fails now if a token cannot be saved, not once there is one.
+            CredentialsFile().check()
             token = self._device_login(url)
         account = VizCloud(token, url).me()
         # Someone else could have approved the code with their own account.
         if not self.args.with_token and sys.stdin.isatty():
             assert account.user is not None
-            if not self.console.confirm(f"Sign in as {account.user['email']}?"):
-                self.console.error(
-                    f"not signed in. You can delete the new token at {url}/settings"
-                )
+            if not self.console.confirm(
+                f"Sign in as {account.user['email']}? "
+                f"(If not, delete the new token at {url}/settings)"
+            ):
+                self.console.error("not signed in.")
                 return 1
         # Shown even with --quiet, for the same reason.
         self.console.show(self._describe(account))
@@ -331,38 +345,49 @@ class CloudUI:
         results: list[dict[str, Any]] = [
             {"file": path, "ok": False, "error": not_attempted} for path in args.files
         ]
-        for result in results:
-            path = result["file"]
-            try:
-                trace = cloud.upload(
-                    path,
-                    title=args.title,
-                    description=args.description,
-                    tags=args.tag,
-                    strip_source=args.strip_source or args.scrub,
-                    anonymize_paths=args.anonymize_paths or args.scrub,
-                    progress=self.console.progress,
-                )
-            except (VizCloudError, OSError) as e:
-                result["error"] = self._error_record(e)
-                self.console.error(f"{path}: {self.explain(e)}")
-                if isinstance(e, (UnsupportedTraceError, LimitError, OSError)):
-                    continue  # Only this file is the problem.
-                break
-            del result["error"]
-            self.console.info(f"Uploaded {path} as {trace.id} (private)")
-            if args.share:
-                trace = self._share(cloud, trace, result)
-            result.update(ok=True, viewUrl=trace.view_url, shareUrl=trace.share_url)
-            result["trace"] = trace.raw
-            url = trace.share_url or trace.view_url
-            if not args.json:
-                print(url, flush=True)
-            if args.web:
-                webbrowser.open(url)
-        if args.json:
-            print(json.dumps(results))
+        try:
+            for result in results:
+                if not self._upload_file(cloud, result):
+                    break
+        finally:  # Also when interrupted: some files may be stored already.
+            if args.json:
+                print(json.dumps(results))
         return int(any(not r["ok"] or "shareError" in r for r in results))
+
+    def _upload_file(self, cloud: VizCloud, result: dict[str, Any]) -> bool:
+        """Upload one file and fill in its `result`. False ends the batch."""
+        args, path = self.args, result["file"]
+        try:
+            trace = cloud.upload(
+                path,
+                title=args.title,
+                description=args.description,
+                tags=args.tag,
+                strip_source=args.strip_source or args.scrub,
+                anonymize_paths=args.anonymize_paths or args.scrub,
+                progress=self.console.progress,
+            )
+        except (VizCloudError, OSError) as e:
+            result["error"] = self._error_record(e)
+            self.console.error(f"{path}: {self.explain(e)}")
+            # Go on if only this file is the problem.
+            return isinstance(e, (UnsupportedTraceError, LimitError, OSError))
+        except KeyboardInterrupt:
+            message = "Interrupted; the trace may have been stored."
+            result["error"] = {"code": "Interrupted", "message": message}
+            raise
+        del result["error"]
+        result.update(ok=True, viewUrl=trace.view_url, shareUrl=None, trace=trace.raw)
+        self.console.info(f"Uploaded {path} as {trace.id} (private)")
+        if args.share:
+            trace = self._share(cloud, trace, result)
+            result.update(shareUrl=trace.share_url, trace=trace.raw)
+        url = trace.share_url or trace.view_url
+        if not args.json:
+            print(url, flush=True)
+        if args.web:
+            webbrowser.open(url)
+        return True
 
     @staticmethod
     def _error_record(e: Exception) -> dict[str, str]:
@@ -374,8 +399,8 @@ class CloudUI:
         If that fails or the user says no, `trace` is returned as it is.
         """
         self.console.info(
-            "Anyone with the link can see the function arguments, return values "
-            "and print or logging events in the trace."
+            "Anyone with the link can see everything recorded in the trace, such as "
+            "arguments, variables, printed text and exception messages."
         )
         if trace.has_source_code and not self.args.yes:
             warning = (
@@ -405,8 +430,10 @@ class CloudUI:
         to_stdout = args.output == "-"
         if to_stdout and sys.stdout.isatty():
             raise ValueError("refusing to write a trace to the terminal.")
+        # A share link needs no token, so a broken one must not get in the way.
+        cloud = VizCloud(False) if "/s/" in args.target else VizCloud()
         try:
-            path = VizCloud().download(
+            path = cloud.download(
                 args.target,
                 sys.stdout.buffer if to_stdout else args.output,
                 overwrite=args.force,
@@ -447,7 +474,8 @@ class CloudUI:
             for t in traces:
                 fields = [t.id, t.title, str(t.compressed_bytes)]
                 fields += [t.created_at.isoformat(), t.visibility, ",".join(t.tags)]
-                print("\t".join(" ".join(field.split()) for field in fields))
+                fields = [" ".join(field.split()) for field in fields]
+                print("\t".join(map(self.console.printable, fields)))
         if has_more:
             self.console.info(f"Showing the first {args.limit}; see --limit and --all.")
         return 0

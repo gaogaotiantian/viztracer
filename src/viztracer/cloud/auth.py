@@ -13,7 +13,7 @@ from typing import Any
 
 from ..util import replace_file
 from .errors import APIError, AuthenticationError, TransportError, VizCloudError
-from .transport import Transport
+from .transport import Transport, expect_fields
 
 DEFAULT_URL = "https://viztracer.dev"
 
@@ -55,8 +55,10 @@ class CredentialsFile:
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
-            if not isinstance(data, dict):
-                raise ValueError("not a JSON object")
+            if not isinstance(data, dict) or not all(
+                isinstance(entry, dict) for entry in data.values()
+            ):
+                raise ValueError("it does not map addresses to tokens")
         except FileNotFoundError:
             return {}
         except ValueError as e:
@@ -66,9 +68,13 @@ class CredentialsFile:
             ) from None
         return data
 
+    def check(self) -> None:
+        """Raise an error if the file is damaged or cannot be written."""
+        self.write(self.read())
+
     def write(self, data: dict[str, dict[str, Any]]) -> None:
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-        with replace_file(self.path) as f:
+        with replace_file(self.path, mode=0o600) as f:
             f.write(json.dumps(data, indent=2).encode())
 
 
@@ -115,6 +121,7 @@ class DeviceLogin:
     `user_code`, then call `wait`.
     """
 
+    @expect_fields()
     def __init__(self, transport: Transport, name: str) -> None:
         grant = transport.request("POST", "/device/code", json_body={}, auth=False)
         code = grant["userCode"]
@@ -144,7 +151,7 @@ class DeviceLogin:
             except TransportError:
                 continue  # A dropped connection should not end the login.
             except APIError as e:
-                if e.code != "RATE_LIMITED":
+                if e.status not in (429, 500, 503):
                     raise
                 time.sleep(e.retry_after or 0)
                 continue
@@ -160,5 +167,5 @@ class DeviceLogin:
             elif status != "authorization_pending":
                 break
         raise AuthenticationError(
-            "EXPIRED_TOKEN", "The code expired before it was approved. Start again."
+            "EXPIRED_TOKEN", "The code expired or was already used. Start again."
         )

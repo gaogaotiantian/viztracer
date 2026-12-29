@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import io
@@ -9,8 +10,8 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
-from typing import IO, Any
+from collections.abc import Callable, Iterator
+from typing import Any
 
 from .. import __version__
 from .errors import (
@@ -24,12 +25,12 @@ from .errors import (
 ProgressCallback = Callable[[str, int, int | None], None]
 
 
-class ProgressReader:
+class ProgressReader(io.RawIOBase):
     """A readable stream that reports how much of it has been read."""
 
     def __init__(
         self,
-        stream: IO[bytes] | http.client.HTTPResponse,
+        stream: io.BytesIO | http.client.HTTPResponse,
         phase: str,
         total: int | None,
         progress: ProgressCallback | None,
@@ -40,15 +41,22 @@ class ProgressReader:
         self.done = 0
         self.progress = progress
 
-    def read(self, size: int = -1) -> bytes:
-        chunk = self.stream.read(size)
-        self.done += len(chunk)
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        size = self.stream.readinto(buffer)
+        self.done += size
         if self.progress is not None:
             self.progress(self.phase, self.done, self.total)
-        return chunk
+        return size
+
+    def close(self) -> None:
+        self.stream.close()
+        super().close()
 
 
-class DownloadStream(ProgressReader):
+class DownloadReader(ProgressReader):
     """The body of a download. Reading raises TransportError if it breaks off."""
 
     def __init__(
@@ -56,20 +64,23 @@ class DownloadStream(ProgressReader):
     ) -> None:
         super().__init__(response, "downloading", response.length, progress)
 
-    def read(self, size: int = -1) -> bytes:
+    def readinto(self, buffer: Any) -> int:
         try:
-            chunk = super().read(size)
+            size = super().readinto(buffer)
         except (OSError, http.client.HTTPException) as e:
             raise TransportError(f"The download failed: {e}") from None
-        if not chunk and self.total is not None and self.done < self.total:
+        if not size and self.total is not None and self.done < self.total:
             raise TransportError("The download stopped before the end of the file.")
-        return chunk
+        return size
 
-    def __enter__(self) -> "DownloadStream":
-        return self
 
-    def __exit__(self, *args: Any) -> None:
-        self.stream.close()
+@contextlib.contextmanager
+def expect_fields() -> Iterator[None]:
+    """Raise TransportError if a reply lacks a field that is read in the block."""
+    try:
+        yield
+    except (LookupError, TypeError) as e:
+        raise TransportError(f"The service sent an unusable reply: {e!r}") from None
 
 
 class Transport:
@@ -120,7 +131,9 @@ class Transport:
         request.add_header("X-Trace-Meta", encoded_meta.rstrip(b"=").decode())
         return self._send(request, is_upload=True)
 
-    def download(self, url: str, progress: ProgressCallback | None) -> DownloadStream:
+    def download(
+        self, url: str, progress: ProgressCallback | None
+    ) -> io.BufferedReader:
         """Open a download address."""
         # http only when the service itself runs on this machine.
         schemes = ("https", urllib.parse.urlsplit(self.url).scheme)
@@ -138,7 +151,7 @@ class Transport:
             ) from None
         except (OSError, http.client.HTTPException) as e:
             raise TransportError(f"The download failed: {e}") from None
-        return DownloadStream(response, progress)
+        return io.BufferedReader(DownloadReader(response, progress), 64 * 1024)
 
     def _api_request(
         self, method: str, path: str, auth: bool

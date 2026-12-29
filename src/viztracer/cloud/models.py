@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..util import format_size
-from .errors import LimitError, TransportError
+from .errors import LimitError
+from .transport import expect_fields
 
 VISIBILITIES = ("private", "unlisted_link")
 
@@ -88,27 +89,25 @@ class Trace:
     raw: dict[str, Any] = field(repr=False)
 
     @classmethod
+    @expect_fields()
     def _from_reply(cls, record: Any, url: str) -> "Trace":
-        try:
-            return cls(
-                id=record["id"],
-                title=record["title"],
-                description=record["description"],
-                tags=tuple(record["tags"]),
-                visibility=record["visibility"],
-                has_source_code=record["hasSourceCode"],
-                is_scrubbed=record["isScrubbed"],
-                summary=record["summary"],
-                view_url=f"{url}/t/{record['id']}",
-                share_url=record["shareUrl"],
-                compressed_bytes=record["compressedBytes"],
-                created_at=_time(record["createdAt"]),
-                updated_at=_time(record["updatedAt"]),
-                expires_at=_time(record["expiresAt"]),
-                raw=record,
-            )
-        except (LookupError, TypeError) as e:
-            raise TransportError(f"The service sent an unusable trace: {e!r}") from None
+        return cls(
+            id=record["id"],
+            title=record["title"],
+            description=record["description"],
+            tags=tuple(record["tags"]),
+            visibility=record["visibility"],
+            has_source_code=record["hasSourceCode"],
+            is_scrubbed=record["isScrubbed"],
+            summary=record["summary"],
+            view_url=f"{url}/t/{record['id']}",
+            share_url=record["shareUrl"],
+            compressed_bytes=record["compressedBytes"],
+            created_at=_time(record["createdAt"]),
+            updated_at=_time(record["updatedAt"]),
+            expires_at=_time(record["expiresAt"]),
+            raw=record,
+        )
 
 
 @dataclass(frozen=True)
@@ -135,6 +134,7 @@ class Account:
     raw: dict[str, Any] = field(repr=False)
 
     @classmethod
+    @expect_fields()
     def _from_reply(cls, reply: dict[str, Any]) -> "Account":
         token = reply["token"]
         return cls(
