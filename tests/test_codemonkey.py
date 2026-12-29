@@ -169,18 +169,22 @@ class TestInstrumentation(CmdlineTmpl):
         script = """
             class P:
                 def __repr__(self):
-                    a = self
-                    b = self
+                    a = self  # !viztracer: log
+                    b = self  # !viztracer: log
                     return "42"
 
             def f():
-                p = P()
+                p = P()  # !viztracer: log
 
             f()
         """
-        for option in ("--log_var", "--log_func_exec"):
-            with self.subTest(option=option):
-                self.check_instrument([option, ".*"], script, ["p = 42"])
+        for args, logged in (
+            (["--log_var", ".*"], "p = 42"),
+            (["--log_func_exec", ".*"], "p = 42"),
+            (["--magic_comment"], '{"object": "42"}'),
+        ):
+            with self.subTest(args=args):
+                self.check_instrument(args, script, [logged])
 
     def test_raise_evaluated_once(self):
         script = """
