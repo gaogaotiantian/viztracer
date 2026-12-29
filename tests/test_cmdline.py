@@ -1251,17 +1251,6 @@ class TestCommandLineBasic(CmdlineTmpl):
                 check_func=lambda data: self.assertEqual(data, original_data),
             )
 
-            # The first bytes of a file made by --compress in 1.1.1
-            cvf_file = os.path.join(tmpdir, "result.cvf")
-            with open(cvf_file, "wb") as f:
-                f.write(bytes.fromhex("010000000000000002de49090000000000de4909"))
-            self.template(
-                ["viztracer", "--decompress", cvf_file],
-                success=False,
-                expected_output_file=None,
-                expected_stdout="made by viztracer 1.x",
-            )
-
     def test_show_version(self):
         result = self.template(
             ["viztracer", "--version"], script=None, expected_output_file=None

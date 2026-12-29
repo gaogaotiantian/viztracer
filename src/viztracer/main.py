@@ -786,12 +786,6 @@ class VizUI:
             with lzma.open(file_to_decompress, "rt", encoding="utf-8") as cf:
                 data = json.load(cf)
         except (lzma.LZMAError, EOFError, ValueError) as e:
-            if file_to_decompress.endswith(".cvf"):
-                return False, (
-                    f"Unable to decompress {file_to_decompress}: 2.0 can't read the "
-                    ".cvf files made by viztracer 1.x. Convert it to json with "
-                    '`viztracer --decompress` from 1.x (pip install "viztracer<2")'
-                )
             return False, f"Unable to decompress {file_to_decompress}: {e}"
 
         with open(output_file, "w", encoding="utf-8") as f:
