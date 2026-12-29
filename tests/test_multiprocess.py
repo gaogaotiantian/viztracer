@@ -263,6 +263,37 @@ class TestSubprocess(CmdlineTmpl):
                 check_func=check_func,
             )
 
+    def test_init_kwargs(self):
+        script = textwrap.dedent("""
+            import json
+            import subprocess
+            import sys
+            from viztracer import VizTracer, get_tracer
+
+            def child_work():
+                pass
+
+            if len(sys.argv) == 1:
+                init_kwargs = json.dumps(get_tracer().init_kwargs)
+                subprocess.run([sys.executable, __file__, init_kwargs], check=True)
+            else:
+                tracer = VizTracer(**json.loads(sys.argv[1]))
+                tracer.register_exit()
+                tracer.start()
+                child_work()
+        """)
+
+        def check_func(data):
+            names = [entry["name"].split(" ")[0] for entry in data["traceEvents"]]
+            self.assertIn("child_work", names)
+
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
+        )
+
     def test_subprocess_shell_true(self):
         script = textwrap.dedent("""
             import subprocess
