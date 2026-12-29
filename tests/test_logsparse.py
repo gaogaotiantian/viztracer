@@ -445,14 +445,6 @@ class TestLogOnly(BaseTmpl):
             outer()
         self.assertEqual(self.names(tracer), ["leaf", "child", "marked", "outer"])
 
-        # include_files skips the wrapper with trace_self, not its depth
-        with self.trace(
-            log_only=True, trace_self=True, include_files=[__file__]
-        ) as tracer:
-            marked()
-            marked()
-        self.assertEqual(self.names(tracer), ["child", "marked"] * 2)
-
         with self.assertRaises(ValueError):
             VizTracer(log_only=True, log_sparse=True)
         with self.assertRaises(ValueError):
@@ -460,7 +452,8 @@ class TestLogOnly(BaseTmpl):
 
     def test_pause_and_recursion(self):
         # print() pauses the tracer with log_print, which used to shift the
-        # depth. A recursive @log_only counts from the outermost call
+        # depth. A recursive @log_only counts from the outermost call, also
+        # when include_files skips its wrapper with trace_self
         def leaf():
             pass
 
@@ -476,12 +469,13 @@ class TestLogOnly(BaseTmpl):
         def tree(n):
             return 1 if n < 2 else tree(n - 1) + tree(n - 2)
 
-        with self.trace(log_only=True, log_print=True) as tracer:
-            marked()
-            tree(3)
-        self.assertEqual(
-            self.names(tracer), ["child", "marked", "tree", "tree", "tree"]
-        )
+        for kwargs in ({}, {"trace_self": True, "include_files": [__file__]}):
+            with self.trace(log_only=True, log_print=True, **kwargs) as tracer:
+                marked()
+                tree(3)
+            self.assertEqual(
+                self.names(tracer), ["child", "marked", "tree", "tree", "tree"]
+            )
 
         def generator():
             yield

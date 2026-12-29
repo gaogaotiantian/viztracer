@@ -79,9 +79,10 @@ library. The skipped functions don't count for ``max_stack_depth``.
 .. versionchanged:: 2.0
     The functions called by a filtered out function used to be skipped too.
 
-On Python 3.12+, VizTracer stops getting the events of a skipped function after it runs once,
-so the skipped functions cost almost nothing. On Python 3.11, VizTracer checks the calls and
-returns of the skipped functions against the list every time.
+On Python 3.12+, VizTracer disables most events of a skipped function where they happen, after
+they happen once, so the skipped functions cost much less than the traced ones. Its calls of
+Python functions and its exceptions are still checked every time. On Python 3.11, VizTracer
+checks all the calls and returns of the skipped functions against the list every time.
 
 Ignore C Function
 -----------------

@@ -712,10 +712,9 @@ filter_skips_code(TracerObject* self, PyCodeObject* code)
         return 0;
     }
     int is_include = CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES);
-    PyObject* files = is_include ? self->include_files : self->exclude_files;
-    Py_ssize_t length = PyList_GET_SIZE(files);
+    Py_ssize_t length = PyTuple_GET_SIZE(self->filter_files);
     for (Py_ssize_t i = 0; i < length; i++) {
-        PyObject* f = PyList_GET_ITEM(files, i);
+        PyObject* f = PyTuple_GET_ITEM(self->filter_files, i);
         if (PyUnicode_Tailmatch(co_filename, f, 0, PyUnicode_GET_LENGTH(co_filename), -1) > 0) {
             return !is_include;
         }
@@ -1624,6 +1623,18 @@ tracer_claim(TracerObject* self, PyObject* Py_UNUSED(unused))
 static PyObject*
 tracer_start(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
+    // The lists of include_files and exclude_files can change in place, so
+    // the callbacks use a copy that can't change while collecting
+    if (!is_collecting(self) &&
+            CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES | SNAPTRACE_EXCLUDE_FILES)) {
+        PyObject* files = CHECK_FLAG(self->check_flags, SNAPTRACE_INCLUDE_FILES) ?
+                          self->include_files : self->exclude_files;
+        PyObject* filter_files = PySequence_Tuple(files);
+        if (!filter_files) {
+            return NULL;
+        }
+        Py_XSETREF(self->filter_files, filter_files);
+    }
     if (claim_tracer(self) < 0) {
         return NULL;
     }
@@ -2161,8 +2172,11 @@ tracer_log_only_enter(TracerObject* self, PyObject* depth_obj)
         info->ignore_stack_depth = 0;
         if (info->log_only_depth) {
             // Nested @log_only calls count from the outermost one, without
-            // the frame of this wrapper
-            info->log_only_depth += 1;
+            // the frame of this wrapper, which counts unless the filters
+            // skip it with trace_self
+            PyCodeObject* wrapper = PyFrame_GetCode(PyEval_GetFrame());
+            info->log_only_depth += !skip_code(self, info, wrapper);
+            Py_DECREF(wrapper);
         } else {
             if (depth <= 0 || depth > INT_MAX / 2) {
                 depth = INT_MAX / 2;
@@ -2297,6 +2311,7 @@ Tracer_New(PyTypeObject* type, PyObject* args, PyObject* kwargs)
         self->max_stack_depth = 0;
         self->include_files = NULL;
         self->exclude_files = NULL;
+        self->filter_files = NULL;
         self->min_duration = 0;
         self->buffer = NULL;
         self->buffer_head_idx = 0;
@@ -2354,6 +2369,7 @@ Tracer_dealloc(TracerObject* self)
     }
     Py_XDECREF(self->include_files);
     Py_XDECREF(self->exclude_files);
+    Py_XDECREF(self->filter_files);
     PyMem_FREE(self->buffer);
 
     // A thread that exits later must not reach this tracer through its info,

@@ -122,6 +122,8 @@ typedef struct {
     int max_stack_depth;
     PyObject* include_files;
     PyObject* exclude_files;
+    // The include_files or exclude_files the callbacks use, see tracer_start()
+    PyObject* filter_files;
     PyObject* log_func_repr;
     double min_duration;
     struct EventNode* buffer;
