@@ -457,6 +457,9 @@ class HookManager:
             if (tracer := self.multiprocess_tracer) is not None:
                 if tracer.report_server_process is not None:
                     tracer.report_server_process = None
+                # SIGTERM is still blocked. Its handler saves the buffer, which
+                # must not have the parent's events by then
+                tracer._clear_after_fork()
                 if tracer.report_socket_file is not None:
                     # Reconnect to report server in the forked child process
                     # otherwise it conflicts with the parent's connection
