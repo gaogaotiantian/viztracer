@@ -41,6 +41,12 @@ PyObject* sys_monitoring_disable = NULL;
 // Whether the callbacks disabled any events since the last restart_events()
 static int events_disabled = 0;
 
+#if PY_VERSION_HEX < 0x030C0000
+// See cached_filter_skips_code()
+static Py_ssize_t filter_extra_index = -1;
+static uintptr_t last_filter_session = 0;
+#endif
+
 PyObject* curr_task_getters[2] = {0};
 
 #ifdef Py_GIL_DISABLED
@@ -722,6 +728,26 @@ filter_skips_code(TracerObject* self, PyCodeObject* code)
     return is_include;
 }
 
+#if PY_VERSION_HEX < 0x030C0000
+// sys.setprofile can't disable the events of a skipped code, so save the
+// result in the code object, with the session it's for: every start() can
+// have a different filter
+static int
+cached_filter_skips_code(TracerObject* self, PyCodeObject* code)
+{
+    void* extra = NULL;
+    _PyCode_GetExtra((PyObject*)code, filter_extra_index, &extra);
+    uintptr_t cached = (uintptr_t)extra;
+    if (cached >> 1 != self->filter_session) {
+        cached = self->filter_session << 1 | (uintptr_t)filter_skips_code(self, code);
+        if (_PyCode_SetExtra((PyObject*)code, filter_extra_index, (void*)cached) < 0) {
+            PyErr_Clear();
+        }
+    }
+    return cached & 1;
+}
+#endif
+
 // Whether include_files/exclude_files skip the code. Unlike the other
 // filters, this skips only the code itself, not what it calls, so the
 // callbacks skip all the events of the code, its C calls included, and stop
@@ -740,7 +766,11 @@ skip_code(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code)
     if (top->func == (PyObject*)code || (top->prev && top->prev->func == (PyObject*)code)) {
         return 0;
     }
+#if PY_VERSION_HEX < 0x030C0000
+    return cached_filter_skips_code(self, code);
+#else
     return filter_skips_code(self, code);
+#endif
 }
 
 static int
@@ -1634,6 +1664,9 @@ tracer_start(TracerObject* self, PyObject* Py_UNUSED(unused))
             return NULL;
         }
         Py_XSETREF(self->filter_files, filter_files);
+#if PY_VERSION_HEX < 0x030C0000
+        self->filter_session = ++last_filter_session;
+#endif
     }
     if (claim_tracer(self) < 0) {
         return NULL;
@@ -2511,6 +2544,8 @@ PyInit_snaptrace(void)
     sys_monitoring_missing = PyObject_GetAttrString(monitoring, "MISSING");
     sys_monitoring_disable = PyObject_GetAttrString(monitoring, "DISABLE");
     Py_DECREF(monitoring);
+#else
+    filter_extra_index = _PyEval_RequestCodeExtraIndex(NULL);
 #endif
 
     quicktime_init();

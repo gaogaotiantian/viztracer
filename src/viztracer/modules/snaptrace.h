@@ -124,6 +124,10 @@ typedef struct {
     PyObject* exclude_files;
     // The include_files or exclude_files the callbacks use, see tracer_start()
     PyObject* filter_files;
+#if PY_VERSION_HEX < 0x030C0000
+    // Identifies filter_files, unique among all the tracers
+    uintptr_t filter_session;
+#endif
     PyObject* log_func_repr;
     double min_duration;
     struct EventNode* buffer;

@@ -337,6 +337,20 @@ class TestTracerFilter(BaseTmpl):
         tracer.exclude_files.append(filtered)
         self.assertEqual(trace_names(), excluded)
 
+    def test_filters_of_tracers(self):
+        # Each tracer uses its own filter for the same code
+        def callee():
+            pass
+
+        excluding = VizTracer(verbose=0, exclude_files=[__file__])
+        including = VizTracer(verbose=0, include_files=[__file__])
+        for tracer, expected in ((excluding, 0), (including, 1)) * 2:
+            tracer.start()
+            callee()
+            tracer.stop()
+            self.assertEqual(tracer.parse(), expected)
+            tracer.clear()
+
     def test_include_exclude_exception(self):
         tracer = VizTracer(exclude_files=["./src/"], include_files=["./"])
         with self.assertRaises(Exception):
