@@ -111,6 +111,11 @@ Python API
         :param bool decompress: write JSON instead of gzip. By default this
             happens when the output path ends in ``.json``.
 
+        A share link can come from anyone, so a download never writes more
+        than 512 MiB, compressed or decompressed. That is more than any trace
+        takes. Past it, :py:class:`DownloadError` is raised and no file is
+        left; a file object has by then received the first 512 MiB.
+
     .. py:method:: list(*, query=None, tag=None, visibility=None, sort="created_desc", limit=None)
 
         Iterate over your traces, fetching more from the service as needed.
@@ -235,7 +240,8 @@ Every error raised on purpose derives from ``VizCloudError``:
   newer.
 * ``TransportError``: the service could not be reached or sent an unusable
   reply.
-* ``DownloadError``: the file server refused a download, or the file is damaged.
+* ``DownloadError``: the file server refused a download, or the file is damaged
+  or larger than a trace can be.
 
 Invalid arguments raise ``ValueError`` and file problems raise ``OSError``.
 
@@ -324,6 +330,10 @@ A trace is saved as ``<trace id>.json.gz`` in the current folder. ``-o`` picks
 another file or folder, and a name ending in ``.json`` is written
 decompressed. An existing file is kept unless ``--force`` is given. Share
 links can be downloaded without signing in.
+
+A download stops with an error, and leaves no file, if it would write more
+than 512 MiB. No trace is that large, but a file made to expand when
+decompressed can be. Standard output has by then received the first 512 MiB.
 
 List
 ~~~~

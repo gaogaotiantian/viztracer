@@ -62,7 +62,7 @@ class TransportError(VizCloudError):
 
 
 class DownloadError(VizCloudError):
-    """The file server refused a download, or the file is damaged."""
+    """The file server refused a download, or the file is damaged or too large."""
 
     def __init__(self, message: str, *, status: int | None = None) -> None:
         super().__init__(message)
