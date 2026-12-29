@@ -6,16 +6,27 @@ import copy
 import importlib.util
 import re
 from functools import reduce
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from .util import color_print
 
+InstType = Literal[
+    "log_var",
+    "log_number",
+    "log_attr",
+    "log_func_exec",
+    "log_func_entry",
+    "log_exception",
+]
+# {"varnames": [regex, ...]} or {"funcnames": [regex, ...]}, depending on InstType
+InstArgs = dict[str, list[str]]
+
 
 class AstTransformer(ast.NodeTransformer):
-    def __init__(self, inst_type: str, inst_args: dict[str, dict]) -> None:
+    def __init__(self, inst_type: InstType, inst_args: InstArgs) -> None:
         super().__init__()
-        self.inst_type: str = inst_type
-        self.inst_args: dict[str, dict] = inst_args
+        self.inst_type: InstType = inst_type
+        self.inst_args: InstArgs = inst_args
         self.curr_lineno: int = 0
         self.log_func_exec_enable: bool = False
 
@@ -330,7 +341,8 @@ class SourceProcessor:
     Pre-process comments like #!viztracer: log_instant("event")
     """
 
-    def process(self, source: Any):
+    def process(self, source: Any) -> Any:
+        # Only str and bytes are processed, e.g. an ast.AST is returned as is
         if isinstance(source, bytes):
             # Honor the coding cookie and BOM
             source = importlib.util.decode_source(source)
@@ -350,20 +362,20 @@ class SourceProcessor:
 
         return "\n".join(new_lines)
 
-    def line_transform(self, re_match: re.Match) -> str:
+    def line_transform(self, re_match: re.Match[str]) -> str:
         return f"{re_match.group(1)}__viz_tracer__.{re_match.group(2)}"
 
-    def line_transform_condition(self, re_match: re.Match) -> str:
+    def line_transform_condition(self, re_match: re.Match[str]) -> str:
         return f"{re_match.group(1)}if {re_match.group(3)}: __viz_tracer__.{re_match.group(2)};"
 
-    def inline_transform(self, re_match: re.Match) -> str:
+    def inline_transform(self, re_match: re.Match[str]) -> str:
         stmt = re_match.group(1)
         if "=" in stmt:
             val_assigned = stmt[: stmt.index("=")].strip()
             return f"{stmt}; __viz_tracer__.log_var('{val_assigned}', ({val_assigned}))"
         return f"{stmt}; __viz_tracer__.log_instant('{stmt.strip()}')"
 
-    def inline_transform_condition(self, re_match: re.Match) -> str:
+    def inline_transform_condition(self, re_match: re.Match[str]) -> str:
         stmt = re_match.group(1)
         if "=" in stmt:
             val_assigned = stmt[: stmt.index("=")].strip()
@@ -391,11 +403,11 @@ class SourceProcessor:
 class CodeMonkey:
     def __init__(self, file_name: str) -> None:
         self.file_name: str = file_name
-        self._compile: Callable = compile
+        self._compile: Callable[..., Any] = compile
         self.source_processor: SourceProcessor | None = None
         self.ast_transformers: list[AstTransformer] = []
 
-    def add_instrument(self, inst_type: str, inst_args: dict[str, dict]) -> None:
+    def add_instrument(self, inst_type: InstType, inst_args: InstArgs) -> None:
         self.ast_transformers.append(AstTransformer(inst_type, inst_args))
 
     def add_source_processor(self) -> None:
@@ -403,14 +415,15 @@ class CodeMonkey:
 
     def compile(
         self,
-        source,
-        filename,
-        mode,
-        flags=0,
-        dont_inherit=False,
-        optimize=-1,
-        **kwargs,
-    ):
+        source: Any,
+        filename: Any,
+        mode: str,
+        flags: int = 0,
+        dont_inherit: bool = False,
+        optimize: int = -1,
+        **kwargs: Any,
+    ) -> Any:
+        # Replaces builtins.compile(), returns a code object or an ast.AST
         if self.source_processor is not None:
             source = self.source_processor.process(source)
         if self.ast_transformers:

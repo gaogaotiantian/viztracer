@@ -731,7 +731,7 @@ class VizUI:
         sys.argv = command[:]
         return self.run_code(code_string, os.path.abspath(file_name), main_mod.__dict__)
 
-    def run_compress(self):
+    def run_compress(self) -> VizProcedureResult:
         file_to_compress = self.options.compress
         if not file_to_compress or not os.path.exists(file_to_compress):
             return False, f"Unable to find file {file_to_compress}"
@@ -753,7 +753,7 @@ class VizUI:
 
         return True, None
 
-    def run_decompress(self):
+    def run_decompress(self) -> VizProcedureResult:
         file_to_decompress = self.options.decompress
         if not file_to_decompress or not os.path.exists(file_to_decompress):
             return False, f"Unable to find file {file_to_decompress}"
@@ -911,7 +911,7 @@ class VizUI:
             pass
 
 
-def main():
+def main() -> None:
     ui = VizUI()
     success, err_msg = ui.parse(sys.argv)
     if not success:

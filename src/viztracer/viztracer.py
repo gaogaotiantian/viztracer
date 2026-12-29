@@ -22,32 +22,54 @@ import time
 import traceback
 import warnings
 import weakref
-from typing import Any, BinaryIO, Callable, Literal, Sequence, cast
+from types import FrameType, TracebackType
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    BinaryIO,
+    Callable,
+    Concatenate,
+    Literal,
+    ParamSpec,
+    Self,
+    Sequence,
+    TypeVar,
+    cast,
+)
 
 from viztracer.snaptrace import Tracer
 
 from . import __version__
-from .code_monkey import CodeMonkey
+from .code_monkey import CodeMonkey, InstType
 from .patch import (
     install_all_hooks,
     uninstall_all_hooks,
     unpatch_multiprocessing_pool,
 )
 from .report_server import ReportServer
-from .report_writer import FragmentWriter, ReportWriter
+from .report_writer import Fragment, FragmentWriter, ReportWriter
 from .util import frame_stack_has_func, safe_print, same_line_print
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
+
+if TYPE_CHECKING:
+    # Only in the stub of the C module
+    from viztracer.snaptrace import DumpResult  # pragma: no cover
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 # This is the interface of the package. Almost all user should use this
 # class for the functions
 class VizTracer(Tracer):
     @staticmethod
-    def _control(method: Callable) -> Callable:
+    def _control(
+        method: Callable[Concatenate["VizTracer", _P], _R],
+    ) -> Callable[Concatenate["VizTracer", _P], _R]:
         # A method that controls the tracer, see Tracer._control_enter()
         @functools.wraps(method)
-        def wrapper(self: "VizTracer", *args, **kwargs):
+        def wrapper(self: "VizTracer", *args: _P.args, **kwargs: _P.kwargs) -> _R:
             self._control_enter()
             try:
                 return method(self, *args, **kwargs)
@@ -68,7 +90,7 @@ class VizTracer(Tracer):
         ignore_frozen: bool = False,
         log_func_retval: bool = False,
         log_func_args: bool = False,
-        log_func_repr: Callable[..., str] | None = None,
+        log_func_repr: Callable[[Any], str] | None = None,
         log_func_with_objprint: bool = False,
         log_print: bool = False,
         log_gc: bool = False,
@@ -132,7 +154,7 @@ class VizTracer(Tracer):
         if log_only and log_sparse:
             raise ValueError("log_only and log_sparse can't be both set")
         self.log_only = log_only
-        self._gc_finalizer: weakref.finalize | None = None
+        self._gc_finalizer: weakref.finalize[[], "VizTracer"] | None = None
         self.log_gc = log_gc
         self.log_print = log_print
         self.trace_self = trace_self
@@ -152,7 +174,8 @@ class VizTracer(Tracer):
         self.log_audit = log_audit
         self.log_torch = log_torch
         self.ignore_multiprocess = ignore_multiprocess
-        self.torch_profile = None
+        # torch.profiler.profile, while log_torch is tracing
+        self.torch_profile: Any = None
         # (epoch_ns, base_time_ns) samples taken when torch profiler starts and stops
         self.torch_base_times: list[tuple[int, int]] = []
         self.system_print = builtins.print
@@ -172,7 +195,7 @@ class VizTracer(Tracer):
         self._gc_start: float | None = None
 
         self.report_socket_file: io.BufferedRWPair | None = None
-        self.report_server_process: subprocess.Popen | None = None
+        self.report_server_process: subprocess.Popen[bytes] | None = None
         self.report_endpoint = report_endpoint
         if self.report_endpoint is None:
             if (endpoint := os.getenv("VIZTRACER_REPORT_SERVER_ENDPOINT")) is not None:
@@ -200,9 +223,10 @@ class VizTracer(Tracer):
             log_func_repr = objprint.objstr
         self.log_func_repr = log_func_repr
 
-        self._afterfork_cb: Callable | None = None
-        self._afterfork_args: tuple = tuple()
-        self._afterfork_kwargs: dict = {}
+        # See set_afterfork(), called as callback(tracer, *args, **kwargs)
+        self._afterfork_cb: Callable[..., Any] | None = None
+        self._afterfork_args: tuple[Any, ...] = tuple()
+        self._afterfork_kwargs: dict[str, Any] = {}
 
         # load in plugins
         self.plugins = plugins
@@ -221,13 +245,14 @@ class VizTracer(Tracer):
         monkey = CodeMonkey("")
         if options["magic_comment"]:
             monkey.add_source_processor()
-        for inst_type, names_key in (
+        inst_types: tuple[tuple[InstType, str], ...] = (
             ("log_var", "varnames"),
             ("log_number", "varnames"),
             ("log_attr", "varnames"),
             ("log_func_exec", "funcnames"),
             ("log_func_entry", "funcnames"),
-        ):
+        )
+        for inst_type, names_key in inst_types:
             if names := options[inst_type]:
                 monkey.add_instrument(inst_type, {names_key: names})
         if options["log_exception"]:
@@ -253,7 +278,7 @@ class VizTracer(Tracer):
         if self._pycache_dir is not None and os.getpid() == self._pycache_pid:
             shutil.rmtree(self._pycache_dir, ignore_errors=True)
 
-    def __del__(self):
+    def __del__(self) -> None:
         # __init__ may have raised before setting these attributes
         if (
             report_socket_file := getattr(self, "report_socket_file", None)
@@ -344,7 +369,7 @@ class VizTracer(Tracer):
         return ret
 
     @property
-    def init_kwargs(self) -> dict:
+    def init_kwargs(self) -> dict[str, Any]:
         return {
             "tracer_entries": self.tracer_entries,
             "verbose": self.verbose,
@@ -370,11 +395,16 @@ class VizTracer(Tracer):
             **self._early_options,
         }
 
-    def __enter__(self) -> "VizTracer":
+    def __enter__(self) -> Self:
         self.start()
         return self
 
-    def __exit__(self, type, value, trace) -> None:
+    def __exit__(
+        self,
+        type: type[BaseException] | None,
+        value: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
         try:
             self.stop()
             self.save()
@@ -437,10 +467,10 @@ class VizTracer(Tracer):
             print("remote install is not supported on this platform!")
             sys.exit(1)
 
-        def signal_start(signum, frame):
+        def signal_start(signum: int, frame: FrameType | None) -> None:
             self.start()
 
-        def signal_stop(signum, frame):
+        def signal_stop(signum: int, frame: FrameType | None) -> None:
             self.stop()
             self.save()
 
@@ -474,7 +504,9 @@ class VizTracer(Tracer):
             self, event_name, call_frame.f_code.co_filename, call_frame.f_lineno
         )
 
-    def shield_ignore(self, func: Callable, *args, **kwargs):
+    def shield_ignore(
+        self, func: Callable[_P, _R], *args: _P.args, **kwargs: _P.kwargs
+    ) -> _R:
         prev_ignore_stack = None
         try:
             prev_ignore_stack = self.setignorestackcounter(0)
@@ -483,7 +515,13 @@ class VizTracer(Tracer):
             if prev_ignore_stack is not None:
                 self.setignorestackcounter(prev_ignore_stack)
 
-    def set_afterfork(self, callback: Callable, *args, **kwargs) -> None:
+    def set_afterfork(
+        self,
+        callback: Callable[Concatenate["VizTracer", _P], Any],
+        *args: _P.args,
+        **kwargs: _P.kwargs,
+    ) -> None:
+        # The forked child calls callback(tracer, *args, **kwargs)
         self._afterfork_cb = callback
         self._afterfork_args = args
         self._afterfork_kwargs = kwargs
@@ -546,7 +584,7 @@ class VizTracer(Tracer):
                 raise
 
     @_control
-    def stop(self, stop_option: str | None = None) -> None:
+    def stop(self, stop_option: Literal["flush_as_finish"] | None = None) -> None:
         if self._started:
             # Also stops collecting the events of log_sparse
             self._stop(stop_option)
@@ -565,7 +603,7 @@ class VizTracer(Tracer):
         super().start()
         self.enable = True
 
-    def _stop(self, stop_option: str | None = None) -> None:
+    def _stop(self, stop_option: Literal["flush_as_finish"] | None = None) -> None:
         super().stop(stop_option)
         self.enable = False
 
@@ -580,7 +618,7 @@ class VizTracer(Tracer):
         super().clear()
 
     @_control
-    def dump(self, f: BinaryIO, pid: int, process_name: str) -> dict[str, Any]:
+    def dump(self, f: BinaryIO, pid: int, process_name: str) -> "DumpResult":
         return super().dump(f, pid, process_name)
 
     @_control
@@ -646,7 +684,7 @@ class VizTracer(Tracer):
         finally:
             self.data = previous
 
-    def _read_torch_trace(self) -> list[dict]:
+    def _read_torch_trace(self) -> list[dict[str, Any]]:
         import tempfile
 
         assert self.torch_profile is not None
@@ -663,7 +701,7 @@ class VizTracer(Tracer):
             writer.add_events(self._read_torch_trace(), {})
 
         if self.parsed:
-            metadata = dict(self.data["metadata"])
+            metadata: dict[str, Any] = dict(self.data["metadata"])
             metadata["viztracer_base_time_ns"] = self.get_base_time()
             writer.add_events(self.data["traceEvents"], metadata)
         else:
@@ -731,7 +769,7 @@ class VizTracer(Tracer):
         try:
             writer = FragmentWriter(cast(BinaryIO, self.report_socket_file))
             self._write_fragment(writer)
-            trailer = {
+            trailer: Fragment = {
                 "metadata": writer.metadata or {},
                 "functions": writer.functions,
                 "total_events": writer.total_events,
@@ -824,7 +862,7 @@ class VizTracer(Tracer):
             ):
                 signal.signal(signal.SIGURG, signal.SIG_DFL)
 
-    def _sigterm_handler(self, signum, frame) -> None:
+    def _sigterm_handler(self, signum: int, frame: FrameType | None) -> None:
         # Save the trace now, exit_routine() then terminates the process by
         # SIGTERM like an untraced one. Don't raise SystemExit, code that
         # catches it would keep running, e.g. concurrent.futures' workers.
@@ -864,7 +902,7 @@ class VizTracer(Tracer):
             # waiting like Ctrl+C does, exit_routine() then dies by SIGTERM
             self.report_server_process.send_signal(signal.SIGINT)
 
-    def _sigurg_handler(self, signum, frame) -> None:
+    def _sigurg_handler(self, signum: int, frame: FrameType | None) -> None:
         # Does nothing, but a Python handler makes SIGURG interrupt a blocking
         # wait, see patch_multiprocessing_pool()
         pass
@@ -940,7 +978,9 @@ class VizTracer(Tracer):
         except Exception:
             return f"<{fmt.__name__} failed: {type(val).__name__}>"
 
-    def add_variable(self, name: str, var: Any, event: str = "instant") -> None:
+    def add_variable(
+        self, name: str, var: Any, event: Literal["instant", "counter"] = "instant"
+    ) -> None:
         if self.enable:
             if event == "counter" and isinstance(var, (int, float)):
                 self.add_counter(name, {name: var})
@@ -949,7 +989,7 @@ class VizTracer(Tracer):
             else:
                 raise ValueError(f"{event} is not supported")
 
-    def add_exception(self, name: str, exc: Any) -> Any:
+    def add_exception(self, name: str, exc: _R) -> _R:
         # log_exception rewrites `raise X` to `raise add_exception(name, X)`
         self.add_variable(name, exc)
         return exc
@@ -957,7 +997,7 @@ class VizTracer(Tracer):
     def overload_print(self) -> None:
         self.system_print = builtins.print
 
-        def new_print(*args, **kwargs):
+        def new_print(*args: Any, **kwargs: Any) -> None:
             paused = self.pause()
             try:
                 file = io.StringIO()

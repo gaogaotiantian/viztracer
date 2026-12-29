@@ -57,7 +57,7 @@ def stop_attach() -> None:
         attach_status.attached = False
 
 
-def uninstall_attach():
+def uninstall_attach() -> None:
     attach_status.created_tracer = False
     attach_status.save_path = ""
     attach_status.attached = False

@@ -20,13 +20,13 @@ import time
 import traceback
 import urllib.parse
 from http import HTTPStatus
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 dir_lock = threading.Lock()
 
 
 @contextlib.contextmanager
-def chdir_temp(d: str):
+def chdir_temp(d: str) -> Iterator[None]:
     with dir_lock:
         curr_cwd = os.getcwd()
         os.chdir(d)
@@ -61,34 +61,38 @@ class HttpHandler(http.server.SimpleHTTPRequestHandler):
         except ValueError:
             return None
 
-    def end_headers(self):
+    def end_headers(self) -> None:
         self.send_header("Cache-Control", "no-store")
-        return super().end_headers()
+        super().end_headers()
 
-    def log_message(self, format, *args):
+    def log_message(self, format: str, *args: Any) -> None:
         # To quiet the http server
         pass
 
 
 class ExternalProcessorHandler(HttpHandler):
-    def __init__(self, server_thread: "ServerThread", *args, **kwargs) -> None:
+    def __init__(
+        self, server_thread: "ServerThread", *args: Any, **kwargs: Any
+    ) -> None:
         self.server_thread = server_thread
         super().__init__(*args, **kwargs)
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         self.server.last_request = self.path
         self.server_thread.notify_active()
         self.directory = os.path.join(os.path.dirname(__file__), "web_dist")
         with chdir_temp(self.directory):
-            return super().do_GET()
+            super().do_GET()
 
 
 class PerfettoHandler(HttpHandler):
-    def __init__(self, server_thread: "ServerThread", *args, **kwargs) -> None:
+    def __init__(
+        self, server_thread: "ServerThread", *args: Any, **kwargs: Any
+    ) -> None:
         self.server_thread = server_thread
         super().__init__(*args, **kwargs)
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         self.server.last_request = self.path
         self.server_thread.notify_active()
         if self.path.endswith("localtrace"):
@@ -103,16 +107,18 @@ class PerfettoHandler(HttpHandler):
         else:
             self.directory = os.path.join(os.path.dirname(__file__), "web_dist")
             with chdir_temp(self.directory):
-                return super().do_GET()
+                super().do_GET()
 
 
 class DirectoryHandler(HttpHandler):
-    def __init__(self, directory_viewer: "DirectoryViewer", *args, **kwargs) -> None:
+    def __init__(
+        self, directory_viewer: "DirectoryViewer", *args: Any, **kwargs: Any
+    ) -> None:
         self.directory_viewer = directory_viewer
         kwargs["directory"] = directory_viewer.base_path
         super().__init__(*args, **kwargs)
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         if self.path.endswith("json"):
             path = self.translate_path(self.path)
             if not os.path.isfile(path) or not self.is_in_directory(path):
@@ -133,7 +139,7 @@ class DirectoryHandler(HttpHandler):
         # Resolve symlinks so the target is checked, not the name
         return pathlib.Path(os.path.realpath(path)).is_relative_to(self.directory)
 
-    def send_head(self):  # pragma: no cover
+    def send_head(self) -> Any:  # pragma: no cover
         """
         Return list_directory even if there's an index.html in the dir
         """
@@ -156,7 +162,7 @@ class DirectoryHandler(HttpHandler):
                 return self.list_directory(path)
         return super().send_head()
 
-    def list_directory(self, path):  # pragma: no cover
+    def list_directory(self, path: Any) -> Any:  # pragma: no cover
         """
         Almost the same as SimpleHTTPRequestHandler.list_directory, but
             * Does not display file that does not end with json
@@ -248,7 +254,7 @@ class ExternalProcessorProcess:
         atexit.register(self.stop)
         self._wait_start()
 
-    def _wait_start(self):
+    def _wait_start(self) -> None:
         print("Loading and parsing trace data, this could take a while...")
         assert self._process.stderr is not None
         while True:
@@ -256,7 +262,7 @@ class ExternalProcessorProcess:
             if "This server can be used" in line:
                 break
 
-    def stop(self):
+    def stop(self) -> None:
         self._process.terminate()
         try:
             self._process.wait(timeout=2)
@@ -267,8 +273,14 @@ class ExternalProcessorProcess:
 
 class VizViewerTCPServer(socketserver.TCPServer):
     timed_out = False
+    # Only set on the instance once the trace is served or the server timed out
+    trace_served: bool
+    # The path of the last GET request
+    last_request: str
 
-    def __init__(self, host: str | None, port: int, handler: Callable) -> None:
+    def __init__(
+        self, host: str | None, port: int, handler: Callable[..., HttpHandler]
+    ) -> None:
         # Only an explicit host opens the server to other machines and names
         self.check_host = host is None
         super().__init__(("127.0.0.1" if host is None else host, port), handler)

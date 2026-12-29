@@ -3,7 +3,7 @@
 
 import json
 import os
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from .report_writer import ReportWriter
 from .util import print_report_messages
@@ -25,7 +25,8 @@ def combine_reports(
         raise ValueError("Output file must not be an input file")
     os.makedirs(os.path.dirname(output), exist_ok=True)
 
-    def footer(source: BinaryIO) -> tuple[int, dict] | None:
+    def footer(source: BinaryIO) -> tuple[int, dict[str, Any]] | None:
+        # The offset where the events end, and the rest of the report parsed
         header = b'{"traceEvents":['
         marker = b'],"metadata":{'
         if source.read(len(header)) != header:
@@ -97,7 +98,7 @@ def combine_reports(
                 if invalid
                 else "Can't get report of nothing"
             )
-    messages: list[tuple[str, dict]] = []
+    messages: list[tuple[str, dict[str, Any]]] = []
     if invalid:
         messages.append(("invalid_json", {"paths": invalid}))
     if (writer.metadata or {}).get("viztracer_overflow"):

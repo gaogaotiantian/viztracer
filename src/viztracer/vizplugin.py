@@ -4,7 +4,7 @@
 
 import sys
 import weakref
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 from . import __version__
 from .util import color_print, compare_version
@@ -36,7 +36,7 @@ class VizPluginBase:
             "Plugin of viztracer has to implement support_version method"
         )
 
-    def message(self, m_type: str, payload: dict) -> dict:
+    def message(self, m_type: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         """
         This is the only logical interface with VizTracer. To make it simple and flexible,
         we use m_type for message type, and the payload could be any json compatible
@@ -59,7 +59,7 @@ class VizPluginManager:
         self, tracer: "VizTracer", plugins: Sequence[VizPluginBase | str] | None
     ):
         self._tracer_ref = weakref.ref(tracer)
-        self._plugins = []
+        self._plugins: list[VizPluginBase] = []
         if plugins:
             for plugin in plugins:
                 if isinstance(plugin, VizPluginBase):
@@ -113,7 +113,9 @@ class VizPluginManager:
             )
             sys.exit(1)
 
-    def _send_message(self, plugin: VizPluginBase, m_type: str, payload: dict) -> None:
+    def _send_message(
+        self, plugin: VizPluginBase, m_type: str, payload: dict[str, Any]
+    ) -> None:
         # this is the only interface to communicate with vizplugin
         # in the future we may need to do version compatibility
         # here
@@ -133,7 +135,7 @@ class VizPluginManager:
         for plugin in self._plugins:
             self._send_message(plugin, "event", {"when": when})
 
-    def command(self, cmd: dict) -> None:
+    def command(self, cmd: dict[str, Any]) -> None:
         for plugin in self._plugins:
             self._send_message(plugin, "command", cmd)
 
@@ -144,12 +146,12 @@ class VizPluginManager:
         self._plugins = []
 
     def assert_success(
-        self, plugin: VizPluginBase, cmd: dict, ret: dict | None
+        self, plugin: VizPluginBase, cmd: dict[str, Any], ret: dict[str, Any] | None
     ) -> None:
         if not ret or "success" not in ret or not ret["success"]:
             raise VizPluginError(f"{plugin} failed to process {cmd}")
 
-    def resolve(self, version: str, ret: dict) -> None:
+    def resolve(self, version: str, ret: dict[str, Any] | None) -> None:
         if not ret or "action" not in ret:
             return
         tracer = self._tracer_ref()

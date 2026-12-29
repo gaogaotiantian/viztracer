@@ -9,7 +9,8 @@ import os
 import re
 import sys
 from collections.abc import Iterator
-from typing import IO
+from types import FrameType
+from typing import IO, Any, Callable, Literal, Sequence
 
 # Windows macros
 STILL_ACTIVE = 0x103
@@ -46,7 +47,7 @@ if sys.platform == "win32":
         color_support = False
 
 
-def safe_print(*args, **kwargs) -> None:
+def safe_print(*args: Any, **kwargs: Any) -> None:
     # A status message should never stop us from saving the trace,
     # even if the traced program closed or broke stdout
     try:
@@ -55,7 +56,11 @@ def safe_print(*args, **kwargs) -> None:
         pass
 
 
-def color_print(color, s: str, **kwargs) -> None:
+def color_print(
+    color: Literal["HEADER", "OKBLUE", "OKGREEN", "WARNING", "FAIL"],
+    s: str,
+    **kwargs: Any,
+) -> None:
     if color_support:
         safe_print(bcolors.__getattribute__(color) + s + bcolors.ENDC, **kwargs)
     else:  # pragma: no cover
@@ -70,12 +75,15 @@ def set_same_line_print_end(end: str) -> None:
     _same_line_print_end = end
 
 
-def same_line_print(s: str, width: int = 80, **kwargs) -> None:
+def same_line_print(s: str, width: int = 80, **kwargs: Any) -> None:
     safe_print(f"\r{'':<{width}}", end="")  # clear the line
     safe_print(f"\r{s}", end=_same_line_print_end, flush=True, **kwargs)
 
 
-def print_report_messages(messages: list[tuple[str, dict]], verbose: int) -> None:
+def print_report_messages(
+    messages: list[tuple[str, dict[str, Any]]], verbose: int
+) -> None:
+    # messages are (type, args) with the types handled below
     if verbose > 0:
         same_line_print("")
         for msg_type, msg_args in messages:
@@ -178,7 +186,7 @@ def time_str_to_us(t_s: str) -> float:
 
 
 # https://github.com/giampaolo/psutil
-def pid_exists(pid):
+def pid_exists(pid: int) -> bool:
     """Check whether pid exists in the current process table."""
     if pid < 0:
         return False
@@ -246,7 +254,10 @@ def pid_exists(pid):
             return True
 
 
-def frame_stack_has_func(frame, funcs):
+def frame_stack_has_func(
+    frame: FrameType | None, funcs: Sequence[Callable[..., Any]]
+) -> bool:
+    # Whether any of the python functions is running in the stack of frame
     while frame:
         if any(frame.f_code == func.__code__ for func in funcs):
             return True

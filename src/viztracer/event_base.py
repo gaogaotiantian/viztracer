@@ -2,25 +2,51 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import functools
-from typing import Any, Callable, Literal
+from typing import (
+    Any,
+    Callable,
+    Concatenate,
+    Literal,
+    ParamSpec,
+    TypedDict,
+    TypeVar,
+    Unpack,
+    overload,
+)
 
 from .viztracer import VizTracer
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_Self = TypeVar("_Self", bound="_EventBase")
+
+
+class EventConfig(TypedDict, total=False):
+    # Log when a public attribute is written
+    trigger_on_change: bool
+    # Only log these attributes, an empty list means all the public ones
+    include_attributes: list[str]
+    # Don't log these attributes, only used when include_attributes is empty
+    exclude_attributes: list[str]
+
 
 class _EventBase:
-    def __init__(self, tracer: VizTracer, name: str = "", **kwargs) -> None:
-        self._viztracer_tracer: VizTracer = tracer
+    def __init__(
+        self, tracer: VizTracer | None, name: str = "", **kwargs: Unpack[EventConfig]
+    ) -> None:
+        # Nothing is logged without a tracer
+        self._viztracer_tracer: VizTracer | None = tracer
         self._viztracer_name: str = name
         self._viztracer_enable: bool = False
-        self._viztracer_config: dict = {
+        self._viztracer_config: dict[str, Any] = {
             "trigger_on_change": True,
             "include_attributes": [],
             "exclude_attributes": [],
         }
 
-        for key in kwargs:
+        for key, value in kwargs.items():
             if key in self._viztracer_config:
-                self._viztracer_config[key] = kwargs[key]
+                self._viztracer_config[key] = value
 
         self._viztracer_enable = True
 
@@ -62,19 +88,43 @@ class _EventBase:
     def log(self) -> None:
         self._viztracer_log()
 
+    @overload
     @staticmethod
     def triggerlog(
-        method: Callable | None = None,
+        method: Callable[Concatenate[_Self, _P], _R],
         when: Literal["after", "before", "both"] = "after",
-    ) -> Callable:
+    ) -> Callable[Concatenate[_Self, _P], _R]: ...
+
+    @overload
+    @staticmethod
+    def triggerlog(
+        method: None = None,
+        when: Literal["after", "before", "both"] = "after",
+    ) -> Callable[
+        [Callable[Concatenate[_Self, _P], _R]], Callable[Concatenate[_Self, _P], _R]
+    ]: ...
+
+    @staticmethod
+    def triggerlog(
+        method: Callable[Concatenate[_Self, _P], _R] | None = None,
+        when: Literal["after", "before", "both"] = "after",
+    ) -> (
+        Callable[Concatenate[_Self, _P], _R]
+        | Callable[
+            [Callable[Concatenate[_Self, _P], _R]],
+            Callable[Concatenate[_Self, _P], _R],
+        ]
+    ):
         if when not in ["after", "before", "both"]:
             raise ValueError(
                 f"when has to be one of 'after', 'before' or 'both', not {when}"
             )
 
-        def inner(func: Callable) -> Callable:
+        def inner(
+            func: Callable[Concatenate[_Self, _P], _R],
+        ) -> Callable[Concatenate[_Self, _P], _R]:
             @functools.wraps(func)
-            def wrapper(self, *args, **kwargs) -> Any:
+            def wrapper(self: _Self, *args: _P.args, **kwargs: _P.kwargs) -> _R:
                 if when in ("before", "both"):
                     self._viztracer_log()
                 ret = func(self, *args, **kwargs)

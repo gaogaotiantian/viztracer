@@ -7,33 +7,34 @@ import multiprocessing
 import os
 import time
 import warnings
-from typing import Any, Callable, TypeVar, overload
+from typing import Any, Callable, ParamSpec, TypeVar, overload
 
 from .viztracer import VizTracer, get_tracer
 
+P = ParamSpec("P")
 R = TypeVar("R")
 
 
 @overload
 def ignore_function(
-    method: None, tracer: VizTracer | None = None
-) -> Callable[[Callable[..., R]], Callable[..., R]]:
+    method: None = None, tracer: VizTracer | None = None
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
     pass  # pragma: no cover
 
 
 @overload
 def ignore_function(
-    method: Callable[..., R], tracer: VizTracer | None = None
-) -> Callable[..., R]:
+    method: Callable[P, R], tracer: VizTracer | None = None
+) -> Callable[P, R]:
     pass  # pragma: no cover
 
 
 def ignore_function(
-    method: Callable[..., R] | None = None, tracer: VizTracer | None = None
-) -> Callable[..., R] | Callable[[Callable[..., R]], Callable[..., R]]:
-    def inner(func: Callable[..., R]) -> Callable[..., R]:
+    method: Callable[P, R] | None = None, tracer: VizTracer | None = None
+) -> Callable[P, R] | Callable[[Callable[P, R]], Callable[P, R]]:
+    def inner(func: Callable[P, R]) -> Callable[P, R]:
         @functools.wraps(func)
-        def ignore_wrapper(*args, **kwargs) -> Any:
+        def ignore_wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             # We need this to keep trace a local variable
             t = tracer
             if not t:
@@ -56,24 +57,26 @@ def ignore_function(
 
 @overload
 def trace_and_save(
-    method: None, output_dir: str = "./", **viztracer_kwargs
-) -> Callable[[Callable[..., R]], Callable[..., R]]:
+    method: None = None, output_dir: str = "./", **viztracer_kwargs: Any
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
     pass  # pragma: no cover
 
 
 @overload
 def trace_and_save(
-    method: Callable[..., R], output_dir: str = "./", **viztracer_kwargs
-) -> Callable[..., R]:
+    method: Callable[P, R], output_dir: str = "./", **viztracer_kwargs: Any
+) -> Callable[P, R]:
     pass  # pragma: no cover
 
 
 def trace_and_save(
-    method: Callable[..., R] | None = None, output_dir: str = "./", **viztracer_kwargs
-) -> Callable[..., R] | Callable[[Callable[..., R]], Callable[..., R]]:
-    def inner(func: Callable[..., R]) -> Callable[..., R]:
+    method: Callable[P, R] | None = None,
+    output_dir: str = "./",
+    **viztracer_kwargs: Any,
+) -> Callable[P, R] | Callable[[Callable[P, R]], Callable[P, R]]:
+    def inner(func: Callable[P, R]) -> Callable[P, R]:
         @functools.wraps(func)
-        def wrapper(*args, **kwargs) -> Any:
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             tracer = VizTracer(**viztracer_kwargs)
             tracer.start()
             try:
@@ -103,8 +106,11 @@ def trace_and_save(
 
 
 def _sparse_wrapper(
-    func: Callable, dynamic_tracer_check: bool, log_only: bool, depth: int | None = None
-) -> Callable:
+    func: Callable[P, R],
+    dynamic_tracer_check: bool,
+    log_only: bool,
+    depth: int | None = None,
+) -> Callable[P, R]:
     # The wrapper of @log_sparse, and of @log_only if log_only is True
     if not dynamic_tracer_check:
         tracer = get_tracer()
@@ -112,7 +118,7 @@ def _sparse_wrapper(
             return func
 
     @functools.wraps(func)
-    def wrapper(*args, **kwargs) -> Any:
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
         local_tracer = get_tracer() if dynamic_tracer_check else tracer
 
         if local_tracer is None:
@@ -159,23 +165,23 @@ def _sparse_wrapper(
 
 @overload
 def log_sparse(
-    func: None, stack_depth: int = 0, dynamic_tracer_check: bool = False
-) -> Callable[[Callable[..., R]], Callable[..., R]]:
+    func: None = None, stack_depth: int = 0, dynamic_tracer_check: bool = False
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
     pass  # pragma: no cover
 
 
 @overload
 def log_sparse(
-    func: Callable[..., R], stack_depth: int = 0, dynamic_tracer_check: bool = False
-) -> Callable[..., R]:
+    func: Callable[P, R], stack_depth: int = 0, dynamic_tracer_check: bool = False
+) -> Callable[P, R]:
     pass  # pragma: no cover
 
 
 def log_sparse(
-    func: Callable[..., R] | None = None,
+    func: Callable[P, R] | None = None,
     stack_depth: int = 0,
     dynamic_tracer_check: bool = False,
-) -> Callable[..., R] | Callable[[Callable[..., R]], Callable[..., R]]:
+) -> Callable[P, R] | Callable[[Callable[P, R]], Callable[P, R]]:
     if stack_depth > 0:
         # FutureWarning, as it changes what is logged
         warnings.warn(
@@ -194,27 +200,27 @@ def log_sparse(
 
 @overload
 def log_only(
-    func: None, depth: int | None = None, dynamic_tracer_check: bool = False
-) -> Callable[[Callable[..., R]], Callable[..., R]]:
+    func: None = None, depth: int | None = None, dynamic_tracer_check: bool = False
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
     pass  # pragma: no cover
 
 
 @overload
 def log_only(
-    func: Callable[..., R], depth: int | None = None, dynamic_tracer_check: bool = False
-) -> Callable[..., R]:
+    func: Callable[P, R], depth: int | None = None, dynamic_tracer_check: bool = False
+) -> Callable[P, R]:
     pass  # pragma: no cover
 
 
 def log_only(
-    func: Callable[..., R] | None = None,
+    func: Callable[P, R] | None = None,
     depth: int | None = None,
     dynamic_tracer_check: bool = False,
-) -> Callable[..., R] | Callable[[Callable[..., R]], Callable[..., R]]:
+) -> Callable[P, R] | Callable[[Callable[P, R]], Callable[P, R]]:
     if depth is not None and depth <= 0:
         raise ValueError(f"depth needs to be a positive integer, not {depth}")
 
-    def decorate(func: Callable[..., R]) -> Callable[..., R]:
+    def decorate(func: Callable[P, R]) -> Callable[P, R]:
         if (
             inspect.isgeneratorfunction(func)
             or inspect.iscoroutinefunction(func)

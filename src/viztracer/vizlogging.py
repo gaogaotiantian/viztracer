@@ -2,12 +2,13 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 from logging import Handler, LogRecord
+from typing import Any
 
 from .viztracer import VizTracer
 
 
 class VizLoggingHandler(Handler):
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._tracer: VizTracer | None = None
 
