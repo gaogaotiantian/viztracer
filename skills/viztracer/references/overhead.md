@@ -237,7 +237,7 @@ on the few functions that matter, or a smaller input.
 | Where does the library spend time? | Default, `--exclude_files` for noisy parts | Hooks inflate the small calls; confirm with the plain run |
 | How much does a fix save? | Uninstrumented timing, same options and input | Trace diffs overstate gains that remove calls |
 
-**Before and after comparisons** ([compare.md](../workflows/compare.md)). Use
+**Before and after comparisons** ([compare](../workflows.md#compare)). Use
 the same options on both sides and read the uninstrumented timing first. A
 change that removes hooked calls shrinks the traced run more than the plain
 run, so a trace diff can overstate the gain. Compare `recorded_calls` on both

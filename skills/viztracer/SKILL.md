@@ -17,11 +17,11 @@ process, on one clock, into a JSON trace. `vizquery` runs SQL over it.
 
 If the code or one quick check (a timer, a print, a test) answers the question
 with confidence, do that and stop. Otherwise pick a workflow:
-[confirm](workflows/confirm.md) one theory with a small trace;
-[debug](workflows/debug.md) paths, threads, processes, tasks or a hang;
-[profile](workflows/profile.md) an unclear slowdown;
-[share](workflows/share.md) a bug seen only elsewhere;
-[compare](workflows/compare.md) before and after a change.
+[confirm](workflows.md#confirm) one theory with a small trace;
+[debug](workflows.md#debug) paths, threads, processes, tasks or a hang;
+[profile](workflows.md#profile) an unclear slowdown;
+[share](workflows.md#share) a bug seen only elsewhere;
+[compare](workflows.md#compare) before and after a change.
 
 ## Setup
 

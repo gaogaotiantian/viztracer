@@ -18,9 +18,7 @@ skills/
   README.md             this guide (not installed)
   viztracer/            the installed skill
     SKILL.md            how to use VizTracer, when to trace, golden rules, reporting
-    workflows/          confirm.md (check one theory), debug.md (what happened),
-                        profile.md (why slow), compare.md (before/after),
-                        share.md (record elsewhere, show a run)
+    workflows.md        confirm, debug, profile, compare, share (only what SKILL.md lacks)
     references/         recording, overhead, trace model, querying, SQL cookbook, timeline
     scripts/            ready-to-run SQL (overview, self/total time, call counts,
                         threads, timeline waits/instants/gaps)

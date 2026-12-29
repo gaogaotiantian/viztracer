@@ -1,4 +1,4 @@
-"""A scratch driver as in workflows/confirm.md: trace only one region.
+"""A scratch driver as in workflows.md#confirm: trace only one region.
 
 Known answers: `before` runs before the tracer starts and `target` runs once
 inside it. `background` runs on a thread started before the tracer.

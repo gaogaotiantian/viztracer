@@ -21,7 +21,7 @@ First choices: `--ignore_c_function`, `--max_stack_depth N`,
 `--log_func_args`, and `--log_async`. Choose them for the question, not by
 default. Check trace health after recording. For costs and
 measurement see [overhead](overhead.md#cost-of-each-option); for using these
-events to understand behavior see [debugging](../workflows/debug.md).
+events to understand behavior see [debugging](../workflows.md#debug).
 
 ## Filtering what is traced
 
