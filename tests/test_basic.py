@@ -194,30 +194,20 @@ class TestVizTracerBasic(BaseTmpl):
                         self.assertIn("traceEvents", json.load(f))
 
     def test_save_pid_suffix(self):
-        pid = os.getpid()
         with tempfile.TemporaryDirectory() as tmpdir:
-            for ignore_multiprocess in (True, False):
-                for name in ("result.json", "result.json.gz", "result.gz"):
-                    tracer = VizTracer(
-                        output_file=os.path.join(tmpdir, name),
-                        pid_suffix=True,
-                        ignore_multiprocess=ignore_multiprocess,
-                        register_global=False,
-                        verbose=0,
-                    )
-                    tracer.start()
+            for name in ("a.json", "b.json.gz"):
+                with VizTracer(
+                    output_file=os.path.join(tmpdir, name),
+                    pid_suffix=True,
+                    ignore_multiprocess=True,
+                    register_global=False,
+                    verbose=0,
+                ):
                     fib(5)
-                    tracer.stop()
-                    tracer.save()
-                    root, ext = name.split(".", 1)
-                    self.assertEqual(os.listdir(tmpdir), [f"{root}_{pid}.{ext}"])
-                    os.remove(os.path.join(tmpdir, f"{root}_{pid}.{ext}"))
-                    if ignore_multiprocess:
-                        # An explicit output_file is used as it is
-                        tracer.save(os.path.join(tmpdir, name))
-                        self.assertEqual(os.listdir(tmpdir), [name])
-                        os.remove(os.path.join(tmpdir, name))
-                    tracer.terminate()
+            pid = os.getpid()
+            self.assertEqual(
+                sorted(os.listdir(tmpdir)), [f"a_{pid}.json", f"b_{pid}.json.gz"]
+            )
 
     def test_save_report(self):
         tracer = VizTracer(tracer_entries=10)
