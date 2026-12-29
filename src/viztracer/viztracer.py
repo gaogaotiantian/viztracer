@@ -287,11 +287,10 @@ class VizTracer(Tracer):
                     continue
 
                 if name == "min_duration":
-                    # The C member's getter returns nanoseconds, the CLI
-                    # takes microseconds (fixed-point, it doesn't parse
-                    # scientific notation)
+                    # The CLI takes microseconds in fixed-point, it doesn't
+                    # parse scientific notation
                     args.append(f"--{name}")
-                    args.append(format(attr / 1000, "f"))
+                    args.append(format(attr, "f"))
                     continue
 
                 if isinstance(attr, bool):
@@ -366,12 +365,9 @@ class VizTracer(Tracer):
             "log_torch": self.log_torch,
             "pid_suffix": self.pid_suffix,
             "ignore_multiprocess": self.ignore_multiprocess,
+            "min_duration": self.min_duration,
             "report_endpoint": self.report_endpoint,
             **self._early_options,
-            # The C member's getter returns nanoseconds, while the
-            # constructor takes microseconds (this dict is used to build
-            # VizTracer instances in spawned children)
-            "min_duration": self.min_duration / 1000,
         }
 
     def __enter__(self) -> "VizTracer":
@@ -685,6 +681,16 @@ class VizTracer(Tracer):
             writer.add_events(plugin_data["traceEvents"], {})
             writer.plugin_metadata.update(plugin_data["metadata"])
 
+    def _default_output_file(self) -> str:
+        output_file = self.output_file
+        if self.pid_suffix:
+            root, ext = os.path.splitext(output_file)
+            if ext == ".gz" and root.endswith(".json"):
+                # result.json.gz -> result_<pid>.json.gz
+                root, ext = root[: -len(".json")], ".json.gz"
+            output_file = f"{root}_{os.getpid()}{ext}"
+        return output_file
+
     @_control
     def save(
         self,
@@ -698,7 +704,7 @@ class VizTracer(Tracer):
         if self.ignore_multiprocess and self.report_endpoint is None:
             # Single process mode, just save the report normally
             self.save_report(
-                output_file=output_file or self.output_file,
+                output_file=output_file or self._default_output_file(),
                 file_info=file_info,
                 verbose=verbose,
             )
@@ -719,12 +725,7 @@ class VizTracer(Tracer):
             self.stop()
 
         if output_file is None:
-            output_file = self.output_file
-
-            if self.pid_suffix:
-                output_file_parts = output_file.split(".")
-                output_file_parts[-2] = output_file_parts[-2] + "_" + str(os.getpid())
-                output_file = ".".join(output_file_parts)
+            output_file = self._default_output_file()
 
         error = None
         try:

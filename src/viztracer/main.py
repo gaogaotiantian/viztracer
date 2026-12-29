@@ -775,7 +775,9 @@ class VizUI:
         return True, None
 
     def run_combine(self, files: list[str], align: bool = False) -> VizProcedureResult:
-        combine_reports(files, self.options.output_file or "result.json", align)
+        combine_reports(
+            files, self.options.output_file or "result.json", align, self.verbose
+        )
 
         return True, None
 

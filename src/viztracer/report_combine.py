@@ -9,7 +9,9 @@ from .report_writer import ReportWriter
 from .util import print_report_messages
 
 
-def combine_reports(paths: list[str], output: str, align: bool = False) -> None:
+def combine_reports(
+    paths: list[str], output: str, align: bool = False, verbose: int = 1
+) -> None:
     """Combine trace reports, copying event bytes when the footer is recognizable."""
     for path in paths:
         if not os.path.exists(path):
@@ -101,4 +103,4 @@ def combine_reports(paths: list[str], output: str, align: bool = False) -> None:
     if (writer.metadata or {}).get("viztracer_overflow"):
         messages.append(("overflow", {}))
     messages.append(("view_command", {"output_file": output}))
-    print_report_messages(messages, 1)
+    print_report_messages(messages, verbose)

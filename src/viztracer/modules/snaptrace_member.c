@@ -277,7 +277,8 @@ Tracer_min_duration_setter(TracerObject* self, PyObject* value, void* closure)
 static PyObject*
 Tracer_min_duration_getter(TracerObject* self, void* closure)
 {
-    return PyFloat_FromDouble(self->min_duration);
+    // Stored in ns, Python code uses us
+    return PyFloat_FromDouble(self->min_duration / 1000);
 }
 
 static int
