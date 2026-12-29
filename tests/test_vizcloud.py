@@ -1044,10 +1044,12 @@ class TestCommand(CloudTestCase):
             # Someone else approved it.
             delete_token()
             # Nothing is requested if the token could not be saved.
-            with mock.patch("os.replace", side_effect=PermissionError("read-only")):
+            denied = PermissionError(13, "Permission denied", "the file")
+            with mock.patch("os.replace", side_effect=denied):
                 n = len(self.service.requests)
                 code, _, err = self.cli("auth", "login", tty=True)
                 self.assertEqual((code, len(self.service.requests)), (1, n))
+                self.assertEqual(err, "vizcloud: Permission denied: the file\n")
             code, _, err = self.cli("auth", "login", stdin="\n", tty=True)
             self.assertEqual((code, load_token()), (1, None))
             self.assertIn("not signed in", err)
