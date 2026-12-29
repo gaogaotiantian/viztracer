@@ -10,7 +10,7 @@ import signal
 import socket
 import subprocess
 import sys
-from typing import Any, cast
+from typing import Any, TextIO, cast
 
 from .report_writer import Fragment, ReportWriter
 from .util import print_report_messages, safe_print, same_line_print
@@ -219,7 +219,7 @@ class ReportServer:
                             main_conn = conn
                     elif key.fileobj is sys.stdin:
                         # On Unix, we can use stdin to break the loop
-                        line = sys.stdin.readline()
+                        line = cast(TextIO, key.fileobj).readline()
                         if line == "\n":
                             raise KeyboardInterrupt()
                         elif not line:
