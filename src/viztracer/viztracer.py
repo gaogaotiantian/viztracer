@@ -416,7 +416,8 @@ class VizTracer(Tracer):
             self.save()
         finally:
             self.terminate()
-            builtins.__dict__.pop("__viz_tracer__", None)
+            if get_tracer() is self:
+                builtins.__dict__.pop("__viz_tracer__", None)
 
     def connect_report_server(self) -> bool:
         assert self.report_endpoint is not None

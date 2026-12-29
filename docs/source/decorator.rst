@@ -14,7 +14,7 @@ They are for normal functions, not for ``async`` functions or generators.
 
     :param VizTracer tracer: the tracer to use. Default: the :doc:`global tracer <global_tracer>`
 
-    Calling the function raises ``NameError`` if there is no tracer.
+    Without a tracer, the function just runs.
 
     .. code-block:: python
 

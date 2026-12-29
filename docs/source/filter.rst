@@ -134,8 +134,8 @@ Don't record a function and anything it calls.
     def some_function():
         # nothing in here is recorded
 
-The decorated function needs a tracer when it's called: the :doc:`global tracer <global_tracer>`,
-or the one given with ``@ignore_function(tracer=tracer)``. Without one, the call raises ``NameError``.
+The decorated function uses the :doc:`global tracer <global_tracer>` when it's called,
+or the one given with ``@ignore_function(tracer=tracer)``. Without one, the function just runs.
 
 .. _log_sparse_label:
 
