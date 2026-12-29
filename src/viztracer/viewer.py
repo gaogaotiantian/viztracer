@@ -297,6 +297,7 @@ class VizViewerTCPServer(socketserver.TCPServer):
     trace_served: bool
     # The path of the last GET request
     last_request: str
+    page = ""
 
     def __init__(
         self, host: str | None, port: int, handler: Callable[..., HttpHandler]
@@ -310,7 +311,7 @@ class VizViewerTCPServer(socketserver.TCPServer):
     @property
     def url(self) -> str:
         host = "127.0.0.1" if self.host == "0.0.0.0" else self.host
-        return f"http://{host}:{self.port}"
+        return f"http://{host}:{self.port}{self.page}"
 
     def warn_if_exposed(self) -> None:
         if not ipaddress.ip_address(self.host).is_loopback:
@@ -397,6 +398,9 @@ class ServerThread(threading.Thread):
 
         socketserver.TCPServer.allow_reuse_address = True
         with VizViewerTCPServer(self.host, self.port, Handler) as self.httpd:
+            if self.use_external_procesor:
+                # Without a page, the UI replaces the trace with /localtrace
+                self.httpd.page = "/#!/viewer"
             if not self.quiet:
                 self.httpd.warn_if_exposed()
                 if not self.once:

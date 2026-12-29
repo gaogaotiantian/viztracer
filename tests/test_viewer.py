@@ -293,7 +293,7 @@ class TestViewer(CmdlineTmpl):
     def test_external_processor_sigterm(self):
         returncode, _ = self.run_fake_processor(
             "import os, time; os.write(2, b'This server can be used\\n'); time.sleep(60)",
-            wait="Press Ctrl+C",
+            wait="http://127.0.0.1:10000/#!/viewer",
             send_signal=signal.SIGTERM,
         )
         self.assertEqual(returncode, 0)
