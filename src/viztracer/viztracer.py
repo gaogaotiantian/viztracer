@@ -42,6 +42,7 @@ from viztracer.snaptrace import Tracer
 from . import __version__
 from .code_monkey import CodeMonkey, InstType
 from .patch import (
+    HookManager,
     install_all_hooks,
     uninstall_all_hooks,
     unpatch_multiprocessing_pool,
@@ -526,6 +527,31 @@ class VizTracer(Tracer):
         self._afterfork_args = args
         self._afterfork_kwargs = kwargs
 
+    def _take_over(self) -> None:
+        # Replace the tracer of a traced child process if both report to the
+        # same server
+        active = HookManager().tracer
+        if (
+            active is None
+            or active is self
+            or not active._started
+            or active._exit_finalizer is None  # Not a traced child process
+            or active.report_server_process is not None
+            or active.report_endpoint is None
+            or active.report_endpoint != self.report_endpoint
+        ):
+            return
+        # Connect first, the server may exit when it has no connections
+        self.connect_report_server()
+        active.stop(stop_option="flush_as_finish")
+        # If the server died, start() runs the program without tracing
+        with contextlib.suppress(RuntimeError):
+            active.save()
+        active.terminate()
+        if self._exit_finalizer is not None:
+            # Set the signal handlers that terminate() removed
+            self.register_exit()
+
     @_control
     def start(self) -> None:
         if not self._started:
@@ -533,6 +559,7 @@ class VizTracer(Tracer):
                 raise Exception(
                     "include_files and exclude_files can't be both specified!"
                 )
+            self._take_over()
             # Fail before setting up anything if another tracer is tracing
             self._claim()
             self._started = True
