@@ -12,9 +12,6 @@ metadata:
 <!-- The Reporting section is adapted from the Perfetto Agent Skill (Apache-2.0),
 google/perfetto at c08bce1177386ac10290c1715df522d2528f3000. See NOTICE.md. -->
 
-`viztracer` records every Python and C call of a run, on every thread and
-process, on one clock, into a JSON trace. `vizquery` runs SQL over it.
-
 If the code or one quick check (a timer, a print, a test) answers the question
 with confidence, do that and stop. [Workflows](workflows.md): confirm a
 theory, debug, profile, record elsewhere and analyze here, compare a fix.
@@ -23,9 +20,9 @@ theory, debug, profile, record elsewhere and analyze here, compare a fix.
 
 `vizquery --version` works offline. If `vizquery` is missing:
 `pip install -U "viztracer>=2.0.0"`, or `uvx --from "viztracer>=2.0.0"
-vizquery ...`. If it runs, use it whatever version it reports. The first query
-downloads the trace processor (network and curl). If that fails, say why,
-don't guess numbers, and offer the human `vizviewer trace.json`.
+vizquery ...`. If it runs, use it whatever version it reports. If the first
+query can't download the trace processor, say why, don't guess numbers, and
+offer the human `vizviewer trace.json`.
 
 ## Record
 
@@ -77,7 +74,8 @@ vizquery query --format csv --no-agent trace.json "SELECT ..."  # SQL after the 
 overflow means the earliest calls were dropped. Other scripts:
 `top_self_time`, `top_total_time`, `call_counts`, `threads`,
 `timeline_instants`, `timeline_waits`, `timeline_gaps`. For several queries
-use a warm session ([querying.md](references/querying.md)).
+use a warm session ([querying.md](references/querying.md)); kill it after
+(`vizquery server kill <name>`).
 
 - A call is a `slice` row, `category = 'FEE'`, named `qualname (file:line)`:
   match with `GLOB 'name (*'`. `ts` and `dur` are ns; `dur = -1` is a call
@@ -91,8 +89,7 @@ use a warm session ([querying.md](references/querying.md)).
   `'args.return_value'`.
 - The trace holds the source of every traced file
   ([read it](references/trace-model.md#source-of-the-traced-files)).
-- More: [trace-model.md](references/trace-model.md),
-  [sql-cookbook.md](references/sql-cookbook.md),
+- More SQL: [sql-cookbook.md](references/sql-cookbook.md),
   [timeline.md](references/timeline.md) (order, paths, concurrency).
 
 ## Golden rules
@@ -106,14 +103,13 @@ use a warm session ([querying.md](references/querying.md)).
 4. **Read only the source lines** a query named.
 5. **Change code only when asked.** A trace holds source and logged values:
    share it only where the code may go.
-6. **Kill every warm session**: `vizquery server kill <name>`.
 
 ## Reporting
 
 Answer with trace numbers and the queries behind them, theories kept apart
 from facts. Give: the command, input and recording options; trace health; for
 speed, the uninstrumented baseline and the
-[overhead estimate](references/overhead.md#measuring-overhead); each finding
-with its query and numbers; each hypothesis as confirmed, refuted or unknown;
-then only the next steps the evidence supports, and what you did not verify.
-Keep the trace path and session names so the analysis can be re-run.
+[overhead estimate](references/overhead.md#measuring-overhead); each
+hypothesis as confirmed, refuted or unknown; then only the next steps the
+evidence supports, and what you did not verify. Keep the trace path and
+session names so the analysis can be re-run.

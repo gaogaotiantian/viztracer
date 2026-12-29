@@ -1,12 +1,6 @@
 # VizTracer traces in Perfetto SQL
 
-Verified on VizTracer master `f971ea8` with the bundled Perfetto trace
-processor v59.1. Examples call `vizquery query`, the passthrough to the trace
-processor.
-
-Record `.json` or `.json.gz` only (see [recording.md](recording.md)).
-`.cvf` (`--compress`) cannot be queried: run `viztracer --decompress x.cvf -o x.json`
-first.
+Examples call `vizquery query`, the passthrough to the trace processor.
 
 ## Tables and units
 
@@ -192,15 +186,3 @@ FROM slice s JOIN thread_track tt ON tt.id = s.track_id
 JOIN thread th ON th.utid = tt.utid JOIN process p ON p.upid = th.upid
 GROUP BY p.upid;
 ```
-
-## Self time and sessions
-
-Self time, inclusive time, and call counts are in
-[sql-cookbook.md](sql-cookbook.md) and `scripts/`. They are wall time, not CPU
-time. Tracing adds overhead to every hooked call, recorded or not, so very
-frequent small functions look more expensive than they are; check the
-uninstrumented timing and [overhead.md](overhead.md#measuring-overhead).
-
-Scale: about 1M calls record in under 1 s into a ~180 MB JSON. The trace
-processor loads that in ~0.7 s (peak RSS ~425 MB) and aggregates in ~0.2 s.
-Use a warm session for repeated queries ([querying.md](querying.md)).

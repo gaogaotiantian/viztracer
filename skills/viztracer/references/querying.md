@@ -26,9 +26,7 @@ access and `curl`. Linux x86_64 needs glibc 2.34 or newer. musl and Windows
 ARM are unsupported. If the download fails, say so and stop; do not work
 around it.
 
-If `vizquery` is missing, install a version that ships it:
-`pip install -U "viztracer>=2.0.0"`, or run it without installing:
-`uvx --from "viztracer>=2.0.0" vizquery ...`.
+If `vizquery` is missing, see [SKILL.md](../SKILL.md#setup).
 
 ## Output modes
 
@@ -127,10 +125,6 @@ Field meanings, names, and the `json_metadata.viztracer_*` keys are in
   for instants) to tell them apart. Exclude `dur < 0` from totals, or say how many rows you excluded.
 - Match names with `=` or `GLOB 'foo (*'`. Avoid `LIKE`: it is slow, and `_`
   is a wildcard.
-- Aggregate (`COUNT`, `SUM`, `GROUP BY`, `LIMIT`) rather than dumping raw rows.
-- Read arguments with `EXTRACT_ARG(arg_set_id, 'args.<key>')`. Logged function
-  arguments and return values are repr strings; other arguments keep their
-  JSON type (see the trace model).
 - Make scripts re-runnable: `CREATE OR REPLACE PERFETTO TABLE|VIEW|FUNCTION`.
   Materialize expensive intermediates with `CREATE PERFETTO TABLE`.
 - Slow query: `EXPLAIN QUERY PLAN`. `slice` is indexed on `ts` and `track_id`;
@@ -138,16 +132,3 @@ Field meanings, names, and the `json_metadata.viztracer_*` keys are in
 - Per-row `CREATE PERFETTO FUNCTION` calls are expensive. Prefer plain SQL,
   CTEs and correlated subqueries such as
   `NOT EXISTS (SELECT 1 FROM ancestor_slice(s.id) a WHERE a.name = s.name AND a.dur >= 0)`.
-
-## Working loop
-
-1. State the question. Check trace health first: run
-   [`scripts/overview.sql`](../scripts/overview.sql).
-2. Check the schema (`LIMIT 0`) of each table you will use.
-3. Draft the query, run it, read the error hint, fix, run again. Do not
-   weaken the question to make a query pass.
-4. Keep the validated SQL with its result. Distinguish what the trace shows
-   from what you infer.
-
-Scripts for the common questions are in `scripts/`; more patterns are in
-[sql-cookbook.md](sql-cookbook.md).

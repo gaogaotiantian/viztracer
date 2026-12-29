@@ -7,7 +7,6 @@ trace, and `upid`/`utid` distinguish reused OS IDs. See
 [trace-model.md](trace-model.md) for event types and arguments. Start with
 [overview.sql](../scripts/overview.sql); incomplete buffers, open slices,
 filters, minimum duration, or import errors can invalidate conclusions.
-Use bounded queries, not raw trace dumps.
 
 ## Did it happen? When?
 

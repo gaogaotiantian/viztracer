@@ -1,23 +1,10 @@
 # SQL cookbook for VizTracer traces
 
-Every ```sql block here runs as written against a VizTracer JSON trace
-(`skills/tests/test_scripts.py` enforces this). Run one by piping it to
-`-f -`, which also keeps leading `--` comments from being read as options:
-
-```sh
-vizquery query --format csv --no-agent -f - trace.json <<'SQL'
-... the query from a block ...
-SQL
-```
-
-Blocks that name a function use `tiny` as the example. Replace it with the
-name you are investigating. A function's name in the trace is
-`qualname (file:line)`, so match it with `GLOB 'name (*'`. Replacing the name
-only changes the literal; the rest of each block stays the same.
-
-Units: `ts` and `dur` are nanoseconds. Divide by `1e6` for milliseconds.
-Before you trust a block, run [overview.sql](../scripts/overview.sql) to check
-overflow, open slices and import errors.
+Every ```sql block here runs as written (the tests enforce it): pipe it to
+`vizquery query --format csv --no-agent -f - trace.json`
+([querying.md](querying.md#one-off-queries)). Blocks that name a function use
+`tiny`; replace only that literal with your function's name. `ts` and `dur`
+are nanoseconds; divide by `1e6` for milliseconds.
 
 For event order, call paths that led to a call, and concurrency questions, see
 [timeline.md](timeline.md).
@@ -170,29 +157,6 @@ GROUP BY th.utid
 ORDER BY max_stack_depth DESC;
 ```
 
-## Gaps between top-level calls (idle or untraced time)
-
-Time on a track between the end of one top-level call and the start of the
-next. A gap means no recorded slice: the thread may have been waiting, running
-code that was not traced (for example after `--exclude_files` or
-`--min_duration`), not started yet, or finished. It does not prove idle CPU or
-name a blocking cause. [timeline_gaps.sql](../scripts/timeline_gaps.sql) gives
-the per-thread view:
-
-```sql
-WITH top AS (
-  SELECT s.track_id, s.ts, s.dur,
-         LAG(s.ts + s.dur) OVER (PARTITION BY s.track_id ORDER BY s.ts) AS prev_end
-  FROM slice s
-  WHERE s.depth = 0 AND s.dur >= 0
-)
-SELECT track_id, ts, ROUND((ts - prev_end) / 1e6, 3) AS gap_ms
-FROM top
-WHERE prev_end IS NOT NULL
-ORDER BY gap_ms DESC
-LIMIT 10;
-```
-
 ## Long top-level calls (possible blocking)
 
 Top-level calls longer than 10 ms on any thread or task. Under `--log_async` each
@@ -243,22 +207,6 @@ FROM slice
 WHERE category = 'GC'
 GROUP BY generation
 ORDER BY generation;
-```
-
-## Import and overflow checks
-
-Diagnostics that matter for completeness. Run this before any table above:
-
-```sql
-SELECT name, severity, source, value
-FROM stats
-WHERE value > 0 AND severity != 'info';
-```
-
-```sql
-SELECT name, str_value, int_value
-FROM metadata
-WHERE name = 'json_metadata.viztracer_overflow';
 ```
 
 ## Per-thread view

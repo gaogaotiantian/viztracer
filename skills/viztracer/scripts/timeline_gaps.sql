@@ -1,5 +1,6 @@
 -- Gaps between completed, depth-zero slices on each track. Unrecorded is not
--- necessarily idle. Partial/open slices and capture boundaries are excluded.
+-- idle: the thread may wait, run untraced or filtered code, or not exist yet.
+-- Partial/open slices and capture boundaries are excluded.
 WITH top AS (
   SELECT s.track_id, s.ts, s.dur,
          LAG(s.ts + s.dur) OVER (PARTITION BY s.track_id ORDER BY s.ts, s.id) AS prev_end
