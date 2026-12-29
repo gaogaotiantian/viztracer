@@ -48,7 +48,12 @@ from .patch import (
 )
 from .report_server import ReportServer
 from .report_writer import Fragment, FragmentWriter, ReportWriter
-from .util import frame_stack_has_func, safe_print, same_line_print
+from .util import (
+    frame_stack_has_func,
+    print_report_messages,
+    safe_print,
+    same_line_print,
+)
 from .vizevent import VizEvent
 from .vizplugin import VizPluginBase, VizPluginManager
 
@@ -668,12 +673,16 @@ class VizTracer(Tracer):
             raise ValueError("output_file should be a string")
         if file_info is None:
             file_info = self.file_info
+        if verbose is None:
+            verbose = self.verbose
         output_file = os.path.abspath(output_file)
         if not output_file.endswith((".json", ".gz")):
             raise ValueError("Only json and gz are supported")
         os.makedirs(os.path.dirname(output_file), exist_ok=True)
         with ReportWriter(output_file, file_info=file_info) as writer:
             self._write_fragment(writer)
+        if (writer.metadata or {}).get("viztracer_overflow"):
+            print_report_messages([("overflow", {})], verbose)
 
     def _plugin_data(self) -> dict[str, Any]:
         previous = self.data

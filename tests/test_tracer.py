@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import asyncio
+import contextlib
 import copy
 import gzip
 import io
@@ -104,6 +105,21 @@ class TestTracer(BaseTmpl):
                                 self.assertEqual(files["old.py"], ["old\n", 1])
                         else:
                             self.assertNotIn("viztracer_file_info", metadata)
+
+    def test_overflow_warning(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "result.json")
+            for entries, verbose, warns in (
+                (20, 1, True),
+                (20, 0, False),
+                (1000, 1, False),
+            ):
+                with self.subTest(entries=entries, verbose=verbose):
+                    stdout = io.StringIO()
+                    with contextlib.redirect_stdout(stdout):
+                        with VizTracer(entries, verbose=verbose, output_file=path):
+                            fib(7)
+                    self.assertEqual("buffer is full" in stdout.getvalue(), warns)
 
     def test_missing_frozen_source(self):
         for name in ("<frozen invalid", "<frozen does_not_exist>", "<frozen sys>"):
