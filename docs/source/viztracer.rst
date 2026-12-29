@@ -284,6 +284,8 @@ VizTracer
 
         Mark this moment as the point where ``viztracer --align_combine`` aligns the traces.
 
+.. _tracer_threads:
+
 Threads
 -------
 
