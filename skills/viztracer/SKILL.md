@@ -16,12 +16,8 @@ google/perfetto at c08bce1177386ac10290c1715df522d2528f3000. See NOTICE.md. -->
 process, on one clock, into a JSON trace. `vizquery` runs SQL over it.
 
 If the code or one quick check (a timer, a print, a test) answers the question
-with confidence, do that and stop. Otherwise pick a workflow:
-[confirm](workflows.md#confirm) one theory with a small trace;
-[debug](workflows.md#debug) paths, threads, processes, tasks or a hang;
-[profile](workflows.md#profile) an unclear slowdown;
-[share](workflows.md#share) a bug seen only elsewhere;
-[compare](workflows.md#compare) before and after a change.
+with confidence, do that and stop. [Workflows](workflows.md): confirm a
+theory, debug, profile, record elsewhere and analyze here, compare a fix.
 
 ## Setup
 
@@ -33,7 +29,26 @@ don't guess numbers, and offer the human `vizviewer trace.json`.
 
 ## Record
 
-`viztracer [options] -o trace.json -- script.py <args>`, or
+**A stage, call or theory: trace only that region**, not the whole program.
+A scratch driver imports the project, runs what comes before the region
+untraced (so the state matches a normal run), then traces the region. Run it
+from the project root: `PYTHONPATH=. python driver.py`.
+
+```python
+from viztracer import VizTracer
+
+import mypkg
+
+state = mypkg.setup(...)  # untraced
+with VizTracer(output_file="trace.json", log_func_args=True):
+    mypkg.suspect(state)
+```
+
+Most CLI options are keyword arguments too, but not `--log_exception`,
+`--log_var` and the other source-rewriting ones (CLI only); `min_duration` is
+in µs, and child processes need `ignore_multiprocess=False`.
+
+**A whole run**: `viztracer [options] -o trace.json -- script.py <args>`, or
 `-m pkg -- <args>`: drop `python`, options go before `--`. `trace.json.gz`
 works too; nothing else can be queried. Child processes (fork, spawn,
 `subprocess`) are traced by default. Pick options by question:
@@ -45,27 +60,11 @@ works too; nothing else can be queried. Child processes (fork, spawn,
 | raised exceptions, caught or not | `--log_exception` (Python `raise` only, not C) |
 | a variable's values | `--log_var REGEX` |
 | a hang | `timeout 60 viztracer ...`: saved on stop; stuck calls end then, not `dur = -1` |
-| a run over ~1M calls | narrow it, or `--tracer_entries N`: a full buffer drops the oldest |
+| over ~1M calls | a region, or `--tracer_entries N` (a full buffer drops the oldest) |
 | less noise | `--max_stack_depth N`, `--ignore_c_function`, `--min_duration 1ms` |
 
 Other options: [recording.md](references/recording.md); costs:
 [overhead.md](references/overhead.md).
-
-**Only a region**: a scratch driver, run from the project root as
-`PYTHONPATH=. python driver.py`.
-
-```python
-from viztracer import VizTracer
-
-import mypkg
-
-with VizTracer(output_file="trace.json", log_func_args=True):
-    mypkg.suspect(...)
-```
-
-Most other options are keyword arguments too, but not `--log_exception`,
-`--log_var` and the other source-rewriting ones (CLI only); `min_duration` is
-in µs, and child processes need `ignore_multiprocess=False`.
 
 ## Query
 
@@ -74,11 +73,11 @@ vizquery query --format csv --no-agent -f "$SKILL/scripts/overview.sql" trace.js
 vizquery query --format csv --no-agent trace.json "SELECT ..."  # SQL after the trace
 ```
 
-`$SKILL` is this directory. Run `overview.sql` first (overflow, open calls,
-import errors). Other scripts: `top_self_time`, `top_total_time`,
-`call_counts`, `threads`, `timeline_instants`, `timeline_waits`,
-`timeline_gaps`. For several queries use a warm session
-([querying.md](references/querying.md)).
+`$SKILL` is this directory. Run `overview.sql` before trusting any count:
+overflow means the earliest calls were dropped. Other scripts:
+`top_self_time`, `top_total_time`, `call_counts`, `threads`,
+`timeline_instants`, `timeline_waits`, `timeline_gaps`. For several queries
+use a warm session ([querying.md](references/querying.md)).
 
 - A call is a `slice` row, `category = 'FEE'`, named `qualname (file:line)`:
   match with `GLOB 'name (*'`. `ts` and `dur` are ns; `dur = -1` is a call
@@ -89,7 +88,7 @@ import errors). Other scripts: `top_self_time`, `top_total_time`,
 - A coroutine or generator gets one slice per run segment (the call and each
   resume), so its slice count is not its call count.
 - Arguments: `EXTRACT_ARG(arg_set_id, 'args.func_args.<name>')`, and
-  `'args.return_value'`. Join threads and processes on `utid`/`upid`.
+  `'args.return_value'`.
 - The trace holds the source of every traced file
   ([read it](references/trace-model.md#source-of-the-traced-files)).
 - More: [trace-model.md](references/trace-model.md),
@@ -105,8 +104,8 @@ import errors). Other scripts: `top_self_time`, `top_total_time`,
 3. **Absence is conditional**: zero matches can be a filter, an overflow, the
    window or a missing process. **Order is not causality.**
 4. **Read only the source lines** a query named.
-5. **Change code only when asked**; record through a scratch driver. A trace
-   holds source and logged values: share it only where the code may go.
+5. **Change code only when asked.** A trace holds source and logged values:
+   share it only where the code may go.
 6. **Kill every warm session**: `vizquery server kill <name>`.
 
 ## Reporting
