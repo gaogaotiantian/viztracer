@@ -49,7 +49,9 @@ shrink the trace, not the run: only
 ## Logging extra data
 
 These settings can expose secrets and application data in the trace; store and
-share it accordingly. Limit the scope and collect only what is needed.
+share it accordingly. `--log_func_args` logs the `self` of `os.environ` lookups
+as the whole environment, values included, and asyncio makes such lookups.
+Limit the scope and collect only what is needed.
 
 | Option | Effect and use |
 | --- | --- |

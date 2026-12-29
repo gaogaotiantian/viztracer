@@ -125,14 +125,15 @@ ORDER BY f.key
 LIMIT 50;
 ```
 
-Then print one file, with the path exactly as listed, and read only the lines
-a query named:
+Then write one file out, with the path exactly as listed, and read only the
+lines a query named. The CSV output doesn't escape `"` inside a value, so the
+source goes through `hex()`:
 
 ```sh
 vizquery query --format csv --no-agent trace.json \
-  "SELECT json_extract(str_value, '$.files.\"/path/to/app.py\"[0]') FROM metadata
+  "SELECT hex(json_extract(str_value, '$.files.\"/path/to/app.py\"[0]')) FROM metadata
    WHERE name = 'json_metadata.viztracer_file_info'" \
-  | python3 -c 'import csv, sys; print(list(csv.reader(sys.stdin))[1][0])' \
+  | python3 -c 'import sys; sys.stdout.write(bytes.fromhex(sys.stdin.read().split()[-1].strip("\"")).decode())' \
   > "$WORK/app.py"
 sed -n '40,75p' "$WORK/app.py"
 ```

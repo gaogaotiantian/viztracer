@@ -81,7 +81,8 @@ python -VV
   under `viztracer -o trace.json.gz -m pytest -- tests/test_x.py` and upload
   the trace as an artifact.
 - For speed, also ask for the untraced time (three runs). Tell them the trace
-  holds their source and logged values.
+  holds their source and logged values; with `--log_func_args`, their
+  environment variables too.
 
 Analyzing it: `json_metadata.viztracer_version` says what recorded it. Names
 carry their paths: match by the part after the package root, and read the

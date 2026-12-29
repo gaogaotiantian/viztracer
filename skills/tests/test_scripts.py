@@ -2,11 +2,12 @@
 
 import csv
 import io
+import os
 import re
 import subprocess
 
 import pytest
-from support import REFERENCES, SCRIPTS, VIZQUERY_FLAGS
+from support import REFERENCES, SCRIPTS, VIZQUERY_FLAGS, WORKLOADS
 
 SCRIPT_FILES = sorted(SCRIPTS.glob("*.sql"))
 TRACE_NAMES = [
@@ -164,6 +165,27 @@ def test_async_tasks_get_their_own_threads(query, traces):
 @pytest.mark.parametrize("trace_name", ["hot", "recursion", "async"])
 def test_reference_sql_blocks_run(query, traces, sql, trace_name):
     query(trace=traces[trace_name], sql=sql)
+
+
+def test_source_recipe_writes_the_traced_file_back_exactly(vizquery, traces, tmp_path):
+    """The trace-model.md shell recipe restores a source file that has quotes."""
+    source = WORKLOADS / "hotspot.py"
+    assert '"' in source.read_text(encoding="utf-8")
+    text = (REFERENCES / "trace-model.md").read_text(encoding="utf-8")
+    recipe = re.search(
+        r"### Source of the traced files.*?```sh\n(.*?)```", text, re.S
+    ).group(1)
+    recipe = recipe.replace("/path/to/app.py", str(source))
+    recipe = recipe.replace("trace.json", str(traces["hot"]))
+    env = dict(
+        os.environ,
+        WORK=str(tmp_path),
+        PATH=os.path.dirname(vizquery) + os.pathsep + os.environ["PATH"],
+    )
+    subprocess.run(["sh", "-c", recipe], env=env, check=True, capture_output=True)
+    assert (tmp_path / "app.py").read_text(encoding="utf-8") == source.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_documented_vizquery_flags_are_real(vizquery):

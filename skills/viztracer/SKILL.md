@@ -1,6 +1,6 @@
 ---
 name: viztracer
-description: "How to use VizTracer: record a Python run (every call, on every thread, process and asyncio task, on one clock) into a trace file, then query it with SQL (vizquery, Perfetto). Trace a whole program, or only the region around a theory to confirm it cheaply. The trace is a portable file: record on another machine, in CI or at the user's site and analyze it here, or keep before/after traces to show a run or prove a fix. Read this before running viztracer or vizquery. Use it when a Python performance or behavior question can't be settled quickly and confidently from the code or one quick check: an unclear cause, which path led to a call, error or wrong result, what threads, processes or asyncio tasks were doing and who waited on whom, hangs, an issue that only reproduces elsewhere, or a run that must be shown to someone. Not for native-only profiling or memory leaks."
+description: "How to use VizTracer: record a Python run (its function calls on every thread, process and asyncio task, on one clock) into a trace file, then query it with SQL (vizquery, Perfetto). Trace a whole program, or only the region around a theory to confirm it cheaply. The trace is a portable file: record on another machine, in CI or at the user's site and analyze it here, or keep before/after traces to show a run or prove a fix. Read this before running viztracer or vizquery. Use it when a Python performance or behavior question can't be settled quickly and confidently from the code or one quick check: an unclear cause, which path led to a call, error or wrong result, what threads, processes or asyncio tasks were doing and who waited on whom, hangs, an issue that only reproduces elsewhere, or a run that must be shown to someone. Not for native-only profiling or memory leaks."
 license: Apache-2.0
 compatibility: "Python 3.11+ with viztracer >= 2.0.0, which provides vizquery. The first query downloads the Perfetto trace processor and needs network access and curl. Linux x86_64 needs glibc 2.34 or newer; other platforms are not verified."
 metadata:
@@ -55,7 +55,8 @@ works too; nothing else can be queried. Child processes (fork, spawn,
 | asyncio tasks on their own tracks | `--log_async` |
 | arguments, return values (repr strings) | `--log_func_args`, `--log_func_retval` |
 | raised exceptions, caught or not | `--log_exception` (Python `raise` only, not C) |
-| a variable's values | `--log_var REGEX` |
+| a variable's values | `--log_var REGEX`; attribute writes: `--log_attr REGEX` |
+| time in garbage collection | `--log_gc` (a span per collection) |
 | a hang | `timeout 60 viztracer ...`: saved on stop, stuck calls closed (no `dur = -1`) |
 | over ~1M calls | a region, or `--tracer_entries N` (a full buffer drops the oldest) |
 | less noise | `--max_stack_depth N`, `--ignore_c_function`, `--min_duration 1ms` |
@@ -103,8 +104,9 @@ kill it after (`vizquery server kill <name>`).
    body runs, so count calls at the callers and check the source for wrappers.
    **Order is not causality.**
 4. **Read only the source lines** a query named.
-5. **Change code only when asked.** A trace holds source and logged values:
-   share it only where the code may go.
+5. **Change code only when asked.** A trace holds source and logged values,
+   and `--log_func_args` logs `os.environ` whole, secrets included, wherever
+   code reads it (asyncio does): share it only where those may go.
 
 ## Reporting
 
