@@ -97,6 +97,8 @@ struct ThreadInfo {
     struct MetadataNode* metadata_node;
     // The number of writers this thread is in, see writer_enter()
     int writer_depth;
+    // The signal to handle after the writer, see tracer_defer_signal()
+    int deferred_signal;
 };
 
 struct MetadataNode {

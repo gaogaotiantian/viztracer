@@ -542,6 +542,10 @@ writer_enter(TracerObject* self, struct ThreadInfo** info_out)
 static inline void
 writer_exit(struct ThreadInfo* info)
 {
+    if (info->deferred_signal) {
+        PyErr_SetInterruptEx(info->deferred_signal);
+        info->deferred_signal = 0;
+    }
     DECREMENT_COUNTER(info->writer_depth);
 }
 
@@ -642,6 +646,8 @@ snaptrace_atfork_child(void)
         // The forking thread has a new tid in the child
         if (info) {
             info->writer_depth = 0;
+            // The signal was sent to the parent
+            info->deferred_signal = 0;
             info->tid = get_tid();
             if (info->metadata_node) {
                 info->metadata_node->tid = info->tid;
@@ -1718,6 +1724,27 @@ tracer_control_exit(TracerObject* self, PyObject* Py_UNUSED(unused))
     Py_RETURN_NONE;
 }
 
+// A signal handler can run in code run by the tracer, where it can't control the
+// tracer. Return True then, and trip the signal again after the writer, so the
+// handler runs when the program resumes
+static PyObject*
+tracer_defer_signal(TracerObject* self, PyObject* signum)
+{
+    int sig = PyLong_AsInt(signum);
+    if (sig == -1 && PyErr_Occurred()) {
+        return NULL;
+    }
+    if (!in_tracer_code(self)) {
+        Py_RETURN_FALSE;
+    }
+    struct ThreadInfo* info = find_thread_info(self);
+    // Both signals save the trace, but only SIGTERM ends the process
+    if (info->deferred_signal != SIGTERM) {
+        info->deferred_signal = sig;
+    }
+    Py_RETURN_TRUE;
+}
+
 static PyObject*
 tracer_stop(TracerObject* self, PyObject* stop_option)
 {
@@ -2256,6 +2283,7 @@ static PyMethodDef Tracer_methods[] = {
     {"clear", (PyCFunction)tracer_clear, METH_NOARGS, "clear buffer"},
     {"_control_enter", (PyCFunction)tracer_control_enter, METH_NOARGS, "enter a method that controls the tracer"},
     {"_control_exit", (PyCFunction)tracer_control_exit, METH_NOARGS, "exit a method that controls the tracer"},
+    {"_defer_signal", (PyCFunction)tracer_defer_signal, METH_O, "handle the signal later if the tracer runs this code"},
     {"add_instant", (PyCFunction)tracer_addinstant, METH_VARARGS|METH_KEYWORDS, "add instant event"},
     {"add_counter", (PyCFunction)tracer_addcounter, METH_VARARGS|METH_KEYWORDS, "add counter event"},
     {"add_object", (PyCFunction)tracer_addobject, METH_VARARGS|METH_KEYWORDS, "add object event"},

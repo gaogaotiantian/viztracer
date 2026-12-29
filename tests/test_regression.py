@@ -1114,6 +1114,54 @@ class TestControlFromRepr(CmdlineTmpl):
             ),
         )
 
+    @unittest.skipIf(sys.platform == "win32", "Can't handle SIGTERM on Windows")
+    def test_signal_in_repr(self):
+        # The signals that save the trace work in a repr too, even if the repr
+        # catches everything
+        cases = [("tracer.register_exit()", ["SIGTERM"], -signal.SIGTERM)]
+        if sys.platform == "linux":
+            cases += [
+                ("tracer.install()", ["SIGUSR2"], 0),
+                (
+                    "tracer.register_exit(); tracer.install()",
+                    ["SIGTERM", "SIGUSR2"],
+                    -signal.SIGTERM,
+                ),
+            ]
+        for setup, signals, returncode in cases:
+            with self.subTest(signals=signals):
+                script = textwrap.dedent(f"""
+                    import contextlib
+                    import signal
+
+                    from viztracer import VizTracer
+
+                    class Signal:
+                        def __repr__(self):
+                            for name in {signals}:
+                                with contextlib.suppress(BaseException):
+                                    signal.raise_signal(getattr(signal, name))
+                            return "Signal()"
+
+                    def f(x):
+                        return x
+
+                    tracer = VizTracer(log_func_args=True, verbose=0)
+                    {setup}
+                    tracer.start()
+                    f(1)
+                    f(Signal())
+                    """)
+                result = self.template(
+                    [sys.executable, "cmdline_test.py"],
+                    script=script,
+                    success=returncode == 0,
+                    check_func=lambda data: self.assertTrue(
+                        any(e["name"].startswith("f ") for e in data["traceEvents"])
+                    ),
+                )
+                self.assertEqual(result.returncode, returncode)
+
 
 class TestManyTracers(CmdlineTmpl):
     # Every tracer owns a thread-local storage key, and a process only has about

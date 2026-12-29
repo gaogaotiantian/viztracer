@@ -471,8 +471,9 @@ class VizTracer(Tracer):
             self.start()
 
         def signal_stop(signum: int, frame: FrameType | None) -> None:
-            self.stop()
-            self.save()
+            if not self._defer_signal(signum):
+                self.stop()
+                self.save()
 
         signal.signal(signal.SIGUSR1, signal_start)
         signal.signal(signal.SIGUSR2, signal_stop)
@@ -863,6 +864,10 @@ class VizTracer(Tracer):
                 signal.signal(signal.SIGURG, signal.SIG_DFL)
 
     def _sigterm_handler(self, signum: int, frame: FrameType | None) -> None:
+        if self._defer_signal(signum):
+            # The handler runs again after the code run by the tracer, like a
+            # __repr__. Leave that code now, it could be blocked
+            sys.exit(0)
         # Save the trace now, exit_routine() then terminates the process by
         # SIGTERM like an untraced one. Don't raise SystemExit, code that
         # catches it would keep running, e.g. concurrent.futures' workers.
