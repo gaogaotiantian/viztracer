@@ -199,6 +199,7 @@ class VizTracer(Tracer):
         # The start of the garbage collection that's running
         self._gc_start: float | None = None
 
+        self.report_socket: socket.socket | None = None
         self.report_socket_file: io.BufferedRWPair | None = None
         self.report_server_process: subprocess.Popen[bytes] | None = None
         self.report_endpoint = report_endpoint
@@ -431,6 +432,7 @@ class VizTracer(Tracer):
                 # Don't inherit socket.setdefaulttimeout() from the traced program
                 sock.settimeout(None)
                 sock.connect((addr, int(port)))
+                self.report_socket = sock
                 self.report_socket_file = sock.makefile("rwb")
             # The server's ack confirms the server accepted us
             if not self.report_socket_file.readline():
@@ -790,16 +792,21 @@ class VizTracer(Tracer):
             self.report_socket_file.write(b"\0")  # JSON escapes NUL.
             self.report_socket_file.write(json.dumps(trailer).encode("utf-8"))
             self.report_socket_file.flush()
-            self.report_socket_file.close()
         except OSError as exc:
             # The server died, or the traced program closed our socket
             error = f"Unable to send the trace to the report server: {exc}"
         finally:
+            if self.report_socket is not None:
+                # The server waits for EOF. close() is not enough, a process
+                # forked while the tracer was stopped still holds the socket
+                with contextlib.suppress(OSError):
+                    self.report_socket.shutdown(socket.SHUT_WR)
             if self.report_socket_file is not None:
                 try:
                     self.report_socket_file.close()
                 except OSError:  # pragma: no cover
                     pass
+            self.report_socket = None
             self.report_socket_file = None
 
         if self.report_server_process is not None:
