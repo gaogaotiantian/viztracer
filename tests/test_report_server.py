@@ -428,6 +428,33 @@ class TestReportServer(CmdlineTmpl):
 
             self.assertEqual(0, report_server_proc.returncode)
 
+    def test_untrusted_connection(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script = textwrap.dedent(f"""
+                import json
+                import socket
+                from viztracer import get_tracer
+
+                trailer = {{
+                    "metadata": {{}},
+                    "functions": {{}},
+                    "total_events": 1,
+                    "output_file": {os.path.join(tmpdir, "forged.json")!r},
+                }}
+                event = {{"name": "forged", "ph": "i", "ts": 1}}
+                report = json.dumps(event) + chr(0) + json.dumps(trailer)
+                host, port = get_tracer().report_endpoint.split(":")[:2]
+                with socket.create_connection((host, int(port))) as sock:
+                    sock.sendall(report.encode())
+            """)
+            self.template(
+                ["viztracer", "cmdline_test.py"],
+                script=script,
+                check_func=lambda data: self.assertNotIn(
+                    "forged", [event["name"] for event in data["traceEvents"]]
+                ),
+            )
+
     def test_script_stdin(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             # A blank line used to make the report server quit
