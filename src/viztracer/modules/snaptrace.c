@@ -1135,20 +1135,19 @@ typedef struct {
     TracerObject* tracer;
 } MonitoringCallbackObject;
 
-// Exit the writer and return what a callback returns for a skipped event.
-// PY_THROW, PY_UNWIND, C_RETURN and C_RAISE can't be disabled, the last two
-// stop with the CALL at the same place. The disabled events stay disabled for
-// the tool until sys.monitoring.restart_events(), see restart_disabled_events()
+// What a callback returns for a skipped event. PY_THROW, PY_UNWIND, C_RETURN
+// and C_RAISE can't be disabled, the last two stop with the CALL at the same
+// place. The disabled events stay disabled for the tool until
+// sys.monitoring.restart_events(), see restart_disabled_events(). Call it
+// before writer_exit(), so stop() sees events_disabled after waiting for the
+// writers
 static PyObject*
-skip_event(struct ThreadInfo* info, int can_disable)
+skip_event(int can_disable)
 {
     if (!can_disable) {
-        writer_exit(info);
         Py_RETURN_NONE;
     }
-    // Before exiting the writer, so stop() sees it after waiting for the writers
     STORE_FLAG(events_disabled, 1);
-    writer_exit(info);
     return Py_NewRef(sys_monitoring_disable);
 }
 
@@ -1165,7 +1164,9 @@ pystart_callback(PyObject* callback, PyCodeObject* code, int can_disable)
         Py_RETURN_NONE;
     }
     if (skip_code(self, info, code)) {
-        return skip_event(info, can_disable);
+        PyObject* ret = skip_event(can_disable);
+        writer_exit(info);
+        return ret;
     }
     int ret = tracer_pycall_callback(self, info, code);
     writer_exit(info);
@@ -1200,7 +1201,9 @@ pyreturn_callback(PyObject* callback, PyCodeObject* code, PyObject* arg, int can
         Py_RETURN_NONE;
     }
     if (skip_code(self, info, code)) {
-        return skip_event(info, can_disable);
+        PyObject* ret = skip_event(can_disable);
+        writer_exit(info);
+        return ret;
     }
     int ret = tracer_pyreturn_callback(self, info, code, arg);
     writer_exit(info);
@@ -1241,7 +1244,9 @@ _ccall_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObje
         Py_RETURN_NONE;
     }
     if (skip_code(self, info, code)) {
-        return skip_event(info, 1);
+        PyObject* ret = skip_event(1);
+        writer_exit(info);
+        return ret;
     }
     PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
     if (!cfunc) {
@@ -1276,7 +1281,8 @@ _creturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
     }
     // The call that disabled its CALL event can still return here
     if (skip_code(self, info, code)) {
-        return skip_event(info, 0);
+        writer_exit(info);
+        Py_RETURN_NONE;
     }
     int ret = tracer_creturn_callback(self, info, code, args[2]);
     writer_exit(info);
