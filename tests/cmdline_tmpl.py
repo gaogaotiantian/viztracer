@@ -179,6 +179,17 @@ class CmdlineTmpl(BaseTmpl):
                         "env",
                         "VIZTRACER_COVERAGE_PATCH_EXTRA=execv",
                     ] + cmd_list
+            elif "vizcloud" in cmd_list:
+                idx = cmd_list.index("vizcloud")
+                cmd_list = [
+                    "coverage",
+                    "run",
+                    "--source",
+                    "viztracer",
+                    "--parallel-mode",
+                    "-m",
+                    "viztracer.cloud.cli",
+                ] + cmd_list[idx + 1 :]
             elif sys.executable in cmd_list:
                 idx = cmd_list.index(sys.executable)
                 cmd_list = [

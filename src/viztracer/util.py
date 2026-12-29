@@ -2,11 +2,14 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
+import contextlib
 import datetime
 import errno
 import os
 import re
 import sys
+from collections.abc import Iterator
+from typing import IO
 
 # Windows macros
 STILL_ACTIVE = 0x103
@@ -249,3 +252,33 @@ def frame_stack_has_func(frame, funcs):
             return True
         frame = frame.f_back
     return False
+
+
+@contextlib.contextmanager
+def replace_file(path: str, mode: int = 0o666) -> Iterator[IO[bytes]]:
+    """Open a new file that takes the place of `path` when the block ends.
+
+    If the block fails, `path` stays as it was. As with `open`, the umask
+    applies to `mode`, and a symlink is followed.
+    """
+    path = os.path.realpath(path)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    f = open(tmp, "xb", opener=lambda name, flags: os.open(name, flags, mode))
+    try:
+        with f:
+            yield f
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def format_size(n: float) -> str:
+    if n < 1024:
+        return f"{n} bytes"
+    for unit in ("KiB", "MiB", "GiB"):
+        n /= 1024
+        if n < 1024:
+            break
+    return f"{n:.1f} {unit}"

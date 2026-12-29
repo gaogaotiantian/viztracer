@@ -37,6 +37,7 @@ Documentation = "https://viztracer.readthedocs.io"
 viztracer = "viztracer.main:main"
 vizviewer = "viztracer.viewer:viewer_main"
 vizquery = "viztracer.query:query_main"
+vizcloud = "viztracer.cloud.cli:cloud_main"
 
 [tool.setuptools.dynamic]
 version = {attr = "viztracer.__version__"}
