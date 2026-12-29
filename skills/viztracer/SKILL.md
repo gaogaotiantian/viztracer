@@ -18,11 +18,11 @@ theory, debug, profile, record elsewhere and analyze here, compare a fix.
 
 ## Setup
 
-`vizquery --version` works offline. If `vizquery` is missing:
+If `vizquery` is missing:
 `pip install -U "viztracer>=2.0.0"`, or `uvx --from "viztracer>=2.0.0"
-vizquery ...`. If it runs, use it whatever version it reports. If the first
-query can't download the trace processor, say why, don't guess numbers, and
-offer the human `vizviewer trace.json`.
+vizquery ...`; if it runs, any version works. If the first query can't
+download the trace processor, say why, don't guess numbers, and offer the
+human `vizviewer trace.json`.
 
 ## Record
 
@@ -42,8 +42,8 @@ with VizTracer(output_file="trace.json", log_func_args=True):
 ```
 
 Most CLI options are keyword arguments too, but not `--log_exception`,
-`--log_var` and the other source-rewriting ones (CLI only); `min_duration` is
-in µs, and child processes need `ignore_multiprocess=False`.
+`--log_var`, ... (CLI only); `min_duration` is in µs, and child processes need
+`ignore_multiprocess=False`.
 
 **A whole run**: `viztracer [options] -o trace.json -- script.py <args>`, or
 `-m pkg -- <args>`: drop `python`, options go before `--`. `trace.json.gz`
@@ -56,7 +56,7 @@ works too; nothing else can be queried. Child processes (fork, spawn,
 | arguments, return values (repr strings) | `--log_func_args`, `--log_func_retval` |
 | raised exceptions, caught or not | `--log_exception` (Python `raise` only, not C) |
 | a variable's values | `--log_var REGEX` |
-| a hang | `timeout 60 viztracer ...`: saved on stop; stuck calls end then, not `dur = -1` |
+| a hang | `timeout 60 viztracer ...`: saved on stop, stuck calls closed (no `dur = -1`) |
 | over ~1M calls | a region, or `--tracer_entries N` (a full buffer drops the oldest) |
 | less noise | `--max_stack_depth N`, `--ignore_c_function`, `--min_duration 1ms` |
 
@@ -72,10 +72,9 @@ vizquery query --format csv --no-agent trace.json "SELECT ..."  # SQL after the 
 
 `$SKILL` is this directory. Run `overview.sql` before trusting any count:
 overflow means the earliest calls were dropped. Other scripts:
-`top_self_time`, `top_total_time`, `call_counts`, `threads`,
-`timeline_instants`, `timeline_waits`, `timeline_gaps`. For several queries
-use a warm session ([querying.md](references/querying.md)); kill it after
-(`vizquery server kill <name>`).
+`top_self_time`, `top_total_time`, `call_counts`, `threads`, `timeline_*`. For
+several queries use a warm session ([querying.md](references/querying.md));
+kill it after (`vizquery server kill <name>`).
 
 - A call is a `slice` row, `category = 'FEE'`, named `qualname (file:line)`:
   match with `GLOB 'name (*'`. `ts` and `dur` are ns; `dur = -1` is a call
@@ -99,7 +98,10 @@ use a warm session ([querying.md](references/querying.md)); kill it after
 2. **Uninstrumented timing is the evidence for speed.** Hooks make tiny,
    frequent calls look costly and change scheduling. Slices are wall time.
 3. **Absence is conditional**: zero matches can be a filter, an overflow, the
-   window or a missing process. **Order is not causality.**
+   window or a missing process. Calls through C (`int(...)`, a `partial`, an
+   `lru_cache` hit, `map(len, xs)`) leave no slice: a name's slices count its
+   body runs, so count calls at the callers and check the source for wrappers.
+   **Order is not causality.**
 4. **Read only the source lines** a query named.
 5. **Change code only when asked.** A trace holds source and logged values:
    share it only where the code may go.
@@ -112,4 +114,4 @@ speed, the uninstrumented baseline and the
 [overhead estimate](references/overhead.md#measuring-overhead); each
 hypothesis as confirmed, refuted or unknown; then only the next steps the
 evidence supports, and what you did not verify. Keep the trace path and
-session names so the analysis can be re-run.
+session names.
