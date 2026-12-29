@@ -1,17 +1,20 @@
 Limitations
 ===========
 
-VizTracer uses ``sys.setprofile()`` (before Python3.12) and ``sys.monitoring`` (after Python3.12) for its profiler capabilities,
-so it will conflict with other profiling tools which also use these mechanisms. Be aware of it when using VizTracer
+* **Other profilers and debuggers.** VizTracer uses ``sys.monitoring`` on Python 3.12+ and ``sys.setprofile()`` on Python 3.11.
+  Tools that use the same mechanism, like ``cProfile``, can conflict with it.
 
-The clock resolution and latency on WSL1 are very `bad <https://github.com/microsoft/WSL/issues/77>`_, so if you are using WSL1, you may experience extra overhead.
-There's no solution for it, except for upgrading to WSL2.
+* **One tracer at a time.** Only one ``VizTracer`` can trace at a time in a process.
 
-VizTracer, like other python tools that need to execute arbitrary code inside the module,
-may conflict with code that check for top module or have other structural requirements.
-For example, ``unittest.main()`` won't work if you use VizTracer from command line. 
-There are ways to avoid it. You can use inline VizTracer, which will always work.
-Or you can specify modules to ``unittest.main()``, which is not a general solution but could work without too much code changes.
+* **os._exit().** A process that exits with ``os._exit()`` can't save its trace. Use ``sys.exit()`` instead.
+  See `this issue <https://github.com/gaogaotiantian/viztracer/issues/340>`_ for details.
 
-If your code uses ``os._exit`` then VizTracer cannot save data before exiting. Consider using ``sys.exit`` instead.
-See `this issue <https://github.com/gaogaotiantian/viztracer/issues/340>`_ for details.
+* **Code that inspects __main__.** The ``viztracer`` command runs your script in its own ``__main__`` module.
+  Code that depends on how the main module is set up may behave differently. If it does, use VizTracer inline.
+
+* **The trace is kept in memory.** The trace is written when tracing ends, and only the most recent
+  ``tracer_entries`` events are kept. For a long-running program, use :doc:`filters <filter>` or ``@trace_and_save``.
+
+* **WSL1.** The clock of WSL1 is `slow and coarse <https://github.com/microsoft/WSL/issues/77>`_, which adds overhead. Use WSL2.
+
+* **Platform specific features.** :doc:`remote_attach` only works on Linux. ``multiprocessing.Pool`` is not traced on Windows.

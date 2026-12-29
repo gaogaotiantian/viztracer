@@ -1,167 +1,185 @@
 Extra Log
 =========
 
-VizTracer features with many extra log possibilities **without even changing your source code**. 
-You can start VizTracer from command line and use command line arguments to control what
-you need to log.
+VizTracer can log more than function calls **without any change in your source code**.
 
-Most of the features analyzes the AST generated from the source code and add nodes into it, so
-the overhead is minimal. However, some features like ``log_func_args`` will introduce a large overhead.
+.. list-table::
+    :header-rows: 1
+    :widths: 32 48 20
 
-The options that change the source code (``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``,
-``--log_func_exec``, ``--log_exception`` and ``--magic_comment``) work with a script, ``-m`` and ``-c``, and in
-traced child processes. They apply to every module compiled while tracing, including libraries the program imports.
-VizTracer skips the bytecode cache while they are on, so all these modules are compiled from source and imports are slower.
-These options, and ``--log_exit``, are only available on the command line.
+    * - Option
+      - Logs
+      - Inline
+    * - ``--log_var <regex>...``
+      - assignments to the variables, as text
+      - no
+    * - ``--log_number <regex>...``
+      - assignments to the variables, as a graph
+      - no
+    * - ``--log_attr <regex>...``
+      - assignments to the attributes
+      - no
+    * - ``--log_func_entry <regex>...``
+      - a mark when the functions are called
+      - no
+    * - ``--log_func_exec <regex>...``
+      - every assignment in the functions
+      - no
+    * - ``--log_exception``
+      - raised exceptions
+      - no
+    * - ``--log_exit``
+      - functions that run at exit
+      - no
+    * - ``--log_audit [<regex>...]``
+      - audit events
+      - ``log_audit``
+    * - ``--log_func_args``
+      - arguments of every function
+      - ``log_func_args``
+    * - ``--log_func_retval``
+      - return value of every function
+      - ``log_func_retval``
+    * - ``--log_print``
+      - ``print()`` calls, instead of printing
+      - ``log_print``
+    * - ``--log_gc``
+      - garbage collections
+      - ``log_gc``
+
+The options marked "no" only work with the ``viztracer`` command. Passing them to ``VizTracer()`` raises ``ValueError``.
+
+Options That Take Regexes
+-------------------------
+
+* The regex has to match the whole name. ``--log_var total`` logs the variable ``total``,
+  ``--log_var "total.*"`` also logs ``total_count``.
+* They take a list, so put ``--`` before your script: ``viztracer --log_var a b -- my_script.py``.
+* Quote a regex that your shell would expand, like ``".*"``.
+
+``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``, ``--log_exception``
+and ``--magic_comment`` apply to all the Python code that is loaded while tracing, including the libraries
+you import and the child processes that VizTracer traces. Imports are slower with these options,
+because the bytecode cache is not used.
 
 Log Variable
 ------------
 
-You can log any variable using regex matching to the variable name.
-This is like adding ``print`` after assigning the variable without actually writing the code.
-The log will appear in the report as an Instant Event, and the variables ``repr`` will be showed
+Log the value every time a matching variable is assigned, as an instant event with the ``repr`` of the value.
+It's a ``print`` after each assignment that you don't have to write.
 
-.. code-block:: 
+.. code-block::
 
     viztracer --log_var <var_name> -- my_script.py
-
-``--`` is added to resolve the ambiguity. Every time a variable matches regex ``<var_name>`` is assigned a value, it will be logged.
-If you don't know what regex is, simply using the full name of the variable as ``<var_name>`` will allow you to log the variable
 
 Log Number
 ----------
 
-Similar to `Log Variable`_, you can log any variable as a number, which will be logged as Counter Event. 
-The report will visualize the number through time as a separate signal like ``VizCounter`` did. 
+Like `Log Variable`_, but as a counter event, which the viewer draws as a graph over time.
+A value that is not a number is logged like ``--log_var`` does.
 
-.. code-block:: 
+.. code-block::
 
     viztracer --log_number <var_name> -- my_script.py
-
-``--`` is added to resolve the ambiguity. Every time a variable matches regex ``<var_name>`` is assigned a value, it will be logged.
-If you don't know what regex is, simply using the full name of the variable as ``<var_name>`` will allow you to log the variable
-
-A non-numeric value is logged as an Instant Event with its ``repr`` instead.
 
 Log Attribute
 -------------
 
-You can log writes to attributes based on the name of the attribute. This is useful when you want to track an attribute of
-an object, but there are just too many entries to it. It could be ``self.attr_name``, ``obj.attr_name`` or even 
-``obj_list[0].attr_name``. With ``log_attr`` you can log the attributes matching the regex as an Instant Event.
+Log the value every time a matching attribute is assigned, on any object: ``self.attr_name``, ``obj.attr_name``
+or ``obj_list[0].attr_name``.
 
-.. code-block:: 
+.. code-block::
 
     viztracer --log_attr <attr_name> -- my_script.py
-
-``--`` is added to resolve the ambiguity. Every time an attribute matches regex ``<attr_name>`` is assigned a value, it will be logged.
-If you don't know what regex is, simply using the full name of the attribute as ``<attr_name>`` will allow you to log the attribute
 
 Log Function Entry
 ------------------
 
-You can log when a function is called. This is helpful to label the timeline for some crucial function.
-The log will be displayed as an Instant Event.
+Log an instant event when a matching function is called, to mark important calls on the timeline.
 
-.. code-block:: 
+.. code-block::
 
     viztracer --log_func_entry <func_name> -- my_script.py
-
-``--`` is added to resolve the ambiguity. Every time an function matches regex ``<func_name>`` is called, it will be logged.
-If you don't know what regex is, simply using the full name of the function as ``<func_name>`` will allow you to log the function 
 
 Log Function Execution
 ----------------------
 
-You can log function execution details. VizTracer will record all the assignments in specified functions and display
-them in the detailed information of the generated report. The log will be showed in function entry's ``args`` list.
+Log every assignment in the matching functions. They are listed with their line numbers under ``exec_steps``
+in the arguments of the function call, which you see when you click the function in the viewer.
 
-.. code-block:: 
+.. code-block::
 
     viztracer --log_func_exec <func_name> -- my_script.py
-
-``--`` is added to resolve the ambiguity. Every time an function matches regex ``<func_name>`` is called, its execution will be logged.
-If you don't know what regex is, simply using the full name of the function as ``<func_name>`` will allow you to log the function 
 
 Log Audit
 ---------
 
-You can log audit events introduced since python 3.8. The audit events will be logged as instant events.
+Log `audit events <https://docs.python.org/3/library/audit_events.html>`_ as instant events.
 
 .. code-block::
 
-    # -- is added to resolve ambiguity
+    # Some events
     viztracer --log_audit import builtins.input -- my_script.py
 
-    # regex is supported
-    viztracer --log_audit os.* -- my_script.py
+    # A regex
+    viztracer --log_audit "os\..*" -- my_script.py
 
-    # If no argument is given, log every audit
+    # Every event
     viztracer --log_audit -- my_script.py
 
-    # You sometimes need to quote the regex to avoid command line ambiguity
-    # (Linux terminal would think that you are passing files starts with '.')
-    viztracer --log_audit ".*" -- my_script.py
+.. code-block:: python
+
+    tracer = VizTracer(log_audit=["import", "os\\..*"])
+    # Every event
+    tracer = VizTracer(log_audit=[])
 
 Log Exception
 -------------
 
-You can log exceptions raised by ``raise`` statements in your Python code. Each one, whether caught
-or not, will be displayed as an Instant Event in the report. A bare ``raise`` is logged as
-``Exception = None``, without the exception value. Exceptions raised without a ``raise`` statement,
-for example inside ``int("not-an-int")``, are not logged, and neither is an exception raised while
-evaluating the expression after ``raise``.
+Log the exceptions raised with a ``raise`` statement as instant events, whether they are caught or not.
+A bare ``raise`` is logged without the exception. Exceptions raised without a ``raise`` statement,
+like the ``ValueError`` of ``int("not-an-int")``, are not logged.
 
-VizTracer does this by rewriting ``raise`` statements when it compiles the source code, so it only
-covers the script file and the modules it imports from source. Code run with ``-c`` or ``-m``, and
-modules loaded from existing cached bytecode (``.pyc``), are not covered.
-
-.. code-block:: 
+.. code-block::
 
     viztracer --log_exception my_script.py
 
-Log Function Arguments 
+Log Function Arguments
 ----------------------
 
-You can log every function's arguments as ``string``, aka their ``__repr__``. The arguments will be stored in each python function entry 
-under ``args["func_args"]``. You can overwrite the object's ``__repr__`` function to log the object as you need.
-An argument that was deleted from the function, like with ``del x``, is logged as ``<NULL>``.
+Log the ``repr`` of the arguments of every Python function. They are stored under ``func_args`` in the arguments
+of the function call, which you see when you click the function in the viewer.
 
-You can enable this feature in command line or using inline. 
+.. code-block::
 
-.. code-block:: 
-    
     viztracer --log_func_args my_script.py
 
 .. code-block:: python
-    
+
     tracer = VizTracer(log_func_args=True)
 
-**This feature will introduce a very large overhead(depends on your argument list), so be aware of it**
+**This has a very large overhead**, depending on your arguments and their ``__repr__``.
 
-You can log additional arbitrary (key, value) pairs for your function entry using ``add_func_args()``. Refer to :doc:`viztracer` for it's usage
+To attach your own data to a function call instead, see :py:meth:`VizTracer.add_func_args`.
 
 Log Function Return Value
 -------------------------
 
-VizTracer can log every function's return value as ``string``, aka it's ``__repr__``. The return value will be stored in each python function entry 
-under ``args["return_value"]``. You can overwrite the object's ``__repr__`` function to log the object as you need.
-A function that exits with an exception has no return value logged.
+Log the ``repr`` of the return value of every Python function, stored under ``return_value``.
+Nothing is logged for a function that exits with an exception.
 
-You can enable this feature in command line or using inline. 
+.. code-block::
 
-.. code-block:: 
-    
     viztracer --log_func_retval my_script.py
 
 .. code-block:: python
-    
+
     tracer = VizTracer(log_func_retval=True)
 
 Log Function Argument And Return Value With Custom Function
 -----------------------------------------------------------
 
-You can log every function's arguments and return value with a custom function. You can feed your own function to ``VizTracer``
+To log something else than ``repr``, give your own function that takes the object and returns a string:
 
 .. code-block:: python
 
@@ -172,24 +190,28 @@ You can log every function's arguments and return value with a custom function. 
 
     tracer = VizTracer(log_func_args=True, log_func_repr=myrepr)
 
-From the CLI, you can use the ``--log_func_with_objprint`` option to log with objprint
+``log_func_with_objprint`` uses `objprint <https://github.com/gaogaotiantian/objprint>`_,
+which prints the attributes of the objects. It can't be used with ``log_func_repr``.
 
 .. code-block::
 
     viztracer --log_func_args --log_func_with_objprint my_script.py
 
+.. code-block:: python
+
+    tracer = VizTracer(log_func_args=True, log_func_with_objprint=True)
+
+The function runs while the tracer is recording, so it must not call the tracer.
+
 Log Print
 ---------
 
-You can intercept ``print()`` function and record the data it prints to the report as an Instant Event. This is like doing print debug on timeline.
+Log what ``print()`` prints as instant events, so you can do print debugging on a timeline.
+The text goes to the trace instead of the output.
 
-You can do this simply by:
-
-.. code-block:: 
+.. code-block::
 
     viztracer --log_print my_script.py
-
-OR
 
 .. code-block:: python
 
@@ -198,21 +220,13 @@ OR
 Log Garbage Collector
 ---------------------
 
-You can log the optional garbage collector module in Python. Notice that in CPython, most garbage collection is done using 
-reference count. The garbage collector module is only responsible for the cycle reference. So this feature is mainly used
-to detect cycle reference collection status, and the time consumed by running the optional garbage collector.
+Log every run of the cyclic garbage collector as a ``garbage collection`` span, inside the call that triggered it.
+The span has the ``generation`` that was collected and the number of objects ``collected`` and ``uncollectable``.
+Objects freed by reference counting are not garbage collections and are not logged.
 
-Each collection is logged as a "garbage collection" span in the call that triggered it, on the thread that ran it. The
-span has the ``generation`` that was collected, and the number of objects ``collected`` and ``uncollectable``. A
-collection is logged if the tracer is collecting when it starts and when it ends.
-
-You can do this simply by:
-
-.. code-block:: 
+.. code-block::
 
     viztracer --log_gc my_script.py
-
-OR
 
 .. code-block:: python
 
@@ -221,8 +235,8 @@ OR
 Log Exit data
 -------------
 
-Normally VizTracer only logs the executed code in "execution phase", or "within exec() function". You can, however, log functions
-in ``atexit`` or other on-exit hooks.
+``viztracer`` stops tracing when your program finishes. With ``--log_exit``, it also traces
+the functions that run at exit, like the ones registered with ``atexit``.
 
 .. code-block::
 
@@ -231,16 +245,17 @@ in ``atexit`` or other on-exit hooks.
 Work with ``logging`` module
 ----------------------------
 
-VizTracer can work with python builtin ``logging`` module by adding a handler to it. The report will show logging
-data as Instant Events.
+``VizLoggingHandler`` is a ``logging`` handler that logs the records as instant events.
 
 .. code-block:: python
 
-    from viztracer import VizTracer
+    import logging
+
+    from viztracer import get_tracer
     from viztracer.vizlogging import VizLoggingHandler
 
-    tracer = VizTracer()
     handler = VizLoggingHandler()
-    handler.setTracer(tracer)
-    # A handler is added to logging so logging will dump data to VizTracer
-    logging.basicConfig(handlers = [handler])
+    handler.setTracer(get_tracer())
+    logging.basicConfig(handlers=[handler])
+
+If the tracer is ``None``, the handler does nothing.

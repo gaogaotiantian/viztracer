@@ -1,508 +1,298 @@
 VizTracer
 =========
 
-.. py:class:: VizTracer(self,\
-                 tracer_entries=1000000,\
-                 *,\
-                 verbose=1,\
-                 max_stack_depth=-1,\
-                 include_files=None,\
-                 exclude_files=None,\
-                 ignore_c_function=False,\
-                 ignore_frozen=False,\
-                 log_func_retval=False,\
-                 log_func_args=False,\
-                 log_func_repr=None,\
-                 log_func_with_objprint=False,\
-                 log_print=False,\
-                 log_gc=False,\
-                 log_sparse=False,\
-                 log_only=False,\
-                 log_async=False,\
-                 log_torch=False,\
-                 log_audit=None,\
-                 ignore_multiprocess=True,\
-                 pid_suffix=False,\
-                 file_info=True,\
-                 register_global=True,\
-                 report_endpoint=None,\
-                 trace_self=False,\
-                 min_duration=0,\
-                 process_name=None,\
-                 output_file="result.json",\
-                 plugins=None)
+.. code-block:: python
+
+    from viztracer import VizTracer, get_tracer
+
+.. py:function:: get_tracer()
+
+    Return the global tracer, or ``None`` if there isn't one. See :doc:`global_tracer`.
+
+.. py:class:: VizTracer(tracer_entries=1000000, *, verbose=1, max_stack_depth=-1, include_files=None, exclude_files=None, ignore_c_function=False, ignore_frozen=False, log_func_retval=False, log_func_args=False, log_func_repr=None, log_func_with_objprint=False, log_print=False, log_gc=False, log_sparse=False, log_only=False, log_async=False, log_torch=False, log_audit=None, ignore_multiprocess=True, pid_suffix=False, file_info=True, register_global=True, report_endpoint=None, min_duration=0, process_name=None, output_file="result.json", plugins=None)
+
+    Only ``tracer_entries`` can be passed by position, the others are keyword-only.
+
+    It can be used as a context manager, which starts tracing on entry, and stops and saves on exit:
+
+    .. code-block:: python
+
+        with VizTracer(output_file="result.json", max_stack_depth=10):
+            # the code to trace
+
+    Only one tracer can trace at a time in a process.
+
+    **Arguments**
+
+    Unless noted, the ``viztracer`` option of the same name does the same, like ``--max_stack_depth 10``.
+
+    .. list-table::
+        :header-rows: 1
+        :widths: 26 18 56
+
+        * - Argument
+          - Default
+          - Description
+        * - ``tracer_entries``
+          - ``1000000``
+          - ``int``. Size of the circular buffer in events, not in bytes. When it's full, the oldest events are overwritten.
+            A larger buffer takes more RAM, disk space and time to load.
+        * - ``output_file``
+          - ``"result.json"``
+          - ``str``. Where :py:meth:`save` writes the trace. It has to end with ``.json`` or ``.gz``. On the command line: ``-o``.
+        * - ``verbose``
+          - ``1``
+          - ``int``. ``0`` to only print when it waits for child processes to finish. On the command line: ``--quiet``.
+        * - ``max_stack_depth``
+          - ``-1``
+          - ``int``. Only record the calls up to this depth. ``-1`` for no limit.
+        * - ``min_duration``
+          - ``0``
+          - ``float``. Only record the calls that take at least this long, in ``us``. The command line also takes units, like ``0.2ms``.
+        * - ``include_files``
+          - ``None``
+          - ``list[str]``. Only record the functions in these files or directories. See :doc:`filter`.
+        * - ``exclude_files``
+          - ``None``
+          - ``list[str]``. Don't record the functions in these files or directories. Can't be used with ``include_files``.
+        * - ``ignore_c_function``
+          - ``False``
+          - ``bool``. Don't record C functions.
+        * - ``ignore_frozen``
+          - ``False``
+          - ``bool``. Don't record the functions of frozen modules, like the import machinery.
+        * - ``log_sparse``
+          - ``False``
+          - ``bool``. Only record the functions decorated with :py:func:`log_sparse`.
+        * - ``log_only``
+          - ``False``
+          - ``bool``. Only record the functions decorated with :py:func:`log_only` and what they call. Can't be used with ``log_sparse``.
+        * - ``log_func_args``
+          - ``False``
+          - ``bool``. Log the arguments of every Python function. Slow.
+        * - ``log_func_retval``
+          - ``False``
+          - ``bool``. Log the return value of every Python function.
+        * - ``log_func_repr``
+          - ``None``
+          - ``Callable[[Any], str]``. Used instead of ``repr`` for ``log_func_args`` and ``log_func_retval``. Not on the command line.
+        * - ``log_func_with_objprint``
+          - ``False``
+          - ``bool``. Use ``objprint`` instead of ``repr`` for them. Can't be used with ``log_func_repr``.
+        * - ``log_print``
+          - ``False``
+          - ``bool``. Log ``print()`` calls instead of printing.
+        * - ``log_gc``
+          - ``False``
+          - ``bool``. Log garbage collections.
+        * - ``log_async``
+          - ``False``
+          - ``bool``. Show every ``asyncio`` or ``trio`` task as its own thread.
+        * - ``log_torch``
+          - ``False``
+          - ``bool``. Log PyTorch native calls and GPU events. Needs ``torch``.
+        * - ``log_audit``
+          - ``None``
+          - ``Sequence[str]``. Regexes of the audit events to log. ``[]`` logs all of them.
+        * - ``ignore_multiprocess``
+          - ``True``
+          - ``bool``. ``False`` to trace the child processes too, see :doc:`concurrency`. **The command line traces them by default**,
+            and ``--ignore_multiprocess`` turns it off.
+        * - ``pid_suffix``
+          - ``False``
+          - ``bool``. Add the pid to the file name, like ``result_1234.json``.
+        * - ``report_endpoint``
+          - ``None``
+          - ``str``. The ``host:port`` of a report server to send the trace to instead of writing a file, see :ref:`report_server`.
+            Default: the environment variable ``VIZTRACER_REPORT_SERVER_ENDPOINT``.
+        * - ``process_name``
+          - ``None``
+          - ``str``. The name of the process in the trace. Not on the command line.
+        * - ``file_info``
+          - ``True``
+          - ``bool``. Save the source code of the traced functions in the trace, to show it in the viewer. Not on the command line.
+        * - ``register_global``
+          - ``True``
+          - ``bool``. Make this tracer the one :py:func:`get_tracer` returns. Not on the command line.
+        * - ``plugins``
+          - ``None``
+          - ``Sequence[VizPluginBase | str]``. The plugins to use, see :doc:`plugins`.
+
+    The arguments are also attributes of the same name. Except ``tracer_entries``, you can change them
+    while the tracer is stopped. Changing what to record while tracing raises ``RuntimeError``.
+
+    ``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``, ``--log_exception``,
+    ``--magic_comment`` and ``--log_exit`` only exist on the command line.
+
+    **Control**
 
-    Only ``tracer_entries`` can be passed by position. All other arguments are keyword-only,
-    for example ``VizTracer(1000, verbose=0, max_stack_depth=3)``.
-
-    .. py:attribute:: tracer_entries
-        :type: int
-        :value: 1000000
-
-        Size of circular buffer. The user can only specify this value when instantiate ``VizTracer`` object or if they use command line
-
-        Please be aware that a larger number of entries also means more disk space, RAM usage and loading time. Be familiar with your computer's limit.
-
-        ``tracer_entries`` means how many entries ``VizTracer`` can store. It's not a byte number.
-
-        .. code-block::
-
-            viztracer --tracer_entries 500000
-
-    .. py:attribute:: verbose
-        :type: int
-        :value: 1
-
-        Verbose level of VizTracer. Can be set to ``0`` so it won't print anything while tracing 
-
-        Setting it to ``0`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --quiet
-
-    .. py:attribute:: max_stack_depth
-        :type: int
-        :value: -1
-
-        Specify the maximum stack depth VizTracer will trace. ``-1`` means infinite.
-
-        Equivalent to 
-
-        .. code-block::
-
-            viztracer --max_stack_depth <val>
-    
-    .. py:attribute:: include_files
-        :type: Optional[list[str]]
-        :value: None
-
-        Specify the files or folders that VizTracer will trace. If it's not empty, VizTracer will function in whitelist mode, the functions in any files/folders not included will be ignored. The functions they call are still traced if they are in the included files, see :doc:`filter`.
-        
-        Each path is converted to an absolute path and matched against the file name of the code. A folder only matches the files under it, so ``pkg`` does not match ``pkgextra/a.py``. A path is treated as a folder if it ends with a path separator or is an existing folder when the tracer is created.
-
-        Can't be set with ``exclude_files``
-
-        Equivalent to 
-
-        .. code-block::
-
-            viztracer --include_files file1[ file2 [file3 ...]]
-
-        **NOTICE**
-
-        In command line, ``--include_files`` takes multiple arguments, which will be ambiguous about the command that actually needs to run, so you need to explicitly specify command using ``--``
-
-        .. code-block::
-
-            viztracer --include_files file1 file2 -- my_scrpit.py
-
-    .. py:attribute:: exclude_files
-        :type: Optional[list[str]]
-        :value: None
-
-        Specify the files or folders that VizTracer will not trace. If it's not empty, VizTracer will function in blacklist mode, the functions in the files/folders listed will be ignored. The functions they call are still traced if they are not in the listed files, see :doc:`filter`.
-
-        Each path is converted to an absolute path and matched against the file name of the code. A folder only matches the files under it, so ``pkg`` does not match ``pkgextra/a.py``. A path is treated as a folder if it ends with a path separator or is an existing folder when the tracer is created.
-
-        Can't be set with ``include_files``
-
-        Equivalent to 
-
-        .. code-block::
-
-            viztracer --exclude_files file1[ file2 [file3 ...]]
-        
-        **NOTICE**
-
-        In command line, ``--exclude_files`` takes multiple arguments, which will be ambiguous about the command that actually needs to run, so you need to explicitly specify command using ``--``
-
-        .. code-block::
-
-            viztracer --exclude_files file1 file2 -- my_scrpit.py
-
-    .. py:attribute:: ignore_c_function
-        :type: bool
-        :value: False
-
-        Whether trace c function
-
-        Setting it to ``True`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --ignore_c_function
-
-    .. py:attribute:: ignore_frozen
-        :type: bool
-        :value: False
-
-        Whether trace functions from frozen functions(mostly import stuff)
-
-        Setting it to ``True`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --ignore_frozen
-
-    .. py:attribute:: log_func_retval 
-        :type: bool
-        :value: False
-
-        Whether log the return value of the function as string in report entry
-
-        Setting it to ``True`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --log_func_retval
-    
-    .. py:attribute:: log_func_args 
-        :type: bool
-        :value: False
-
-        Whether log the arguments of the function as string in report entry
-
-        Setting it to ``True`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --log_func_args
-
-    .. py:attribute:: log_func_repr
-        :type: Optional[Callable[..., str]]
-        :value: None
-
-        A custom repr function to log the function arguments and return value. The function should take
-        a single argument and return a string.
-
-    .. py:attribute:: log_func_with_objprint
-        :type: bool
-        :value: False
-
-        Whether log the arguments and return value of the function with ``objprint``.
-        This attribute can't be ``True`` if ``log_func_repr`` is given.
-
-        Setting it to ``True`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --log_func_with_objprint
-    
-    .. py:attribute:: log_print 
-        :type: bool
-        :value: False
-
-        Whether replace the ``print`` function to log in VizTracer report
-
-        Setting it to ``True`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --log_print
-
-    .. py:attribute:: log_gc 
-        :type: bool
-        :value: False
-
-        Whether to log each garbage collection as a span
-
-        Setting it to ``True`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --log_gc
-
-    .. py:attribute:: log_sparse
-        :type: bool
-        :value: False
-
-        Whether initialize the tracer in ``log_sparse`` mode. In this mode, the tracer
-        will start as a context.
-
-        This option should be used when you are using inline tracing with ``@log_sparse``
-
-    .. py:attribute:: log_only
-        :type: bool
-        :value: False
-
-        Whether to only trace the calls in ``@log_only`` functions. It can't be set with
-        ``log_sparse``.
-
-        Setting it to ``True`` is equivalent to
-
-        .. code-block::
-
-            viztracer --log_only
-
-    .. py:attribute:: log_async
-        :type: bool
-        :value: False
-
-        Whether log async tasks as separate "thread" in vizviewer
-
-        Setting it to ``True`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --log_async
-
-    .. py:attribute:: log_torch
-        :type: bool
-        :value: False
-
-        Whether log native torch events
-
-        Setting it to ``True`` is equivalent to 
-
-        .. code-block::
-
-            viztracer --log_torch
-
-    .. py:attribute:: log_audit
-        :type: Optional[Sequence[str]]
-        :value: None
-
-        The audit events to log.
-
-        Equivalent to
-
-        .. code-block::
-
-            viztracer --log_audit event1[ event2 [event3 ...]]
-
-    .. py:attribute:: pid_suffix
-        :type: bool
-        :value: False
-
-        Whether append pid to the output file name.
-
-        Equivalent to
-
-        .. code-block::
-
-            viztracer --pid_suffix
-
-    .. py:attribute:: file_info
-        :type: bool
-        :value: True
-
-        Whether to save source information in the report under
-        ``metadata.viztracer_file_info``.
-    
-    .. py:attribute:: register_global
-        :type: bool
-        :value: True
-        
-        whether register the tracer globally, so every file can use ``get_tracer()`` to get this tracer. When command line
-        entry is used, the tracer will be automatically registered. When ``VizTracer()`` is manually instantiated, it will
-        be registered as well by default. 
-        
-        Some functions may require a globally registered tracer to work.
-
-        This attribute will only be effective when the object is initialized:
-
-        .. code-block:: python
-
-            tracer = VizTracer(register_global=False)
-
-    .. py:attribute:: trace_self
-        :type: bool
-        :value: False
-        
-        whether trace the function calls of the tracer itself.
-
-    .. py:attribute:: min_duration
-        :type: float
-        :value: 0
-
-        Minimum duration of a function to be logged. The value is in unit of ``us``.
-
-    .. py:attribute:: process_name
-        :type: Optional[str]
-        :value: None
-
-        The process name to display in the report.
-
-    .. py:attribute:: output_file
-        :type: string
-        :value: "result.json"
-
-        Default file path to write report
-
-        Equivalent to 
-
-        .. code-block::
-
-            viztracer -o <filepath>
-
-    .. py:attribute:: plugins
-        :type: Optional[Sequence[Union[VizPluginBase, str]]]
-        :value: None
-
-        List of plugins to use.
-    
-    .. py:method:: run(command, output_file=None)
-
-        run ``command`` in the namespace of ``__main__`` and save report to ``output_file``.
-        The report is saved even if ``command`` raises.
-    
-    .. py:method:: save(output_file=None, file_info=None, verbose=None)
-
-        parse data and save report to ``output_file``. If ``output_file`` is ``None``, save to default path.
-        It stops tracing first. When VizTracer sends the report to a report server, for multiple processes,
-        it starts tracing again after saving.
-    
     .. py:method:: start()
 
-        start tracing
+        Start tracing. Does nothing if it already started.
 
     .. py:method:: stop(stop_option=None)
 
-        stop tracing. The only valid value for ``stop_option`` is ``"flush_as_finish"``. When
-        defined, VizTracer will log all the unfinished functions.
+        Stop tracing. The collected events are kept, and :py:meth:`start` continues to add to them.
 
-    .. py:method:: register_exit()
+        The functions that have not returned yet are recorded without an end. Pass ``stop_option="flush_as_finish"``
+        to record them as if they returned now.
 
-        save the report when the process exits. On the main thread, if ``SIGTERM`` has the default
-        action, it also sets a ``SIGTERM`` handler that saves the report right away and then
-        terminates the process by ``SIGTERM`` like an untraced one, so ``finally`` blocks,
-        context managers and ``atexit`` callbacks don't run. The process that collects the
-        reports of its child processes, like the main process of ``viztracer``, raises
-        ``SystemExit`` instead, so ``finally`` blocks and context managers can stop the child
-        processes it waits for.
-        ``SIG_IGN`` or a ``SIGTERM`` handler you set before is kept, and a handler you set after
-        replaces it. If ``SIGURG`` has the default action, it sets a ``SIGURG`` handler that does
-        nothing. ``multiprocessing.Pool.terminate()`` sends ``SIGURG`` every second to a worker that
-        hasn't exited yet, to wake it up to handle ``SIGTERM``. A ``SIGURG`` handler you set in a
-        pool worker runs then, and with ``SIG_IGN`` the worker can't be woken up.
-        ``viztracer`` and the processes it traces call it for you.
-        See :ref:`generic multi process support <generic_multi_process>`.
+    .. py:method:: save(output_file=None, file_info=None)
 
-    .. py:method:: terminate()
+        Stop tracing if needed and write the trace to ``output_file``, or to the ``output_file`` of the tracer.
+        The buffer is empty after saving.
 
-        terminate the plugins, and undo :py:meth:`register_exit`: restore the previous ``SIGTERM``
-        and ``SIGURG`` handlers and don't save the report at exit. Call it after :py:meth:`save`.
-        ``with VizTracer()`` calls it for you, even if :py:meth:`save` raises.
+        :param str output_file: a path ending with ``.json`` or ``.gz``. Missing directories are created
+        :param bool file_info: override the ``file_info`` of the tracer
+
+        With ``ignore_multiprocess=False``, it waits for the child processes to finish, and tracing
+        continues after saving if it was on.
 
     .. py:method:: clear()
 
-        clear all the collected data. The tracer needs to be stopped
+        Drop the collected events. The tracer has to be stopped.
 
-    .. py:method:: parse()
+    .. py:method:: fork_save(output_file=None)
 
-        parse the data collected, return number of total entries
+        Stop tracing and save the trace in a forked process, so the current process doesn't wait for it.
+        Return the ``multiprocessing.Process`` that saves. The buffer of the current process is not emptied,
+        call :py:meth:`clear` before you trace again.
+
+        It raises ``RuntimeError`` unless ``multiprocessing`` uses the ``fork`` start method.
+
+    .. py:method:: run(command, output_file=None)
+
+        Trace the string ``command``, executed in the namespace of ``__main__``, and save the trace. It's saved even if the command raises.
+
+    .. py:method:: terminate()
+
+        Stop the plugins and undo :py:meth:`register_exit`. Call it after :py:meth:`save` when you use plugins
+        or ``ignore_multiprocess=False`` without ``with``. The ``with`` statement calls it for you.
+
+    .. py:method:: register_exit()
+
+        Save the trace when the process exits. The ``viztracer`` command and the child processes it traces
+        call it for you.
+
+        If it's called on the main thread and ``SIGTERM`` has the default action, the trace is also saved on ``SIGTERM``.
+        The process is then terminated by the signal like it is without VizTracer, so ``atexit`` callbacks
+        don't run. A ``SIGTERM`` handler of your own is never replaced.
+
+    .. py:method:: install()
+
+        Let ``viztracer --attach_installed`` start and stop this tracer from outside the process, with ``SIGUSR1`` and ``SIGUSR2``.
+        Linux only. See :doc:`remote_attach`.
 
     .. py:method:: enable_thread_tracing()
 
-        Not needed on Python3.12+.
+        Trace the current thread. Only needed on Python 3.11 for a thread that is not started by ``threading``
+        or that started before the tracer. See :doc:`concurrency`.
 
-        enable tracing in the current thread, useful when you use multi-thread without builtin threading module
+    .. py:method:: set_afterfork(callback, *args, **kwargs)
 
-    .. py:method:: add_variable(name, var, event="instant")
+        Call ``callback(tracer, *args, **kwargs)`` in every child process forked by ``multiprocessing``,
+        to give the child processes different settings.
 
-        :param str name: name of this variable
-        :param object var: variable to be added
-        :param str event: one of ``instant`` or ``counter``
+        .. code-block:: python
 
-        Add variable to the report. ``event`` determines the logging type. A ``counter`` of a
-        non-number is logged as an ``instant``.
+            def afterfork_callback(tracer):
+                tracer.max_stack_depth = 10
 
-    .. py:method:: add_instant(name, args, scope="g")
-        
-        :param str name: name of this instant event
-        :param object args: the arguments of this instant event
-        :param str scope: one of ``"g"``, ``"p"`` or ``"t"`` for global, process or thread level event
+            get_tracer().set_afterfork(afterfork_callback)
 
-        Add instant event to the report.
+    .. py:attribute:: init_kwargs
+        :type: dict
 
-    .. py:method:: add_counter(name, args)
-        
-        :param str name: name of this counter event
-        :param object args: the arguments of this counter event
+        Read-only. The arguments to create the same tracer in another process.
+        See :ref:`generic multi process support <generic_multi_process>`.
 
-        Add counter event to the report.
+    **Log events**
 
-    .. py:method:: add_raw(raw)
-        
-        :param object raw: the raw chrome trace event to add to the report
+    These do nothing when the tracer is not tracing. See :doc:`custom_event_intro`.
 
-        Add a raw event to the report.
+    .. py:method:: log_instant(name, args=None, scope="t", cond=True)
 
-    .. py:method:: add_func_args(key, value)
-        
-        :param str key: key to display in the report
-        :param object value: a jsonifiable object
+        Log an instant event.
 
-        This method allows you to attach args to the current function, which will show in the report when you click on the function 
+        :param str name: name of the event
+        :param args: any json serializable data, shown with the event
+        :param str scope: ``"t"`` for thread, ``"p"`` for process or ``"g"`` for global
+        :param bool cond: only log if it's true
+
+    .. py:method:: log_var(name, var, cond=True)
+
+        Log the value of a variable: a counter event for an ``int`` or ``float``, an instant event
+        with the value printed by ``objprint`` for anything else.
+
+        :param str name: name of the event
+        :param var: the value
+        :param bool cond: only log if it's true
 
     .. py:method:: log_event(event_name)
 
-        :param str event_name: name of this event that will appear in the result
-        :return: VizEvent object that should only be used with ``with`` statement
-        :rtype: VizEvent
+        Return a context manager that logs the code inside as a duration event, which looks like a function call.
 
         .. code-block:: python
 
             with get_tracer().log_event("event name"):
                 # some code here
 
-    .. py:method:: set_afterfork(callback, *args, **kwargs)
+    .. py:method:: add_func_args(key, value)
 
-        :param callable callback: the callback function after fork, should take a ``VizTracer`` object as the first argument
-        :param list args: positional arguments to ``callback``
-        :param dict kwargs: keyword arguments to ``callback``
+        Attach data to the function call that is running, shown when you click the function in the viewer.
 
-        This method will register a callback function after the process is forked. If you want different behavior on child
-        processes with ``multiprocessing``, you can utilize this method
-
-        Notice that the ``callback`` argument should be a ``callable`` that takes a ``VizTracer`` object as the first argument
+        :param str key: the name to show
+        :param value: any json serializable data
 
         .. code-block:: python
 
-            from viztracer import get_tracer
+            def handle(request):
+                get_tracer().add_func_args("url", request.url)
 
-            def afterfork_callback(tracer):
-                tracer.max_stack_depth = 10
-            
-            get_tracer().set_afterfork(afterfork_callback)
+    .. py:method:: add_instant(name, args=None, scope="g")
+
+        Log an instant event. :py:meth:`log_instant` is the same with a different default ``scope``.
+
+    .. py:method:: add_counter(name, args)
+
+        Log a counter event.
+
+        :param str name: name of the counter
+        :param dict args: the series of the counter and their numbers, like ``{"rss": 1024, "vms": 4096}``
+
+    .. py:method:: add_variable(name, var, event="instant")
+
+        Log ``name = repr(var)`` as an instant event, or with ``event="counter"``, log a number as a counter event.
+
+    .. py:method:: add_raw(raw)
+
+        Log an event in the `Trace Event Format <https://docs.google.com/document/d/1CvAClvFfyA5R-PhYUmn5OOQtYMH4h6I0nSsKchNAySU>`_.
+
+        :param dict raw: the event, without ``pid`` and ``tid``. ``ts`` is in ``us``, from :py:meth:`getts`
+
+    **Time**
 
     .. py:method:: getts()
 
-        :return: current timestamp in us
-        :rtype: int
-
-        Get current timestamp in us
+        Return the current timestamp of the tracer in ``us``, as a ``float``. All the events use this clock.
 
     .. py:method:: get_base_time()
 
-        :return: the base time of the tracer in ns
-        :rtype: int
+        Return the Unix time, in ``ns``, at timestamp 0 of the tracer. ``get_base_time() + getts() * 1000`` is the wall clock time in ``ns``.
 
-        Get the base time of the tracer. It's measured on every call, because on platforms
-        where the timestamp clock is not adjusted by NTP, like macOS, it drifts by a few
-        microseconds per second.
+    .. py:method:: set_sync_marker()
 
+        Mark this moment as the point where ``viztracer --align_combine`` aligns the traces.
 
-Threads and tracer state
-------------------------
+Threads
+-------
 
-VizTracer can be used from many threads, with these rules:
+A tracer can be used from any thread. A few things to know:
 
-* Code run by the tracer, like the ``__repr__`` of an argument or ``log_func_repr``, must not call
-  tracer APIs or block on other threads. Methods that control the tracer raise ``RuntimeError``
-  from this code. ``pause()``, ``resume()``, ``get_func_args()`` and the methods that add events,
-  like :py:meth:`add_instant`, do nothing. So a signal handler that controls the tracer, like the
-  ones ``install()`` sets, does nothing if the signal arrives while this code runs, and
-  ``log_gc`` misses the collections that run in it.
-* :py:meth:`clear`, ``dump()`` and ``reset_stack()`` need a stopped tracer.
-  :py:meth:`parse` and :py:meth:`save` stop it first. ``get_func_args()`` returns ``None`` while
-  stopped.
-* The settings, like ``max_stack_depth``, can't be changed while tracing.
-* Only one tracer can trace at a time in a process. Use ``viztracer.get_tracer()`` to log to it.
-* Methods that control the tracer, like :py:meth:`start`, :py:meth:`stop`, :py:meth:`save`,
-  :py:meth:`parse`, :py:meth:`clear` and ``dump()``, raise ``RuntimeError`` when they
-  overlap with one in another thread, for any tracer.
-* With ``log_only``, a thread only traces the calls in its own ``@log_only`` functions.
-* Don't change the objects passed to the methods that add events until the report is written.
-* Forking from native code, or from code run by the tracer, is unsupported while tracing.
+* Methods that control the tracer, like :py:meth:`~VizTracer.start`, :py:meth:`~VizTracer.stop`, :py:meth:`~VizTracer.save`
+  and :py:meth:`~VizTracer.clear`, raise ``RuntimeError`` if another thread is in one of them.
+* The code that the tracer runs to log values, like a ``__repr__`` with ``log_func_args`` or your ``log_func_repr``,
+  must not use the tracer or wait for other threads. There, the control methods raise ``RuntimeError`` and
+  the methods that log events do nothing.
+* Don't change an object that you gave to a method that logs events, like ``args``, before the trace is saved.
+* With ``log_only``, a thread only records the calls in the ``@log_only`` functions that it called itself.

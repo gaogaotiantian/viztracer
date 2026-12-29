@@ -1,37 +1,39 @@
 Decorator
 =========
 
-.. py:decorator:: ignore_function
+.. code-block:: python
 
-    ``@ignore_function`` can tell VizTracer to skip on functions you specified.
+    from viztracer import ignore_function, log_only, log_sparse, trace_and_save
+
+All of them work with and without parentheses: ``@log_sparse`` and ``@log_sparse(dynamic_tracer_check=True)``.
+They are for normal functions, not for ``async`` functions or generators.
+
+.. py:decorator:: ignore_function(tracer=None)
+
+    Don't record the function and anything it calls.
+
+    :param VizTracer tracer: the tracer to use. Default: the :doc:`global tracer <global_tracer>`
+
+    Calling the function raises ``NameError`` if there is no tracer.
 
     .. code-block:: python
 
-        # This only works when there's a globally registered tracer
         @ignore_function
         def function_you_want_to_ignore():
             # function body
 
-        # You can specify tracer if no global tracer is registered
-        @ignore_function(tracer=tracer)
-        def function_you_want_to_ignore():
-            # function body
+.. py:decorator:: trace_and_save(output_dir="./", **viztracer_kwargs)
 
-.. py:decorator:: trace_and_save(method=None, output_dir="./", **viztracer_kwargs)
+    Trace every call of the function with a new tracer, and save each call to its own file,
+    ``result_<function name>_<timestamp>.json`` in ``output_dir``.
 
-    :param function method: trick to make both ``@trace_and_save`` and ``@trace_and_save(**kwargs)`` work
-    :param str output_dir: output directory you want to put your logs in
-    :param dict viztracer_kwargs: kwargs for VizTracer
+    :param str output_dir: where to put the traces. It's created if it doesn't exist, its parent has to exist
+    :param viztracer_kwargs: arguments for :py:class:`VizTracer`
 
-    ``@trace_and_save`` can be used to trace a certain function and save the result as the program goes.
-    This can be very helpful when you are running a very long program and just want to keep recording
-    something periodically. You won't drain your memory and the parsing/dumping will be done in a new process,
-    which can minimize the performance impact to your main process.
+    It suits a long-running program, where one trace of everything doesn't fit in the buffer.
+    When ``multiprocessing`` uses the ``fork`` start method, the trace is saved by a forked process, so the function returns without waiting for it.
 
-    This decorator will use ``fork`` if the start method is ``"fork"``. Otherwise it will use the same process
-    to dump the report.
-
-    You can pass any argument you want to ``VizTracer`` by giving it to the decorator
+    Don't use it while another tracer is tracing, like under the ``viztracer`` command.
 
     .. code-block:: python
 
@@ -39,77 +41,53 @@ Decorator
         def function_you_want_to_trace():
             # function body
 
-        # this works as well
-        @trace_and_save
-        def function_you_want_to_trace():
-            # function body
+.. py:decorator:: log_sparse(dynamic_tracer_check=False)
 
-.. py:decorator:: log_sparse(func=None, stack_depth=0, dynamic_tracer_check=False)
+    With ``--log_sparse`` or ``VizTracer(log_sparse=True)``, only the decorated functions are recorded,
+    one event per call. Without it, the decorator does nothing. See :ref:`log_sparse_label`.
 
-    You can make VizTracer log only certain functions using ``--log_sparse`` mode. Each call
-    of the function is logged as one event.
-
-    :param function func: callable to decorate
-    :param int stack_depth: deprecated, use :py:func:`log_only` to log the descendants too.
-        A positive value emits a ``FutureWarning`` and logs the call like ``0``
-    :param bool dynamic_tracer_check: run time check of tracer
+    :param bool dynamic_tracer_check: look for the tracer on every call instead of when the function is defined.
+        Needed when the tracer is created after the function is defined, like with ``with VizTracer(log_sparse=True)``
+        or ``%%viztracer``. It adds a little overhead to every call
 
     .. code-block:: python
 
-        from viztracer import log_sparse
-
-        # @log_sparse will only log this function
         @log_sparse
         def function_you_want_to_log():
             # function body
 
-        # Use dynamic_tracer_check=True if you use tracer as a context manager (or with %%viztracer).
         @log_sparse(dynamic_tracer_check=True)
-        def function_you_want_to_log():
+        def another_function():
             # function body
 
         with VizTracer(log_sparse=True):
-            function_you_want_to_log()
+            another_function()
 
-.. py:decorator:: log_only(func=None, depth=None, dynamic_tracer_check=False)
+    The ``stack_depth`` argument is deprecated. Use :py:func:`log_only` to record what the function calls.
 
-    You can make VizTracer trace only the calls in certain functions using ``--log_only`` mode.
-    It traces the function and the functions it calls, ``depth`` levels deep, like
-    ``max_stack_depth``: the function itself is level 1. Each thread traces calls only inside its
-    own ``@log_only`` functions; other threads do not inherit that scope. A ``@log_only`` function
-    called in another one doesn't change the depth, which counts from the outermost one.
-    ``max_stack_depth`` still applies too, counted from where the tracing started.
+.. py:decorator:: log_only(depth=None, dynamic_tracer_check=False)
 
-    It only works on regular functions, it raises ``TypeError`` for generators and ``async``
-    functions, as their bodies run after the call returns. It raises when the function is
-    decorated, even without VizTracer.
+    With ``--log_only`` or ``VizTracer(log_only=True)``, only the decorated functions and what they call are recorded.
+    Without it, the decorator does nothing, except that in ``log_sparse`` mode it works like :py:func:`log_sparse`.
 
-    In ``--log_sparse`` mode, each call of the function is logged as one event, like
-    ``@log_sparse``. Without either mode, the decorator does nothing.
+    :param int depth: how many levels of calls to record. The function itself is level 1. ``None`` for all of them
+    :param bool dynamic_tracer_check: same as in :py:func:`log_sparse`
 
-    :param function func: callable to decorate
-    :param int depth: how many levels of calls to trace, ``None`` for all of them
-    :param bool dynamic_tracer_check: run time check of tracer
+    * It only works on regular functions. Decorating a generator or an ``async`` function raises ``TypeError``,
+      even when you don't run with VizTracer.
+    * Only the thread that calls the function is recorded.
+    * When a ``@log_only`` function calls another one, ``depth`` counts from the outer one.
+    * ``max_stack_depth`` still applies.
 
     .. code-block:: python
 
-        from viztracer import log_only
-
-        # @log_only will trace this function and everything it calls
         @log_only
         def function_you_want_to_trace():
             # function body
 
-        # @log_only(depth=5) will trace this function and its descendants
-        # with a limit stack depth of 5
-        @log_only(depth=5)
-        def function_you_want_to_trace():
-            # function body
-
-        # Use dynamic_tracer_check=True if you use tracer as a context manager (or with %%viztracer).
-        @log_only(dynamic_tracer_check=True)
-        def function_you_want_to_trace():
+        @log_only(depth=5, dynamic_tracer_check=True)
+        def another_function():
             # function body
 
         with VizTracer(log_only=True):
-            function_you_want_to_trace()
+            another_function()

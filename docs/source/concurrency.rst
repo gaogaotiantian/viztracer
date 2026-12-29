@@ -1,31 +1,47 @@
 Concurrency
 ===========
 
-VizTracer supports concurrency tracing, including asyncio, multi-thread and multi-process. 
+VizTracer traces threads, ``asyncio`` tasks and child processes, and puts them in one trace.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 40 30 30
+
+    * -
+      - ``viztracer`` command
+      - Inline ``VizTracer``
+    * - ``threading``
+      - yes
+      - yes
+    * - ``asyncio``
+      - yes, clearer with ``--log_async``
+      - yes, clearer with ``log_async=True``
+    * - ``subprocess``, ``multiprocessing``, ``concurrent.futures``, ``os.fork()``, ``loky``
+      - yes
+      - with ``ignore_multiprocess=False``
 
 asyncio
 -------
 
-VizTracer supports ``asyncio`` module natively. However, you can use ``--log_async`` to make the report clearer.
-
-Under the rug, asyncio is a single-thread program that's scheduled by Python built-ins. With ``--log_async``, you can visualize
-different tasks as "threads", which could separate the real work from the underlying structure, and give you a more intuitive
-understanding of how different tasks consume the runtime.
+``asyncio`` code is traced like any other code, but all the tasks run in one thread, so their calls
+are mixed together in the trace. ``--log_async`` shows every task as its own "thread" instead. It works for ``trio`` tasks too.
 
 .. code-block::
 
     viztracer --log_async my_script.py
 
+.. code-block:: python
+
+    tracer = VizTracer(log_async=True)
+
 Multi Thread
 ------------
 
-For python3.12+, VizTracer supports all Python level multi-thread. You don't need to do anything.
+On Python 3.12+, all the threads are traced. You don't need to do anything.
 
-For versions before 3.12, VizTracer supports python native ``threading`` module without the need to do any modification to your code. 
-Just start ``VizTracer`` before you create threads and it will just work.
-
-If you are using multi-thread via other mechanism, for example, PyQt thread, VizTracer can't support it out of the box.
-However, you can inform VizTracer that you are in a separate thread and enable tracing in that thread with ``enable_thread_tracing``
+On Python 3.11, the threads of the ``threading`` module are traced if they start after the tracer does.
+For a thread that starts earlier or is not created by ``threading``, like a PyQt thread,
+call ``enable_thread_tracing()`` in that thread:
 
 .. code-block:: python
 
@@ -33,38 +49,20 @@ However, you can inform VizTracer that you are in a separate thread and enable t
 
     class YourThread:
         def run(self):
-            # This will tell VizTracer to trace the thread
             get_tracer().enable_thread_tracing()
 
-subprocess
-----------
-
-VizTracer supports ``subprocess``. You need to make sure the main process exits after subprocesses finish.
-
-.. code-block::
-
-    viztracer my_script_using_subprocess.py
-
-This will generate a report for all processes. There are a couple of things you need to be aware though. 
-
-VizTracer patches subprocess module(to be more specific, ``subprocess.Popen``) to make this work like a magic. However, it will only patch
-when the args passed to ``subprocess.Popen`` is a list(``subprocess.Popen(["python", "subscript.py"])``) and the first argument starts with
-``python``. This covers most of the cases, but if you do have a situation that can't be solved, you can raise an issue and we can talk
-about solutions.
-
-multiprocessing and concurrent.futures
---------------------------------------
-
-VizTracer supports ``multiprocessing`` and ``concurrent.futures``, and it will make the main process wait for all the other processes to finish
-so the report can include all processes. You can skip the waiting using Ctrl+C.
+Multi Process
+-------------
 
 .. code-block::
 
     viztracer my_script_using_multiprocess.py
 
-This feature is available on all platforms and for both ``fork`` and ``spawn`` type ``Process``.
+``viztracer`` traces the child processes too and waits for them to finish before it writes the trace.
+Press Ctrl+C to stop waiting. To trace only the main process, use ``--ignore_multiprocess``.
 
-For inline VizTracer, pass ``ignore_multiprocess=False``
+An inline tracer only traces its own process by default. Pass ``ignore_multiprocess=False`` to trace
+the child processes that start while it's tracing:
 
 .. code-block:: python
 
@@ -72,70 +70,123 @@ For inline VizTracer, pass ``ignore_multiprocess=False``
         with multiprocessing.Pool(4) as pool:
             pool.map(work, range(10))
 
-Inline VizTracer doesn't change your ``SIGTERM`` handler. If you want the report saved when the main process
-gets ``SIGTERM``, call ``tracer.register_exit()``. The traced child processes always do.
+The child processes are traced with the same options as the main process.
 
-However, on Windows, ``multiprocessing.Pool`` won't work with VizTracer because there's no way to gracefully catch the exit of the process
+subprocess
+----------
+
+A child process is traced when its command runs ``python``, or a Python script with a ``python`` shebang
+like most console scripts. Both ``subprocess.run(["python", "script.py"])`` and
+``subprocess.run("python script.py", shell=True)`` work.
+
+Other commands are not traced, including a shell script that runs Python.
+Use a `Report Server`_ or `generic multi process support`_ for them.
+
+multiprocessing and concurrent.futures
+--------------------------------------
+
+All the start methods are supported: ``fork``, ``spawn`` and ``forkserver``.
+
+On Windows, ``multiprocessing.Pool`` is not supported, because its workers are killed before they can save the trace.
+
+To change the settings of the tracer in the child processes, see :py:meth:`VizTracer.set_afterfork`.
 
 os.fork()
 ---------
 
-VizTracer supports ``os.fork``. The main process will wait for forked processes to finish.
-You can even use ``os.exec()`` and its other forms after you fork the process. Of course
-VizTracer only records what happens before ``os.exec()``, you need :ref:`generic multi process support <generic_multi_process>`
-to record what happens after.
+The forked process is traced. If it calls one of the ``os.exec*()`` functions, the trace is saved before the new program starts,
+and the new program is not traced.
 
 loky
 ----
 
-VizTracer supports ``loky>=3.0.0`` as ``loky`` implemented the ``viztracer`` initializer. You can log ``loky`` processes
-just as easy as builtin ``multiprocessing``
+``loky>=3.0.0`` works out of the box.
+
+Save on SIGTERM
+---------------
+
+``viztracer`` and the child processes it traces save the trace when they get ``SIGTERM``.
+The process is then terminated by the signal like it is without VizTracer.
+
+An inline tracer doesn't touch your signal handlers. Call ``tracer.register_exit()`` to save the trace
+when the process exits or gets ``SIGTERM``.
 
 .. _generic_multi_process:
 
 generic multi process support
 -----------------------------
 
-VizTracer has a simple instrumentation for all the third party libraries to integrate VizTracer to their multi process code.
+When you start processes in a way that VizTracer doesn't know, you can connect them yourself.
 
-First, your main process has to be executed by ``viztracer``, or traced by an inline ``VizTracer(ignore_multiprocess=False)``.
-In your program, you need ``get_tracer().init_kwargs``, which is a ``Dict`` that can be easily serializable with ``pickle``
-or other libraries.
+The main process has to run with ``viztracer`` or an inline ``VizTracer(ignore_multiprocess=False)``.
+Pass ``get_tracer().init_kwargs`` to your child process. It's a ``dict`` that works with ``pickle`` and ``json``.
 
-Then, pass this argument to your sub-process, and instantiate a VizTracer object with it
+In the child process:
 
 .. code-block:: python
 
-    # init_kwargs is the argument from main process
+    from viztracer import VizTracer
+
+    # init_kwargs is the dict from the main process
     tracer = VizTracer(**init_kwargs)
     tracer.register_exit()
     tracer.start()
 
-``register_exit()`` saves the report when the sub-process exits, including when it gets ``SIGTERM``.
-And you are good to go. The main process should collect the data from sub-processes automatically and put together a report.
+The trace of the child process is sent to the main process when the child exits, and ends up in the same file.
+
+.. _report_server:
+
+Report Server
+-------------
+
+To put processes that don't start each other in one trace, for example a server and its clients that you
+start by hand, run a report server. It collects the traces that the processes send and writes one file.
+
+Start the server first. It prints the address it listens on:
+
+.. code-block::
+
+    viztracer --report_server -o result.json
+    # Report server started at 127.0.0.1:48135
+
+Without an address, it picks a free port on ``127.0.0.1``. To choose it, use ``--report_server 127.0.0.1:9123``.
+
+Then run every program with that address, in one of these ways:
+
+.. code-block::
+
+    # with an option
+    viztracer --report_endpoint 127.0.0.1:48135 server.py
+
+    # with an environment variable
+    VIZTRACER_REPORT_SERVER_ENDPOINT=127.0.0.1:48135 viztracer client.py
+
+.. code-block:: python
+
+    # inline
+    with VizTracer(report_endpoint="127.0.0.1:48135", process_name="client"):
+        # the code to trace
+
+* The server writes the trace and exits when the first program that connected has finished and no other
+  program is connected. So start the program that runs the longest first, or keep the programs overlapping.
+* Press Ctrl+C on the server to write what it has received so far.
+* A program that can't reach the server prints a message and runs without tracing.
+* The output file is the one of the server. ``-o`` and ``output_file`` of the programs are ignored.
+* The child processes of the programs are traced the same way as without a report server.
 
 combine reports
 ---------------
 
-You can generate json reports from different processes and combine them manually as well. It is recommended to use
-``--pid_suffix`` so the report will be saved as a json file ending with the pid of the process. You can specify your own file name using ``-o`` too.
-
-.. code-block::
-    
-    viztracer --pid_suffix single_process.py
-    # or
-    viztracer -o process1.json single_process.py
-
-You can specify the output directory if you want to
+You can also trace each process on its own and combine the traces later.
 
 .. code-block::
 
-    viztracer --pid_suffix --output_dir ./temp_dir single_process.py
+    viztracer -o ./temp_dir/process1.json process1.py
+    viztracer -o ./temp_dir/process2.json process2.py
+    viztracer --combine ./temp_dir/*.json -o result.json
 
-After generating ``json`` files, you need to combine them
+When the same command runs many times, ``-u`` or ``--pid_suffix`` gives every run its own file name:
 
 .. code-block::
-    
-    viztracer --combine ./temp_dir/*.json
 
-This will generate the report with all the process info. You can specify ``--output_file`` when using ``--combine``.
+    viztracer --pid_suffix --output_dir ./temp_dir worker.py

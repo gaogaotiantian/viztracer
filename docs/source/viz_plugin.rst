@@ -1,94 +1,114 @@
 VizPlugin
 =========
 
-In this doc, we will show how to build your own plugin for VizTracer.
+This page is for writing your own plugin. To use one, see :doc:`plugins`.
 
-Every plugin should inherit ``VizPluginBase`` from ``viztracer.vizplugin``
+A plugin is a class that inherits ``VizPluginBase``. VizTracer sends it messages while tracing,
+and the plugin can add its own events to the trace.
 
-.. py:class:: VizPluginBase(self)
+.. code-block:: python
 
-    .. py:method:: support_version(self)
+    from viztracer.vizplugin import VizPluginBase
 
-        :return: the string for the latest version of viztracer supported to have API compatibility
+    class MyPlugin(VizPluginBase):
+        def support_version(self):
+            return "2.0.0"
+
+        def message(self, m_type, payload):
+            if m_type == "event":
+                if payload["when"] == "pre-start":
+                    ...  # start collecting your data
+                elif payload["when"] == "post-stop":
+                    ...  # stop collecting
+                elif payload["when"] == "pre-save":
+                    return {"action": "handle_data", "handler": self.add_data}
+            elif m_type == "command":
+                if payload["cmd_type"] == "terminate":
+                    # release all the resources here
+                    return {"success": True}
+            return {}
+
+        def add_data(self, data):
+            # my_events is the list of events you collected
+            data["traceEvents"].extend(self.my_events)
+
+.. py:class:: VizPluginBase()
+
+    .. py:method:: support_version()
+
+        Return the latest version of VizTracer that the plugin is written for, like ``"2.0.0"``.
+        You have to override it. VizTracer warns if this version is newer than itself.
+
+    .. py:method:: message(m_type, payload)
+
+        Handle a message from VizTracer.
+
+        :param str m_type: ``"event"`` or ``"command"``
+        :param dict payload: the content of the message
         :rtype: dict
 
-        You must have this method overloaded and return the version, otherwise viztracer
-        will raise an exception
+        The base class answers the ``terminate`` command and ignores everything else.
 
-        .. code-block:: python
+Messages
+--------
 
-            def support_version(self):
-                return "0.11.0"
+**Event**: ``m_type`` is ``"event"`` and ``payload`` is ``{"when": <when>}``.
 
-    .. py:method:: message(self, m_type, payload)
+.. list-table::
+    :header-rows: 1
+    :widths: 20 80
 
-        :param str m_type: type of message
-        :param dict payload: a very flexible payload with the message
-        :return: the corresponding return value. Could be an action, or a respond.
-        :rtype: dict
+    * - ``when``
+      - Sent
+    * - ``initialize``
+      - when the tracer is created
+    * - ``pre-start``
+      - before tracing starts
+    * - ``post-stop``
+      - after tracing stops
+    * - ``pre-save``
+      - when the trace is saved
 
-        As of now, ``message()`` only supports two kinds of ``m_type`` - ``"event"`` and ``"command"``.
+Return ``{}`` to do nothing, or an action.
 
-        ``"event"`` has a ``payload`` that has key ``"when"``, to indicate when the event happens. 
+**Command**: ``m_type`` is ``"command"`` and ``payload`` is ``{"cmd_type": "terminate"}``.
+Release your resources and return ``{"success": True}``. Anything else raises ``VizPluginError``.
 
-        ``"when"`` could be ``initialize``, ``pre-start``, ``post-stop`` or ``pre-save``.
+``terminate`` is sent before ``viztracer`` exits and at the end of ``with VizTracer()``. Other inline users have
+to call ``tracer.terminate()``.
 
-        When ``"event"`` type message is received, the plugin can return an action, with key ``"action"`` set to the
-        action it needs. For now the only one supported is ``"handle_data"``, with which you also
-        needs to provide a data handler ``"handler"``
+Actions
+-------
 
-        return ``{}`` if you don't want to do anything
+The only action is ``handle_data``, to add data to the trace when it's saved:
 
-        ``"command"`` has a payload that has key ``"cmd_type"``, to indicate what VizTracer expects the plugin to do.
+.. code-block:: python
 
-        ``"cmd_type"`` could only be ``"terminate"`` for now. ``"terminate"`` command is guaranteed before viztracer exits
-        when commandline interface is used. However, if you are using viztracer inline, you will have to explicitly run
-        ``tracer.terminate()`` unless you are using ``with VizTracer()``.
+    return {"action": "handle_data", "handler": my_handler}
 
-        When ``"command"`` type message is received, the plugin has to return a dict like ``{"success": True}`` to 
-        inform VizTracer that the plugin received the command and did what it asked.
+VizTracer calls ``my_handler(data)`` with ``{"traceEvents": [], "metadata": {}}``.
+Append your events to ``data["traceEvents"]``, in the
+`Trace Event Format <https://docs.google.com/document/d/1CvAClvFfyA5R-PhYUmn5OOQtYMH4h6I0nSsKchNAySU>`_,
+and set keys in ``data["metadata"]``.
 
-        .. code-block:: python
-
-            def message(self, m_type, payload):
-                if m_type == "event":
-                    if payload["when"] == "pre-start":
-                        self.do_something()
-                    elif payload["when"] == "pre-save":
-                        return {"action": "handle_data", "handler": self.handler}
-                elif m_type == "command":
-                    if payload["cmd_type"] == "terminate":
-                        # release all the resources here
-                        return({"success": True})
-                
-                return {}
-
-Possible Actions
-----------------
-
-This sections lists all the possible actions you can take after you received an event. You should
-return ``{"action": "the action name" ...}`` with specific payload for each action
-
-``"handle_data"``
-
-Return ``{"action": "handle_data", "handler": my_handler}``, where ``my_handler(data)`` handles the
-plugin data. For ``pre-save``, the data starts as ``{"traceEvents": [], "metadata": {}}``: append events
-and set metadata keys to add them to the report. When processes set the same metadata key, the last
-completed report wins. The source map is generated by VizTracer when file info is enabled.
-Previously recorded events cannot be inspected, rewritten or deleted by the handler.
+* Use ``tracer.getts()`` for the timestamps, so they line up with the other events.
+* Every event needs its own ``pid`` and ``tid``.
+* The handler can't read or change the events that VizTracer recorded.
+* When several processes set the same metadata key, the last one that finishes wins.
 
 Make Your Plugin Accessible
 ---------------------------
 
-You will also need a magic function defined to enable VizTracer to load your plugins from command line.
-The function has to be named ```get_vizplugin(arg)```, which will return an instance of your plugin object
-based on the arg given when it's called. You also need to put this function in the module that you want 
-your use to use on command line.
+For ``--plugins`` and ``VizTracer(plugins=["..."])`` to find your plugin, define ``get_vizplugin(arg)``
+in the module that users name, and return the plugin object from it.
 
-For example, if I want my user to use my plugin as ``viztracer --plugins vizplugins -- my_script.py``, I
-should put ``get_vizplugin()`` function in ``vizplugins/__init__.py``. Or if I want them to use as 
-``viztracer --plugins vizplugins.cpu_usage -- my_script.py``, I should put the function in
-``vizplugins/cpu_usage.py``
+* For ``--plugins my_package``, define it in ``my_package/__init__.py``.
+* For ``--plugins my_package.cpu``, define it in ``my_package/cpu.py``.
 
-Be aware that **arg is an unparsed string** like "vizplugins.cpu_time f 100". You can split it yourself
-and parse it the way you like. Or you can specify something special for your own plugin
+``arg`` is the whole string that the user gave, like ``"my_package.cpu -f 100"``. Parsing it is up to you.
+
+.. code-block:: python
+
+    def get_vizplugin(arg):
+        options = arg.split()[1:]
+        return MyPlugin()
