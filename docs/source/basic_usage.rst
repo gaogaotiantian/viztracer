@@ -142,7 +142,7 @@ use ``W`` ``A`` ``S`` ``D`` to zoom and move.
     vizviewer --use_external_processor result.json
 
 ``--use_external_processor`` can't be used with ``--once`` or a directory. It always serves
-on port ``10000``, and runs the trace processor on port ``9001``.
+on port ``10000``, and runs the trace processor on port ``9001``, so both ports must be free.
 
 **View a trace on a remote machine**
 
