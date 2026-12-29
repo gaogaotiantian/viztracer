@@ -40,7 +40,7 @@ def ignore_function(
             if not t:
                 t = get_tracer()
                 if not t:
-                    raise NameError("ignore_function only works with global tracer")
+                    return func(*args, **kwargs)
             paused = t.pause()
             try:
                 return func(*args, **kwargs)

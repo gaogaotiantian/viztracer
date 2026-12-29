@@ -347,14 +347,12 @@ class TestDecorator(BaseTmpl):
     def test_ignore_function_without_global_tracer(self):
         @ignore_function
         def f():
-            return
+            return 1
 
-        if "__viz_tracer__" in builtins.__dict__:
-            builtins.__dict__.pop("__viz_tracer__")
-
-        with self.trace(register_global=False):
-            with self.assertRaises(NameError):
-                f()
+        with self.trace():
+            self.assertEqual(f(), 1)
+        self.assertIs(get_tracer(), None)
+        self.assertEqual(f(), 1)
 
     def test_trace_and_save(self):
         if os.getenv("GITHUB_ACTIONS"):
@@ -576,3 +574,12 @@ class TestGlobalTracer(BaseTmpl):
         builtins.__dict__["__viz_tracer__"] = tracer
         self.assertIs(get_tracer(), tracer)
         builtins.__dict__.pop("__viz_tracer__")
+
+    def test_with_keeps_other_global_tracer(self):
+        tracer = self.trace()
+        with self.trace(register_global=False):
+            pass
+        self.assertIs(get_tracer(), tracer)
+        with tracer:
+            pass
+        self.assertIs(get_tracer(), None)
