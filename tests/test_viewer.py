@@ -254,6 +254,50 @@ class TestViewer(CmdlineTmpl):
         finally:
             os.remove(f.name)
 
+    def run_fake_processor(self, processor, **kwargs):
+        """Run vizviewer with the code in processor as the trace_processor"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            processor_path = os.path.join(tmpdir, "processor.py")
+            script_path = os.path.join(tmpdir, "viewer.py")
+            trace_path = os.path.join(tmpdir, "trace.json")
+            self.build_script(processor, name=processor_path)
+            self.build_script("{}", name=trace_path)
+            self.build_script(
+                f"""
+                import sys
+                from viztracer.viewer import ExternalProcessorProcess, viewer_main
+                ExternalProcessorProcess.trace_processor_path = {processor_path!r}
+                sys.exit(viewer_main())
+                """,
+                name=script_path,
+            )
+            cmd = [sys.executable]
+            if os.getenv("COVERAGE_RUN"):
+                cmd = ["coverage", "run", "--source", "viztracer", "--parallel-mode"]
+            cmd += [script_path, "-s", "--use_external_processor", trace_path]
+            # The processor inherits stdout, so this times out if it's left running
+            p = self.run_cmd(cmd, timeout=20, **kwargs)
+            return p.returncode, p.stdout.decode("utf-8")
+
+    def test_external_processor_failure(self):
+        with self.subTest("bad trace"):
+            returncode, stdout = self.run_fake_processor("exit('bad trace')")
+            self.assertEqual(returncode, 1)
+            self.assertIn("bad trace", stdout)
+        with self.subTest("port in use"), socket.create_server(("127.0.0.1", 9001)):
+            returncode, stdout = self.run_fake_processor("")
+            self.assertEqual(returncode, 1)
+            self.assertIn("Port 9001 is already in use", stdout)
+
+    @unittest.skipIf(sys.platform == "win32", "SIGTERM can't be handled on Windows")
+    def test_external_processor_sigterm(self):
+        returncode, _ = self.run_fake_processor(
+            "import os, time; os.write(2, b'This server can be used\\n'); time.sleep(60)",
+            wait="http://127.0.0.1:10000/#!/viewer",
+            send_signal=signal.SIGTERM,
+        )
+        self.assertEqual(returncode, 0)
+
     def test_external_processor_version(self):
         root_path = os.path.dirname(viztracer.__file__)
         web_dist_path = os.path.join(root_path, "web_dist")

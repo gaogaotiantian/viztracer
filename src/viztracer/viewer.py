@@ -11,6 +11,7 @@ import io
 import ipaddress
 import os
 import pathlib
+import signal
 import socket
 import socketserver
 import subprocess
@@ -34,6 +35,13 @@ def chdir_temp(d: str) -> Iterator[None]:
             yield
         finally:
             os.chdir(curr_cwd)
+
+
+def is_port_in_use(host: str, port: int) -> bool:
+    with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as sock:
+        # The host may not be local, don't wait long for it
+        sock.settimeout(1)
+        return sock.connect_ex((host, port)) == 0
 
 
 class HttpHandler(http.server.SimpleHTTPRequestHandler):
@@ -236,12 +244,19 @@ class DirectoryHandler(HttpHandler):
 
 
 class ExternalProcessorProcess:
+    # Hardcoded in the Perfetto UI
+    port = 9001
     trace_processor_path = os.path.join(
         os.path.dirname(__file__), "web_dist", "trace_processor"
     )
 
     def __init__(self, path: str) -> None:
         self.path = path
+        if is_port_in_use("127.0.0.1", self.port):
+            raise RuntimeError(
+                f"Port {self.port} is already in use, "
+                "but the external trace processor needs it"
+            )
         self._process = subprocess.Popen(
             [
                 sys.executable,
@@ -250,6 +265,8 @@ class ExternalProcessorProcess:
                 "-D",
             ],
             stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
         )
         atexit.register(self.stop)
         self._wait_start()
@@ -257,10 +274,13 @@ class ExternalProcessorProcess:
     def _wait_start(self) -> None:
         print("Loading and parsing trace data, this could take a while...")
         assert self._process.stderr is not None
-        while True:
-            line = self._process.stderr.readline().decode("utf-8")
+        output = ""
+        for line in self._process.stderr:
+            output += line
             if "This server can be used" in line:
-                break
+                return
+        self.stop()
+        raise RuntimeError(f"The external trace processor failed to start:\n{output}")
 
     def stop(self) -> None:
         self._process.terminate()
@@ -277,6 +297,7 @@ class VizViewerTCPServer(socketserver.TCPServer):
     trace_served: bool
     # The path of the last GET request
     last_request: str
+    page = ""
 
     def __init__(
         self, host: str | None, port: int, handler: Callable[..., HttpHandler]
@@ -290,7 +311,7 @@ class VizViewerTCPServer(socketserver.TCPServer):
     @property
     def url(self) -> str:
         host = "127.0.0.1" if self.host == "0.0.0.0" else self.host
-        return f"http://{host}:{self.port}"
+        return f"http://{host}:{self.port}{self.page}"
 
     def warn_if_exposed(self) -> None:
         if not ipaddress.ip_address(self.host).is_loopback:
@@ -355,14 +376,21 @@ class ServerThread(threading.Thread):
         if filename.endswith("json") or filename.endswith("gz"):
             if self.use_external_procesor:
                 Handler = functools.partial(ExternalProcessorHandler, self)
-                self.externel_processor_process = ExternalProcessorProcess(self.path)
+                try:
+                    self.externel_processor_process = ExternalProcessorProcess(
+                        self.path
+                    )
+                except RuntimeError as e:
+                    print(f"Error! {e}")
+                    return 1
             else:
                 Handler = functools.partial(PerfettoHandler, self)
         else:
             print(f"Do not support file type {filename}")
             return 1
 
-        if self.is_port_in_use():
+        host = "127.0.0.1" if self.host in (None, "", "0.0.0.0") else self.host
+        if is_port_in_use(host, self.port):
             print(
                 f'Error! Port {self.port} is already in use, try another port with "--port"'
             )
@@ -370,6 +398,9 @@ class ServerThread(threading.Thread):
 
         socketserver.TCPServer.allow_reuse_address = True
         with VizViewerTCPServer(self.host, self.port, Handler) as self.httpd:
+            if self.use_external_procesor:
+                # Without a page, the UI replaces the trace with /localtrace
+                self.httpd.page = "/#!/viewer"
             if not self.quiet:
                 self.httpd.warn_if_exposed()
                 if not self.once:
@@ -393,15 +424,6 @@ class ServerThread(threading.Thread):
 
     def notify_active(self) -> None:
         self.last_active = time.time()
-
-    def is_port_in_use(self) -> bool:
-        with contextlib.closing(
-            socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        ) as sock:
-            # The host may not be local, don't wait long for it
-            sock.settimeout(1)
-            host = "127.0.0.1" if self.host in (None, "", "0.0.0.0") else self.host
-            return sock.connect_ex((host, self.port)) == 0
 
 
 class DirectoryViewer:
@@ -549,6 +571,8 @@ def viewer_main() -> int:
         if os.path.isdir(f):
             print("You can't use --use_external_processor on a directory")
             return 1
+        # Stop the trace processor on SIGTERM too, the same way as Ctrl+C
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
 
     if os.path.isdir(f):
         cwd = os.getcwd()
