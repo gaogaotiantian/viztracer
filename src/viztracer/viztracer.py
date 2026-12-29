@@ -60,6 +60,11 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
+class _FormatState(threading.local):
+    # Whether this thread is formatting a value for the instrumented code
+    active = False
+
+
 # This is the interface of the package. Almost all user should use this
 # class for the functions
 class VizTracer(Tracer):
@@ -191,6 +196,7 @@ class VizTracer(Tracer):
         self.tracer_entries = tracer_entries
         self.data: dict[str, Any] = {}
         self.total_entries = 0
+        self._format_state = _FormatState()
         # The start of the garbage collection that's running
         self._gc_start: float | None = None
 
@@ -970,18 +976,22 @@ class VizTracer(Tracer):
         if sys.version_info < (3, 12):
             sys.setprofile(self.threadtracefunc)
 
-    @staticmethod
-    def _format_value(fmt: Callable[[Any], str], val: Any) -> str:
-        # Instrumented code calls this on user objects, it must never raise
+    def _format_value(self, fmt: Callable[[Any], str], val: Any) -> str:
+        # Instrumented code calls this on user objects, it must never raise.
+        # The __repr__ can be instrumented too. Its variables are not logged,
+        # logging self there would call the same __repr__ again, endlessly.
+        self._format_state.active = True
         try:
             return fmt(val)
         except Exception:
             return f"<{fmt.__name__} failed: {type(val).__name__}>"
+        finally:
+            self._format_state.active = False
 
     def add_variable(
         self, name: str, var: Any, event: Literal["instant", "counter"] = "instant"
     ) -> None:
-        if self.enable:
+        if self.enable and not self._format_state.active:
             if event == "counter" and isinstance(var, (int, float)):
                 self.add_counter(name, {name: var})
             elif event in ("instant", "counter"):
@@ -1014,6 +1024,8 @@ class VizTracer(Tracer):
         builtins.print = self.system_print
 
     def add_func_exec(self, name: str, val: Any, lineno: int) -> None:
+        if self._format_state.active:
+            return
         exec_line = f"({lineno}) {name} = {self._format_value(format, val)}"
         curr_args = self.get_func_args()
         if not curr_args:

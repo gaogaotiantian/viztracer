@@ -62,6 +62,8 @@ and ``--magic_comment`` apply to all the Python code that is loaded while tracin
 you import and the child processes that VizTracer traces. Imports are slower with these options,
 because the bytecode cache is not used.
 
+Except for ``--magic_comment``, they don't log the code that they run to log a value, like its ``__repr__``.
+
 Log Variable
 ------------
 

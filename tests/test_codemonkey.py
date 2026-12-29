@@ -165,6 +165,25 @@ class TestInstrumentation(CmdlineTmpl):
             with self.subTest(args=args):
                 self.check_instrument(args, script, [logged])
 
+    def test_instrumented_repr(self):
+        # Logging a value doesn't log the variables of its __repr__, that
+        # would call the same __repr__ again
+        script = """
+            class P:
+                def __repr__(self):
+                    a = self
+                    b = self
+                    return "42"
+
+            def f():
+                p = P()
+
+            f()
+        """
+        for option in ("--log_var", "--log_func_exec"):
+            with self.subTest(option=option):
+                self.check_instrument([option, ".*"], script, ["p = 42"])
+
     def test_raise_evaluated_once(self):
         script = """
             calls = []
