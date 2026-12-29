@@ -410,6 +410,8 @@ class TestSignIn(CloudTestCase):
         with self.assertRaisesRegex(AuthenticationError, "No access token"):
             VizCloud().get("tr_1")
         self.assertIsNone(VizCloud().me().token)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            VizCloud("")
         path = save_token(RO_TOKEN)
         if sys.platform != "win32":
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
@@ -1002,6 +1004,10 @@ class TestScrub(unittest.TestCase):
         out = scrub_trace(report, anonymize_paths=False)
         self.assertEqual(out["traceEvents"], report["traceEvents"])
         self.assertEqual(out["metadata"]["viztracer_file_info"]["files"], {})
+        # An event without a name is not given one.
+        nameless = {"ph": "M", "pid": 1, "args": {"name": "/home/bob/k"}}
+        out = scrub_trace({**report, "traceEvents": [nameless]})
+        self.assertEqual(out["traceEvents"], [nameless])
 
 
 class TestCommand(CloudTestCase):
@@ -1096,6 +1102,7 @@ class TestCommand(CloudTestCase):
         self.assertEqual(code, 1)
         self.assertRegex(out, rf"\A{re.escape(self.service.url)}/t/tr_\d+\n\Z")
         self.assertIn("old.json: Only reports from VizTracer 2.0.0", err)
+        self.assertIn(".missing: No such file or directory\n", err)
         self.assertTrue(self.uploaded()[1]["isScrubbed"])
 
         # An error from the service would repeat, so it ends the batch.
@@ -1143,6 +1150,7 @@ class TestCommand(CloudTestCase):
         code, out, err = self.cli(*share, "--json")
         self.assertEqual(code, 1)
         self.assertIn("--yes", err)
+        self.assertNotIn("Anyone with the link", err)
         (result,) = json.loads(out)
         self.assertEqual((result["ok"], result["shareUrl"]), (True, None))
         self.assertEqual(result["shareError"]["code"], "NotConfirmed")
@@ -1174,27 +1182,34 @@ class TestCommand(CloudTestCase):
             self.assertEqual(self.cli("download", trace_id)[0], 2)
         with mock.patch.dict(os.environ, {"VIZTRACER_TOKEN": "vt_pat_wrong"}):
             self.assertIn("Check the VIZTRACER_TOKEN", self.cli("list")[2])
+        code, _, err = self.cli(*download, os.path.join(self.tmp, "no", "a.json"))
+        self.assertEqual(code, 1)
+        self.assertRegex(err, r"The folder .*no does not exist\.\n")
         code, _, err = self.cli("download", "tr_0000000000000009")
         self.assertEqual(code, 1)
         self.assertIn("(request id: req_1)", err)
 
     def test_list(self):
-        self.assertEqual(self.cli("list")[:2], (0, ""))
+        self.assertEqual(self.cli("list"), (0, "", "No traces found.\n"))
+        self.assertEqual(self.cli("list", "-q"), (0, "", ""))
         self.assertEqual(self.cli("list", "--limit", "0")[0], 2)
+        self.assertEqual(self.cli("list", "--limit", "25", "--all")[0], 2)
         title = "tab\there \x1b[31m" + "x" * 40
-        self.service.add_trace(1, title=title, tags=["a", "b"])
+        self.service.add_trace(1, title=title, tags=["a", "b\nc"])
         self.service.add_trace(2)
         code, out, err = self.cli("ls")
         self.assertEqual((code, err), (0, ""))
         rows = [line.split("\t") for line in out.splitlines()]
         self.assertEqual(rows[0][:3], ["tr_0000000000000002", "trace 2", "2048"])
-        self.assertEqual(rows[1][4:], ["private", "a,b"])
+        self.assertEqual(rows[1][4:], ["private", "a,b c"])
         code, out, err = self.cli("list", "--limit", "1", "--json")
         self.assertEqual([t["title"] for t in json.loads(out)], ["trace 2"])
         self.assertIn("Showing the first 1", err)
         code, out, _ = self.cli("list", "--all", tty=True)
         self.assertRegex(out, "ID +TITLE +SIZE .*\ntr_0+2 +trace 2 +2.0 KiB ")
         self.assertNotIn("\x1b", out)
+        self.assertEqual(len(out.splitlines()), 3)
+        self.assertIn("a, b c\n", out)
         self.assertNotIn("\x1b", self.cli("list")[1])
         if sys.platform != "win32":  # vizcloud list | head
             reader, writer = os.pipe()

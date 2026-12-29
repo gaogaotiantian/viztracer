@@ -42,6 +42,11 @@ class Console:
         """`text` without the control characters that could drive the terminal."""
         return "".join(c if c.isprintable() or c == "\n" else " " for c in text)
 
+    @classmethod
+    def one_line(cls, text: str) -> str:
+        """`text` as a single printable line, for one cell of a list."""
+        return cls.printable(" ".join(text.split()))
+
     def show(self, text: str, end: str = "\n") -> None:
         """Print a message that is needed even with --quiet."""
         self.end_progress()
@@ -168,10 +173,11 @@ class CloudUI:
 
         text = "list your traces"
         p = add_command(commands, "list", self.list_traces, text, aliases=["ls"])
-        p.add_argument(
-            "-L", "--limit", type=int, default=25, help="how many to show (default 25)"
+        group = p.add_mutually_exclusive_group()
+        group.add_argument(
+            "-L", "--limit", type=int, help="how many to show (default 25)"
         )
-        add_flag(p, "--all", help="show every trace")
+        add_flag(group, "--all", help="show every trace")
         p.add_argument("-S", "--search", help="only traces matching this text")
         p.add_argument("--tag", help="only traces with this tag")
         p.add_argument("--visibility", choices=VISIBILITIES)
@@ -208,6 +214,8 @@ class CloudUI:
     def explain(e: Exception) -> str:
         """What happened, and what to do next."""
         text = str(e)
+        if isinstance(e, OSError) and e.strerror:
+            text = e.strerror + (f": {e.filename}" if e.filename else "")
         if isinstance(e, TransportError) and e.outcome_unknown:
             text += (
                 "\nThe upload may still have been stored. "
@@ -369,7 +377,8 @@ class CloudUI:
             )
         except (VizCloudError, OSError) as e:
             result["error"] = self._error_record(e)
-            self.console.error(f"{path}: {self.explain(e)}")
+            reason = e.strerror if isinstance(e, OSError) else None
+            self.console.error(f"{path}: {reason or self.explain(e)}")
             # Go on if only this file is the problem.
             return isinstance(e, (UnsupportedTraceError, LimitError, OSError))
         except KeyboardInterrupt:
@@ -398,11 +407,13 @@ class CloudUI:
 
         If that fails or the user says no, `trace` is returned as it is.
         """
-        self.console.info(
+        note = (
             "Anyone with the link can see everything recorded in the trace, such as "
             "arguments, variables, printed text and exception messages."
         )
-        if trace.has_source_code and not self.args.yes:
+        if not trace.has_source_code or self.args.yes:
+            self.console.info(note)
+        else:
             warning = (
                 "This trace contains your source code, which anyone with the link "
                 "could read. (Upload with --strip-source to leave it out.)"
@@ -412,6 +423,7 @@ class CloudUI:
                 result["shareError"] = {"code": "NotConfirmed", "message": message}
                 self.console.error(f"{message}\n{warning}")
                 return trace
+            self.console.info(note)
             if not self.console.confirm(f"{warning}\nCreate the public link?"):
                 return trace
         try:
@@ -451,6 +463,8 @@ class CloudUI:
 
     def list_traces(self) -> int:
         args = self.args
+        if args.limit is None:
+            args.limit = 25
         if args.limit < 1:
             raise ValueError("--limit must be at least 1.")
         traces = list(
@@ -474,25 +488,27 @@ class CloudUI:
             for t in traces:
                 fields = [t.id, t.title, str(t.compressed_bytes)]
                 fields += [t.created_at.isoformat(), t.visibility, ",".join(t.tags)]
-                fields = [" ".join(field.split()) for field in fields]
-                print("\t".join(map(self.console.printable, fields)))
+                print("\t".join(map(self.console.one_line, fields)))
+        if not traces:
+            self.console.info("No traces found.")
         if has_more:
             self.console.info(f"Showing the first {args.limit}; see --limit and --all.")
         return 0
 
     def _print_table(self, traces: list[Trace]) -> None:
         rows = [("ID", "TITLE", "SIZE", "CREATED", "SHARED", "TAGS")]
-        rows += [
-            (
-                t.id,
-                t.title if len(t.title) <= 40 else t.title[:39] + "…",
-                format_size(t.compressed_bytes),
-                f"{t.created_at.astimezone():%Y-%m-%d %H:%M}",
-                "link" if t.share_url else "-",
-                ", ".join(t.tags),
+        for t in traces:
+            title = self.console.one_line(t.title)
+            rows.append(
+                (
+                    t.id,
+                    title if len(title) <= 40 else title[:39] + "…",
+                    format_size(t.compressed_bytes),
+                    f"{t.created_at.astimezone():%Y-%m-%d %H:%M}",
+                    "link" if t.share_url else "-",
+                    ", ".join(map(self.console.one_line, t.tags)),
+                )
             )
-            for t in traces
-        ]
         widths = [max(map(len, column)) for column in zip(*rows)]
         for row in rows:
             line = "  ".join(cell.ljust(width) for cell, width in zip(row, widths))

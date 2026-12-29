@@ -47,6 +47,8 @@ class VizCloud:
         if url is None and token:
             url = DEFAULT_URL
         self.url = normalize_url(url)
+        if token == "":
+            raise ValueError("The token is empty; pass False to use none.")
         self.token: str | None = token or None
         self.token_source: str | None = "argument" if token else None
         if token is None:
@@ -188,6 +190,9 @@ class VizCloud:
                 raise FileExistsError(f"{dest} already exists.")
             if not os.path.isfile(dest):
                 raise ValueError(f"{dest} is not a regular file.")
+        folder = os.path.dirname(dest) or "."
+        if not os.path.isdir(folder):
+            raise FileNotFoundError(f"The folder {folder} does not exist.")
         with replace_file(dest) as f:
             self._fetch(url, f, decompress, progress)
             if not overwrite:

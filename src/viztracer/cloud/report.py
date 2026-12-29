@@ -116,8 +116,10 @@ class Report:
     def _anonymize_event(
         event: dict[str, Any], paths: PathAnonymizer
     ) -> dict[str, Any]:
-        name = event.get("name", "")
+        name = event.get("name")
         args = event.get("args")
+        if name is None:
+            return event
         if name == "process_name" and args and "name" in args:
             # This can be the path of the script.
             return {**event, "args": {**args, "name": paths.rewrite(args["name"])}}
