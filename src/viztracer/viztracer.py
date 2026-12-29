@@ -85,6 +85,25 @@ class VizTracer(Tracer):
 
         return wrapper
 
+    _log_state = threading.local()
+
+    @staticmethod
+    def _no_reentry(
+        method: Callable[Concatenate["VizTracer", _P], None],
+    ) -> Callable[Concatenate["VizTracer", _P], None]:
+        # Logging a value can run an instrumented __repr__, which must not log
+        @functools.wraps(method)
+        def wrapper(self: "VizTracer", *args: _P.args, **kwargs: _P.kwargs) -> None:
+            if getattr(self._log_state, "active", False):
+                return
+            self._log_state.active = True
+            try:
+                method(self, *args, **kwargs)
+            finally:
+                self._log_state.active = False
+
+        return wrapper
+
     def __init__(
         self,
         tracer_entries: int = 1000000,
@@ -513,6 +532,7 @@ class VizTracer(Tracer):
         if cond:
             self.add_instant(name, args=args, scope=scope)
 
+    @_no_reentry
     def log_var(self, name: str, var: Any, cond: bool = True) -> None:
         if cond:
             if isinstance(var, (float, int)):
@@ -1037,6 +1057,7 @@ class VizTracer(Tracer):
         except Exception:
             return f"<{fmt.__name__} failed: {type(val).__name__}>"
 
+    @_no_reentry
     def add_variable(
         self, name: str, var: Any, event: Literal["instant", "counter"] = "instant"
     ) -> None:
@@ -1072,6 +1093,7 @@ class VizTracer(Tracer):
     def restore_print(self) -> None:
         builtins.print = self.system_print
 
+    @_no_reentry
     def add_func_exec(self, name: str, val: Any, lineno: int) -> None:
         exec_line = f"({lineno}) {name} = {self._format_value(format, val)}"
         curr_args = self.get_func_args()
