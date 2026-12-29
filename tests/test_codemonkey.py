@@ -166,8 +166,6 @@ class TestInstrumentation(CmdlineTmpl):
                 self.check_instrument(args, script, [logged])
 
     def test_instrumented_repr(self):
-        # Logging a value doesn't log the variables of its __repr__, that
-        # would call the same __repr__ again
         script = """
             class P:
                 def __repr__(self):

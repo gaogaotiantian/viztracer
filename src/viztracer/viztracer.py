@@ -977,9 +977,7 @@ class VizTracer(Tracer):
             sys.setprofile(self.threadtracefunc)
 
     def _format_value(self, fmt: Callable[[Any], str], val: Any) -> str:
-        # Instrumented code calls this on user objects, it must never raise.
-        # The __repr__ can be instrumented too. Its variables are not logged,
-        # logging self there would call the same __repr__ again, endlessly.
+        # Instrumented code calls this on user objects, it must never raise
         self._format_state.active = True
         try:
             return fmt(val)
