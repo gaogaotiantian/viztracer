@@ -374,6 +374,28 @@ class TestMultiprocessing(CmdlineTmpl):
             check_func=check_func,
         )
 
+    @unittest.skipIf(sys.platform == "win32", "Requires fork")
+    def test_save_with_live_fork_after_stop(self):
+        # The child inherits the connection to the report server and outlives save()
+        script = textwrap.dedent("""
+            import os
+            import signal
+            from viztracer import VizTracer
+
+            tracer = VizTracer(ignore_multiprocess=False)
+            tracer.start()
+            tracer.stop()
+            if (pid := os.fork()) == 0:
+                signal.alarm(20)
+                signal.pause()
+            tracer.save()
+            assert os.waitpid(pid, os.WNOHANG) == (0, 0), "save() waited for the child"
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        """)
+
+        self.template([sys.executable, "cmdline_test.py"], script=script)
+
     @unittest.skipIf(
         "fork" not in multiprocessing.get_all_start_methods(), "Requires fork"
     )
