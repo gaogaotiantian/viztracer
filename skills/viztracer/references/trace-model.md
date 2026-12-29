@@ -14,7 +14,8 @@ first.
 | --- | --- |
 | Function call | `slice` row, `category = 'FEE'`, `ts` and `dur` in **nanoseconds** |
 | Instant (`log_instant`, non-numeric `log_var`) | `instant` table plus a zero-duration `slice` with `category = 'INSTANT'` |
-| Counter (`VizCounter`, `--log_gc`) | `counter` rows joined to `counter_track(name)`, one track per key |
+| Counter (`VizCounter`, numeric `log_var`) | `counter` rows joined to `counter_track(name)`, one track per key |
+| Garbage collection (`--log_gc`) | `slice` row named `garbage collection`, `category = 'GC'`, inside the call that triggered it, with `args.generation`, `args.collected` and `args.uncollectable` |
 | Thread and process metadata | `thread` and `process` tables |
 | Trace metadata | `metadata` table, `json_metadata.viztracer_*` names (below) |
 | VizObject snapshots (`N`/`O`/`D` events) | **not in SQL**; they exist only in the raw JSON |
@@ -163,7 +164,9 @@ time on those tracks are ambiguous; say so in the report.
 ## Counters, instants, async tasks
 
 - `VizCounter(tracer, 'm')` with keys `a`, `b` gives counter tracks `m a` and `m b`.
-  `--log_gc` gives `garbage collection collecting`, `... collected`, `... uncollectable`.
+- `--log_gc` gives one `garbage collection` slice (`category = 'GC'`) per
+  collection, on the thread that ran it, nested in the call that triggered it.
+  Its time is part of that call's inclusive time, not its self time.
 - `--log_var v` gives instants named `Variable Assign - v = <value>` (the value is in the name).
 - `--log_number v` gives a counter track currently named
   `Variable Assign - v Variable Assign - v` (a doubled name; known oddity, read it as-is).

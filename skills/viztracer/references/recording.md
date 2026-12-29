@@ -61,9 +61,9 @@ share it accordingly. Limit the scope and collect only what is needed.
 | `--log_attr REGEX ...` | Log matching attribute writes as instants. |
 | `--log_func_entry REGEX ...` | Add an instant at entry to matching functions. |
 | `--log_func_exec REGEX ...` | Put matching functions' assignment steps in `args.exec_steps`. |
-| `--log_exception` | Add instants for instrumented raises, including caught exceptions. |
+| `--log_exception` | Add an instant for each `raise` statement in the traced Python source (script, `-m`, `-c` and imported modules), caught or not. Exceptions raised inside C code, such as `int('x')`, are not logged. |
 | `--log_print` | Replace `print` and log its output as instants while tracing; this changes normal print behavior. |
-| `--log_gc` | Record cyclic garbage-collection activity as counters. |
+| `--log_gc` | Record each cyclic garbage collection as a `garbage collection` span, with its generation and counts, inside the call that triggered it. |
 | `--log_audit REGEX ...` | Log matching Python audit events as instants. With no regex it logs all audit events. |
 | `--log_exit` | Include exit-hook code such as `atexit` handlers. |
 

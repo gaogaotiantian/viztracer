@@ -25,6 +25,8 @@ For event order, call paths that led to a call, and concurrency questions, see
 ## Self time
 
 The scripts already do this: [top_self_time.sql](../scripts/top_self_time.sql).
+Garbage collection spans (`category = 'GC'`) count as self time of their own,
+not of the call that triggered them.
 Self time per **process** (one row per pid):
 
 ```sql
@@ -35,7 +37,7 @@ WITH child AS (
 self_time AS (
   SELECT s.id, s.dur - COALESCE(c.child_ns, 0) AS self_ns
   FROM slice s LEFT JOIN child c ON c.parent_id = s.id
-  WHERE s.category = 'FEE' AND s.dur >= 0 AND COALESCE(c.open_children, 0) = 0
+  WHERE s.category IN ('FEE', 'GC') AND s.dur >= 0 AND COALESCE(c.open_children, 0) = 0
 )
 SELECT p.pid, p.name AS process_name,
        COUNT(*) AS calls,
@@ -219,7 +221,7 @@ ORDER BY s.ts
 LIMIT 50;
 ```
 
-Counter tracks, with value range (`VizCounter`, `--log_gc`):
+Counter tracks, with value range (`VizCounter`, numeric `log_var`):
 
 ```sql
 SELECT ct.name, COUNT(*) AS samples, MIN(c.value) AS min_value, MAX(c.value) AS max_value
@@ -227,6 +229,20 @@ FROM counter c
 JOIN counter_track ct ON ct.id = c.track_id
 GROUP BY ct.name
 ORDER BY ct.name;
+```
+
+Garbage collection (`--log_gc`): how often each generation ran, and how
+long it paused the program:
+
+```sql
+SELECT EXTRACT_ARG(arg_set_id, 'args.generation') AS generation,
+       COUNT(*) AS collections,
+       ROUND(SUM(dur) / 1e6, 3) AS total_ms,
+       ROUND(MAX(dur) / 1e6, 3) AS max_ms
+FROM slice
+WHERE category = 'GC'
+GROUP BY generation
+ORDER BY generation;
 ```
 
 ## Import and overflow checks

@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 import pytest
-from support import WORKLOADS, record
+from support import SCRIPTS, WORKLOADS, record
 
 
 @pytest.mark.parametrize(
@@ -124,7 +124,7 @@ def test_rcfile_and_function_values(viztracer, query, tmp_path):
         ),
         (["--log_audit", "option.*"], "slice", "option.audit"),
         (["--magic_comment"], "slice", "magic-marker"),
-        (["--log_gc"], "counter_track", "garbage collection collecting"),
+        (["--log_gc"], "slice", "garbage collection"),
         (["--log_exit"], "slice", "on_exit"),
     ],
 )
@@ -136,6 +136,19 @@ def test_extra_events(viztracer, query, tmp_path, options, table, expected):
         io.StringIO(query(trace=trace, sql=f"SELECT name FROM {table};"))
     )
     assert any(row["name"].startswith(expected) for row in rows)
+
+
+def test_gc_time_is_ranked_as_its_own_self_time(viztracer, query, tmp_path):
+    trace = record(
+        viztracer,
+        tmp_path / "trace.json",
+        WORKLOADS / "options_features.py",
+        "--log_gc",
+    )
+    out = query(trace=trace, script=SCRIPTS / "top_self_time.sql")
+    assert "garbage collection" in {
+        row["name"] for row in csv.DictReader(io.StringIO(out))
+    }
 
 
 def test_inline_events_and_trace_and_save(query, tmp_path):

@@ -267,7 +267,15 @@ def test_extra_events_and_sparse_modes(query, debug_traces):
         for r in counters
     )
     assert any(r["name"] == "marker value" and float(r["value"]) == 6 for r in counters)
-    assert any(r["name"] == "garbage collection collecting" for r in counters)
+    gc_spans = as_dicts(
+        result_sets(
+            query(
+                trace=trace,
+                sql="SELECT COUNT(*) n FROM slice WHERE category = 'GC' AND name = 'garbage collection'",
+            )
+        )[0]
+    )
+    assert int(gc_spans[0]["n"]) > 0
     sql = "SELECT name, COUNT(*) n FROM slice WHERE name GLOB 'leaf (*' GROUP BY name"
     assert not as_dicts(result_sets(query(trace=debug_traces["sparse"], sql=sql))[0])
     assert (

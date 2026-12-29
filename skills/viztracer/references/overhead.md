@@ -64,7 +64,7 @@ Costs are per hooked call, record time only. Save time is separate: about
 | `--log_only` + `@log_only` | slices outside the decorated subtree | full hooks on every call | library: 1.17x, 400k slices |
 | `--log_func_args` | nothing | repr of each argument, per recorded call | about 0.9-1.1 us per call with small int args; about 6 us with a 200-item list |
 | `--log_func_retval` | nothing | repr of the return value, recorded calls only | about 50 ns per call |
-| `--log_gc` | nothing | a Python callback per collection and its events | end to end (CLI, record and save): 80 ms to 430 ms on an allocation loop |
+| `--log_gc` | nothing | a Python callback and a span per collection | allocation loop, 859 collections: 0.42 s traced, 0.43 s with `--log_gc` (0.08 s plain) |
 | `--log_async` | nothing | a task lookup per coroutine call, and a track per task | end to end: 200k coroutine calls, 0.20 s to 0.91 s |
 | `--log_print` | nothing | a pause, format and instant per `print()` | end to end: 100k prints, 33 ms to 220 ms (about 1.9 us each) |
 | `--log_var NAME` | nothing | an instant with the value per assignment | end to end: 1M assignments, 29 ms to 960 ms (about 0.9 us each) |

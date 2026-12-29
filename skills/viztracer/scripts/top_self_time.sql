@@ -1,5 +1,7 @@
 -- Self time per function: wall time inside the function excluding its
 -- recorded child calls. Ranks where the time is actually spent.
+-- Garbage collection spans (--log_gc) are listed too: their time is
+-- subtracted from the call that triggered them.
 -- Excludes open slices (dur = -1) and parents with open children, so partial
 -- data cannot inflate or shrink a total. Wall time, not CPU time.
 -- Tracing overhead inflates very small, very frequent functions; confirm
@@ -17,7 +19,7 @@ SELECT s.name,
              / (SELECT SUM(dur) FROM slice WHERE depth = 0 AND dur >= 0), 1) AS self_pct
 FROM slice s
 LEFT JOIN child c ON c.parent_id = s.id
-WHERE s.category = 'FEE'
+WHERE s.category IN ('FEE', 'GC')
   AND s.dur >= 0
   AND COALESCE(c.open_children, 0) = 0
 GROUP BY s.name
