@@ -42,6 +42,7 @@ from viztracer.snaptrace import Tracer
 from . import __version__
 from .code_monkey import CodeMonkey, InstType
 from .patch import (
+    HookManager,
     install_all_hooks,
     uninstall_all_hooks,
     unpatch_multiprocessing_pool,
@@ -293,7 +294,10 @@ class VizTracer(Tracer):
         if hasattr(self, "report_server_process"):
             self.clean_report_server_process()
 
-        if not getattr(self, "ignore_multiprocess", True):
+        # Keep the hooks of another tracer. The weakref to self may be dead here
+        if not getattr(self, "ignore_multiprocess", True) and (
+            HookManager().tracer in (None, self)
+        ):
             uninstall_all_hooks()
 
     def get_args(self) -> list[str]:
