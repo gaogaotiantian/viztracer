@@ -140,7 +140,7 @@ def patch_subprocess(viz_args: list[str]) -> None:
                 new_args = None
             elif cmd_args and is_python_entry(cmd_args[0]):
                 new_args = [
-                    "python",
+                    sys.executable,
                     "-m",
                     "viztracer",
                     "--quiet",
@@ -154,7 +154,8 @@ def patch_subprocess(viz_args: list[str]) -> None:
                 # For shell=True, we should convert the commands back to string
                 # if it was passed as string
                 # This is mostly for Unix shell
-                new_args = " ".join(new_args)
+                # Only quote the interpreter, the rest may have shell syntax
+                new_args = " ".join([f'"{new_args[0]}"', *new_args[1:]])
 
         if new_args is None:
             new_args = args

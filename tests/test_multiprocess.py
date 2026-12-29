@@ -4,6 +4,7 @@
 import json
 import multiprocessing
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -217,6 +218,28 @@ class TestSubprocess(CmdlineTmpl):
                 expected_output_file=output_path,
                 script=script,
                 check_func=check_func,
+            )
+
+    @unittest.skipIf(sys.platform == "win32", "Python entries are exe on Windows")
+    def test_python_entry_clean_path(self):
+        # python in the child's PATH may not have viztracer installed
+        script = textwrap.dedent("""
+            import os
+            import shutil
+            import subprocess
+            env = {**os.environ, "PATH": os.defpath}
+            subprocess.check_output([shutil.which("vizviewer"), "-h"], env=env)
+        """)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = os.path.join(tmpdir, "result.json")
+            self.template(
+                ["viztracer", "-o", output_path, "cmdline_test.py"],
+                expected_output_file=output_path,
+                script=script,
+                check_func=lambda data: self.assertSubprocessName(
+                    shutil.which("vizviewer"), data
+                ),
             )
 
     def test_viztracer_entry(self):
