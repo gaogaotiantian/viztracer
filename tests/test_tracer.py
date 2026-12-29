@@ -586,6 +586,9 @@ class TestTracerFeature(BaseTmpl):
                 a.append(1)
             time.sleep(0.002)
         self.assertEventNumber(tracer.data, 1)
+        # The attribute reads back in the unit it's set in
+        self.assertEqual(tracer.min_duration, 100)
+        self.assertEqual(tracer.init_kwargs["min_duration"], 100)
 
     def test_log_async_task_name(self):
         class NoNameTask(asyncio.Task):

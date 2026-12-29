@@ -517,6 +517,10 @@ class TestCommandLineBasic(CmdlineTmpl):
                 self.assertEqual([e["ts"] for e in events], list(times))
                 self.assertEqual([e["ph"] for e in events], ["X", "X"])
                 self.assertEqual({k: report["metadata"][k] for k in meta}, meta)
+                args.insert(3, "--quiet")
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "")
 
     def test_combine_footer_search(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -737,6 +741,26 @@ class TestCommandLineBasic(CmdlineTmpl):
                 sys.executable,
                 "-m",
                 "viztracer",
+                "--pid_suffix",
+                "--output_dir",
+                "./suffix_tmp",
+                "cmdline_test.py",
+            ],
+            expected_output_file="./suffix_tmp",
+            script=self.script_pid_suffix,
+            cleanup=False,
+        )
+        pid = result.stdout.decode("utf-8").split()[0]
+        self.assertFileExists(os.path.join("./suffix_tmp", f"result_{pid}.json"))
+        self.cleanup(output_file="./suffix_tmp")
+
+    def test_pid_suffix_ignore_multiprocess(self):
+        result = self.template(
+            [
+                sys.executable,
+                "-m",
+                "viztracer",
+                "--ignore_multiprocess",
                 "--pid_suffix",
                 "--output_dir",
                 "./suffix_tmp",

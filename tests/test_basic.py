@@ -193,6 +193,22 @@ class TestVizTracerBasic(BaseTmpl):
                     with gzip.open(path, "rt", encoding="utf-8") as f:
                         self.assertIn("traceEvents", json.load(f))
 
+    def test_save_pid_suffix(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for name in ("a.json", "b.json.gz"):
+                with VizTracer(
+                    output_file=os.path.join(tmpdir, name),
+                    pid_suffix=True,
+                    ignore_multiprocess=True,
+                    register_global=False,
+                    verbose=0,
+                ):
+                    fib(5)
+            pid = os.getpid()
+            self.assertEqual(
+                sorted(os.listdir(tmpdir)), [f"a_{pid}.json", f"b_{pid}.json.gz"]
+            )
+
     def test_save_report(self):
         tracer = VizTracer(tracer_entries=10)
         tracer.start()
