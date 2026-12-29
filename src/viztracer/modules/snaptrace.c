@@ -1576,8 +1576,11 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
             info->curr_stack_depth -= 1;
         }
         info->stack_top = func_node;
-        // The stack depths don't match the @log_only calls anymore
+        // Returns and resume() don't change these while stopped
+        info->curr_stack_depth = 0;
+        info->ignore_stack_depth = 0;
         info->log_only_depth = 0;
+        info->paused = 0;
         meta_node = meta_node->next;
         Py_XDECREF(curr_task);
         Py_XDECREF(curr_task_frame);
@@ -1742,10 +1745,6 @@ tracer_stop(TracerObject* self, PyObject* stop_option)
         } else {
             tracer__flush_unfinished(self, 0);
         }
-        info->curr_stack_depth = 0;
-        info->ignore_stack_depth = 0;
-        info->log_only_depth = 0;
-        info->paused = 0;
     }
 
     // Only the stop() that makes the tracer inactive turns off the tracing
