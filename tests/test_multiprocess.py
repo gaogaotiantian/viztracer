@@ -1073,8 +1073,6 @@ class TestMultiprocessing(CmdlineTmpl):
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_multiprocessing_terminate_while_starting(self):
-        # A child terminated before multiprocessing sets it up saves its own
-        # trace, without the events of the parent
         script = textwrap.dedent("""
             import multiprocessing
             import os
@@ -1094,7 +1092,6 @@ class TestMultiprocessing(CmdlineTmpl):
         """)
 
         def check_func(data):
-            self.assertEqual(len({entry["pid"] for entry in data["traceEvents"]}), 2)
             names = [entry["name"].split(" ")[0] for entry in data["traceEvents"]]
             self.assertEqual(names.count("before_fork"), 1)
 

@@ -1880,9 +1880,8 @@ tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
     Py_RETURN_NONE;
 }
 
-// A forked child inherits the events of the parent. Only the forking thread is
-// in the child, so this can clear them without stop(), which would also reset
-// the stack and the depths of the calls that the thread is still in
+// Only the forking thread is in the child, so this doesn't need stop(), which
+// would reset the stack of the calls it's still in
 static PyObject*
 tracer_clear_after_fork(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
