@@ -1636,6 +1636,30 @@ class TestInlineSupport(CmdlineTmpl):
             check_func=check_func,
         )
 
+    def test_delete_stopped_tracer(self):
+        script = textwrap.dedent("""
+            import subprocess
+            import sys
+            from viztracer import VizTracer
+
+            with VizTracer(ignore_multiprocess=False) as tracer:
+                pass
+            with VizTracer(ignore_multiprocess=False):
+                del tracer
+                subprocess.run([sys.executable, "-c", "pass"])
+        """)
+
+        def check_func(data):
+            pids = {entry["pid"] for entry in data["traceEvents"]}
+            self.assertEqual(len(pids), 2)
+
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
+        )
+
     def test_uninstall(self):
         script = textwrap.dedent("""
             import multiprocessing
