@@ -34,6 +34,7 @@ class TestInvalidArgs(BaseTmpl):
             "ignore_frozen": ["hello", 1, "True"],
             "log_async": ["hello", 1, "True"],
             "log_func_repr": ["hello", 1, True],
+            "output_file": ["result.html"],
         }
         tracer = VizTracer(verbose=0)
         for args, vals in invalid_args.items():

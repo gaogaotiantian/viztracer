@@ -1280,6 +1280,14 @@ class TestCommandLineBasic(CmdlineTmpl):
             expected_stdout="vizviewer result_wrong.json",
         )
 
+    def test_removed_options(self):
+        self.template(
+            ["viztracer", "--minimize_memory", "cmdline_test.py"],
+            success=False,
+            expected_output_file=None,
+            expected_stdout="was removed in 2.0",
+        )
+
     def test_rcfile(self):
         @contextmanager
         def option_to_file(options, filename=".viztracerrc", section="default"):

@@ -127,6 +127,18 @@ def print_report_messages(
                 safe_print("")
 
 
+def check_report_name(output_file: Any) -> None:
+    if not isinstance(output_file, str):
+        raise ValueError("output_file should be a string")
+    if output_file.endswith(".html"):
+        raise ValueError(
+            "Only json and gz are supported. HTML output was removed in 2.0, "
+            "save a .json or .json.gz file and open it with vizviewer"
+        )
+    if not output_file.endswith((".json", ".gz")):
+        raise ValueError("Only json and gz are supported")
+
+
 def unique_file_name(exec_name: str) -> str:
     # Get the base name of the executable
     filename = os.path.basename(exec_name)

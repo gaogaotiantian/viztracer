@@ -19,6 +19,7 @@ from typing import Any
 from . import __version__
 from .report_combine import combine_reports
 from .util import (
+    check_report_name,
     color_print,
     pid_exists,
     time_str_to_us,
@@ -283,13 +284,13 @@ class VizUI:
             "--compress",
             nargs="?",
             default=None,
-            help="Compress a json report to a compact cvf format",
+            help="Compress a json report to a much smaller xz file",
         )
         parser.add_argument(
             "--decompress",
             nargs="?",
             default=None,
-            help="Decompress a compressed cvf file to a json format",
+            help="Decompress an xz file made by --compress to a json report",
         )
         parser.add_argument(
             "--combine",
@@ -423,6 +424,21 @@ class VizUI:
         elif "--run" in argv[1:]:
             idx = argv.index("--run")
 
+        for option in (
+            "--minimize_memory",
+            "--sanitize_function_name",
+            "--log_multiprocess",
+            "--log_subprocess",
+            "--dump_raw",
+            "--file_info",
+        ):
+            if option in argv[1:idx]:
+                return False, (
+                    f"{option} was removed in 2.0. What it did is always on now, "
+                    "so you can just drop it. If it's an option of your program, "
+                    "put -- before the program"
+                )
+
         rcfile_parser = argparse.ArgumentParser(add_help=False)
         rcfile_parser.add_argument("--rcfile", nargs="?", default=".viztracerrc")
         rc_options, _ = rcfile_parser.parse_known_args(argv[1:])
@@ -451,10 +467,11 @@ class VizUI:
                 exec_name = command[0]
             self.ofile = unique_file_name(exec_name)
         if options.output_file:
-            if not options.compress and not options.output_file.endswith(
-                (".json", ".gz")
-            ):
-                return False, "Only json and gz are supported"
+            if not options.compress:
+                try:
+                    check_report_name(options.output_file)
+                except ValueError as e:
+                    return False, str(e)
             self.ofile = options.output_file
         elif options.pid_suffix:
             self.ofile = "result.json"
