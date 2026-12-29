@@ -1,51 +1,45 @@
 Plugins
 =======
 
-VizTracer supports third party plugins that comply to the specification of VizTracer.
+A plugin is a third party package that adds data to the trace. For example,
+`vizplugins <https://github.com/gaogaotiantian/vizplugins>`_ adds CPU and memory usage.
 
-To use a plugin, you need to install the plugin first. For example, if you want to use
-a plugin named ``vizplugins``
+Install the plugin, then pass it with ``--plugins``. It takes a list, so ``--`` is needed before the script.
 
 .. code-block::
 
     pip install vizplugins
+    viztracer --plugins vizplugins.cpu_usage -- my_script.py
 
-Then you need to pass the plugin to ``viztracer`` using ``--plugins``
-
-.. code-block::
-
-    viztracer --plugins vizplugins -- my_script.py
-
-There could be multiple plugins to use in a package, which are differentiate by modules.
-You can specify the module where plugin lives(you should refer to the plugin's doc for
-detailed usage)
+The name is the module of the plugin, which you find in the documentation of the plugin.
+To pass arguments to the plugin, quote them together with the name:
 
 .. code-block::
 
-    viztracer --plugins vizplugins.cpu_time -- my_script.py
+    viztracer --plugins "vizplugins.cpu_usage -f 100" -- my_script.py
 
-You can even pass arguments to the plugin, but you need double quotes to pack them
-together.
+A plugin can also take everything in its arguments. This records both CPU and memory usage:
 
 .. code-block::
 
-    viztracer --plugins "vizplugins.cpu_time -f 100" -- my_script.py
+    viztracer --plugins "vizplugins --cpu_usage --memory_usage" -- my_script.py
 
-You can also do it inline, just pass the string or the plugin object itself in a list to VizTracer
+Inline, pass the same strings, or the plugin objects:
 
 .. code-block:: python
 
-    tracer = VizTracer(plugins=["vizplugins.cpu_time"])
-    # Or
-    tracer = VizTracer(plugins=[vizplugins.CpuTimePlugin()])
+    with VizTracer(plugins=["vizplugins.cpu_usage -f 100"]):
+        # the code to trace
 
-    # To gracefully terminate all plugins, you need to do terminate
+If you don't use ``with``, call ``tracer.terminate()`` after you save the trace, to stop the plugins.
+
+.. code-block:: python
+
+    tracer = VizTracer(plugins=["vizplugins.cpu_usage"])
+    tracer.start()
+    # the code to trace
+    tracer.stop()
+    tracer.save()
     tracer.terminate()
 
-.. code-block:: python
-
-    # You can use with statement to avoid explicitly terminate
-    with VizTracer(plugins=["vizplugins.cpu_time"]):
-        # Do your stuff here
-
-If you want to develop your own plugin for VizTracer, take a look at :doc:`viz_plugin`
+To write your own plugin, see :doc:`viz_plugin`.

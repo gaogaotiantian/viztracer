@@ -1,23 +1,19 @@
 Installation
 ============
 
-VizTracer works with python 3.11+ on Linux/MacOs/Windows. No other dependency. For now, VizTracer only supports CPython.
-
-The preferred way to install VizTracer is via pip
+VizTracer needs CPython 3.11+ and works on Linux, macOS and Windows.
 
 .. code-block::
 
     pip install viztracer
 
-You can also install with conda
+Or with conda:
 
 .. code-block::
 
     conda install conda-forge::viztracer
 
-    // Or if you already have conda forge set up
-    conda install viztracer
+This installs the ``viztracer``, ``vizviewer`` and ``vizquery`` commands.
+``python -m viztracer`` is the same as ``viztracer``.
 
-
-You can also download the source code and build it yourself.
-
+To trace a program, install VizTracer in the environment that runs the program.

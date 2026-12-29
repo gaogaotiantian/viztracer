@@ -1,53 +1,64 @@
 Custom Events
 =============
 
-You may want to insert custom events to the report while you are tracing the program. 
+Besides function calls, you can add your own events to the trace from your code:
 
-VizTracer supports three kinds of custom events:
+* `Instant Event`_: something happened at this moment
+* `Variable Event`_: the value of a variable at this moment
+* `Duration Event`_: how long a piece of code took
+* `Counter and Object`_: values that change over time
 
-* Instant Event
-* Variable Event
-* Duration Event
+You need the tracer to log them. ``get_tracer()`` returns it, or ``None`` if there isn't one,
+see :doc:`global_tracer`.
+
+.. code-block:: python
+
+    from viztracer import get_tracer
+
+    tracer = get_tracer()
+
+To log without changing your code at all, see :doc:`extra_log`.
 
 Instant Event
 -------------
 
-Instant Event is a log at a specific timestamp, showing as an arrow. It's useful
-to log a transient event. You need to give it a ``name`` which is a string, and an
-argument ``args``. They will be displayed in the report
-
-``args`` has to be a jsonifiable object, normally a string, or a combination
-of dict, list, string and number.
-
-``scope`` can be set to ``t`` (default), ``p`` or ``g``, for thread, process and
-global.
+An instant event is a mark on the timeline, with a name and optional ``args`` that are shown
+when you click it.
 
 .. code-block:: python
 
-    tracer.log_instant(f"Event1", args=args, scope="p")
+    tracer.log_instant("cache miss")
+    tracer.log_instant("request", args={"url": url, "size": 3}, scope="p")
+
+``args`` has to be something that ``json`` can serialize.
+
+``scope`` is how far the mark reaches in the viewer: ``"t"`` for the thread (default),
+``"p"`` for the process or ``"g"`` for global.
 
 Variable Event
 --------------
 
-Variable Event is a way to log a specific variable in your program and display it in the report.
-
-If the variable you log is a number, VizTracer will use a counter event to display it, otherwise
-instant event will be used.
-
-A ``name`` should be given for the variable, then the variable itself
+Log the value of a variable under a name.
 
 .. code-block:: python
 
-    trace.log_var("name for the var", var)
+    tracer.log_var("queue size", len(queue))
+    tracer.log_var("config", config)
 
+An ``int`` or ``float`` is logged as a counter, which the viewer draws as a graph over time.
+Anything else is logged as an instant event with the value printed by ``objprint``.
 
 Magic Comment
 -------------
 
-You can use magic comment to log instant events and variable events.
+With ``--magic_comment``, VizTracer logs from special comments. When you run without VizTracer,
+they are just comments, with no overhead and no dependency on ``viztracer``.
 
-In this way, you'll have 0 overhead and side effect when you run your program normally, and log the events when you use
-viztracer to trace it
+.. code-block::
+
+    viztracer --magic_comment your_program.py
+
+A comment on its own line calls ``log_instant`` or ``log_var``:
 
 .. code-block:: python
 
@@ -55,51 +66,67 @@ viztracer to trace it
     a = 3
     # !viztracer: log_var("a", a)
 
-Or you can use inline magic comment ``# !viztracer: log``, which will log the assigned value if the statement is an assign
-or it will log an instant event indicating this line is executed
+A ``# !viztracer: log`` comment after a statement logs the assigned value if the statement is
+an assignment, and an instant event with the statement as the name otherwise:
 
 .. code-block:: python
 
-    # This will log an instant event with name "f()"
+    a = 3  # !viztracer: log
     f()  # !viztracer: log
 
-    # This will log the variable a
-    a = 3  # !viztracer: log
-
-You can also do conditional log with ``if``
+Both forms take a condition:
 
 .. code-block:: python
 
-    # This will log the variable a
     a = 3  # !viztracer: log if a == 3
-    # This has the same effect
-    # !viztracer: log_var("a", a)
+    # !viztracer: log_var("a", a) if a == 3
 
-You need ``--magic_comment`` option for ``viztracer`` to trigger the magic comment
-
-.. code-block::
-
-    viztracer --magic_comment your_program.py
+Magic comments only work with the ``viztracer`` command.
 
 .. _duration_event_label:
 
 Duration Event
 --------------
 
-Duration Event is almost the same as function call event that normally being logged automatically,
-with the only exception that it does not have to be a function.
-
-You can log any piece of code using duration event and it will look like a function call event
-in your final report.
+A duration event looks like a function call in the trace, but covers any piece of code.
 
 .. code-block:: python
-    
-    from viztracer import get_tracer
 
-    with get_tracer().log_event("my event name"):
+    with tracer.log_event("load data"):
         # some code running here
 
-You should use ``log_event`` method of your tracer, which is accessible through ``get_tracer()``
-function when you are using CLI, or just pass the tracer if you are using inline.
+It's the way to log a piece of code with :ref:`log_sparse <log_sparse_label>`.
 
-This feature is especially helpful when you are using :ref:`log_sparse_label`.
+Counter and Object
+------------------
+
+``VizCounter`` and ``VizObject`` log their attributes every time you assign to one.
+``VizCounter`` is for numbers and draws a graph. ``VizObject`` is for any json data and
+shows a snapshot of the object over time.
+
+.. code-block:: python
+
+    from viztracer.vizcounter import VizCounter
+    from viztracer.vizobject import VizObject
+
+    counter = VizCounter(tracer, "memory")
+    counter.rss = 1024
+    counter.rss = 2048
+
+    state = VizObject(tracer, "state")
+    state.pending = ["a", "b"]
+
+See :doc:`custom_event` for the details.
+
+Keep the Code Working Without VizTracer
+---------------------------------------
+
+``get_tracer()`` returns ``None`` when you run without VizTracer, so guard the calls to its methods:
+
+.. code-block:: python
+
+    if tracer := get_tracer():
+        tracer.log_instant("cache miss")
+
+``VizCounter``, ``VizObject`` and ``VizLoggingHandler`` take ``None`` as the tracer and do nothing then,
+and so do magic comments and ``@log_sparse``.

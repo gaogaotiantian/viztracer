@@ -1,77 +1,78 @@
 Remote Attach
 =============
 
+You can trace a process that is already running, without restarting it. The process runs at full speed
+until you attach.
+
+**Remote attach only works on Linux.** On Python 3.11, the threads that started before you attach are not traced.
+
+There are two ways:
+
+.. list-table::
+    :header-rows: 1
+    :widths: 20 40 40
+
+    * -
+      - ``--attach``
+      - ``--attach_installed``
+    * - Prepare the program
+      - nothing
+      - call ``tracer.install()`` in it
+    * - Requires
+      - ``gdb``, and ``viztracer`` importable in the process
+      - the program doesn't use ``SIGUSR1`` and ``SIGUSR2``
+    * - Tracer options
+      - from the ``viztracer --attach`` command line
+      - from the ``VizTracer`` in the program
+
 Attach
 ------
 
-VizTracer supports remote attach so you don't need to start the process with VizTracer.
-This is helpful when you don't want to restart the process to trace it. You can run
-the process once and forever, and only attach VizTracer when you want to trace it.
-The process will run normally without performance hit when you are not attaching VizTracer.
-
-**This feature does not support Windows or macOS**
-
-To attach to the process and trace it, you have two ways:
-
-1. You can attach to an arbitrary Python process, as long as ``viztracer`` is importable in that process
-2. You can attach to a Python process that already installed VizTracer
-
-The **first** way is more flexible - it will inject code into the process to load ``viztracer``. You can even pass
-arguments from ``viztracer`` command line.
-
 .. code-block::
 
+    # Trace until you press Ctrl+C
     viztracer --attach <pid> -o result.json
 
-**viztracer has to be importable in the attached process otherwise it will raise an exception**
+    # Trace for 10 seconds
+    viztracer --attach <pid> -t 10 -o result.json
 
-This means, you need to install ``viztracer`` in the environment(venv, pyenv etc.) of the attached process. You don't have
-to use the ``viztracer`` from the same environment to attach though.
+``viztracer`` has to be installed in the environment of the process you attach to.
+The ``viztracer`` you attach with can be from another environment.
 
-**gdb is required**
+The options on the command line configure the tracer, like ``--max_stack_depth``.
+The options that have to be set before the program starts can't be used, like ``--log_var``.
 
-Notice that, if there is already a globally registered ``VizTracer`` object in the attached process,
-that object will be used for tracing. If it's already running, then attaching won't do anything.
-Otherwise all the arguments will be sent to the attached process to instantiate a ``VizTracer`` object.
+The attached process saves the trace, so ``-o`` is resolved from where you run ``viztracer --attach``
+and the time and memory to save it are spent by that process.
 
-By default, you need to Ctrl+C out of viztracer to save the report. Be aware that it is
-the attached process rather than attaching process(viztracer) that is saving the report,
-so it's the attached process's resource that is being spent.
+If the process already has a :doc:`global tracer <global_tracer>`, it's used with its own options.
+If that tracer is already tracing, attaching does nothing.
 
-You can also trace for a period of time using ``-t``
+Attach to an Installed Tracer
+-----------------------------
 
-.. code-block::
-
-    viztracer --attach <pid> -t <seconds>
-
-Even though this looks decent, there are some dark magic going under the rug and you may want to do
-something cleaner, which brings up the **second** way - pre-install viztracer in the process you want to profile.
-Another good thing about this way is that it's thread-aware. Even if you attach after spawning threads,
-you can still get profile data from the other threads.
+Create a tracer in your program and install it. This doesn't start tracing.
 
 .. code-block:: python
 
     from viztracer import VizTracer
-    tracer = VizTracer()
+
+    tracer = VizTracer(output_file="result.json")
     tracer.install()
 
-``tracer.install()`` will basically add handlers for ``SIGUSR1`` and ``SIGUSR2`` which
-are only available on Unix. This also requires the program not to use these two signals.
-
-Then when you are running this process, you can attach to it with VizTracer, using it's pid
+Then start and stop it from outside:
 
 .. code-block::
 
     viztracer --attach_installed <pid>
-    
-If you need other options, you should specify them in ``VizTracer`` instance in attached process.
+    viztracer --attach_installed <pid> -t 10
+
+The trace is saved to the ``output_file`` of the tracer in the program.
 
 Uninstall
 ---------
 
-There could be time when you want to "uninstall" VizTracer from a process. For example, for some
-reason, the attach process failed and VizTracer is left on in the process. You can do that
-with:
+If attaching was interrupted and left the tracer running in the process, remove it with:
 
 .. code-block::
 
