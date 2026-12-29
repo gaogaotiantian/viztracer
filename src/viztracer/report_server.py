@@ -203,13 +203,6 @@ class ReportServer:
                 how = signal.SIG_BLOCK if hold else signal.SIG_UNBLOCK
                 signal.pthread_sigmask(how, {signal.SIGINT})
 
-        def greet(conn: socket.socket) -> None:
-            nonlocal main_conn
-            # One-line ack so the tracer knows the server accepted
-            conn.sendall(b"\n")
-            if main_conn is None:
-                main_conn = conn
-
         hold_sigint(True)
         try:
             while True:
@@ -240,19 +233,26 @@ class ReportServer:
                 for key, _ in events:
                     if key.fileobj is self._socket:
                         conn, _ = self._socket.accept()
+                        if self._key:
+                            conn.settimeout(5)
+                            try:
+                                data = conn.recv(len(self._key))
+                                verified = hmac.compare_digest(data, self._key)
+                            except OSError:  # pragma: no cover
+                                verified = False
+                            if not verified:
+                                conn.close()
+                                continue
                         conn.setblocking(False)
                         sel.register(
                             conn,
                             selectors.EVENT_READ,
-                            {
-                                "verified": not self._key,
-                                "file": None,
-                                "path": None,
-                                "separator": None,
-                            },
+                            {"file": None, "path": None, "separator": None},
                         )
-                        if not self._key:
-                            greet(conn)
+                        # One-line ack so the tracer knows the server accepted
+                        conn.sendall(b"\n")
+                        if main_conn is None:
+                            main_conn = conn
                     elif key.fileobj is sys.stdin:
                         # On Unix, we can use stdin to break the loop
                         line = cast(TextIO, key.fileobj).readline()
@@ -265,20 +265,11 @@ class ReportServer:
                     else:
                         conn = cast(socket.socket, key.fileobj)
                         state = key.data
-                        size = 1 << 20 if state["verified"] else len(self._key)
                         try:
-                            data = conn.recv(size)
+                            data = conn.recv(1 << 20)
                         except OSError:  # pragma: no cover
                             # A dropped connection has no complete report.
                             data = b""
-                        if not state["verified"]:
-                            if hmac.compare_digest(data, self._key):
-                                state["verified"] = True
-                                greet(conn)
-                            else:
-                                sel.unregister(conn)
-                                conn.close()
-                            continue
                         if data:
                             if state["file"] is None:
                                 if self._spool_dir is None:

@@ -429,15 +429,13 @@ class VizTracer(Tracer):
         try:
             # See ReportServer.endpoint
             addr, port, *key_file = self.report_endpoint.split(":")
-            key = b""
-            if key_file:
-                with open(bytes.fromhex(key_file[0]), "rb") as f:
-                    key = f.read()
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                 # Don't inherit socket.setdefaulttimeout() from the traced program
                 sock.settimeout(None)
                 sock.connect((addr, int(port)))
-                sock.sendall(key)
+                if key_file:
+                    with open(bytes.fromhex(key_file[0]), "rb") as f:
+                        sock.sendall(f.read())
                 self.report_socket = sock
                 self.report_socket_file = sock.makefile("rwb")
             # The server's ack confirms the server accepted us
