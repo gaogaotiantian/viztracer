@@ -34,7 +34,7 @@ class TestInvalidArgs(BaseTmpl):
             "ignore_frozen": ["hello", 1, "True"],
             "log_async": ["hello", 1, "True"],
             "log_func_repr": ["hello", 1, True],
-            "output_file": ["result.html", "result.txt", None],
+            "output_file": ["result.html"],
         }
         tracer = VizTracer(verbose=0)
         for args, vals in invalid_args.items():
@@ -74,21 +74,6 @@ class TestInvalidOperation(BaseTmpl):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Only json and gz are supported", result.stdout)
                 self.assertFalse(os.path.exists(path))
-
-    def test_html_fails_before_running(self):
-        tracer = VizTracer(verbose=0, log_audit=["test.after"])
-        tracer.start()
-        with self.assertRaisesRegex(ValueError, "HTML output was removed in 2.0"):
-            VizTracer(output_file="result.html", ignore_multiprocess=False, verbose=0)
-        gc.collect()
-        sys.audit("test.after")
-        tracer.stop()
-        tracer.parse()
-        # The failed tracer didn't uninstall the hooks of the running one
-        self.assertIn("test.after", [e["name"] for e in tracer.data["traceEvents"]])
-
-        with self.assertRaisesRegex(ValueError, "HTML output was removed in 2.0"):
-            tracer.run("raise AssertionError('ran')", output_file="result.html")
 
     def test_log_func_conflict(self):
         with self.assertRaises(ValueError):

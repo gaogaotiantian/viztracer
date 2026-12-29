@@ -171,8 +171,7 @@ class VizTracer(Tracer):
         self.exclude_files = self._normalize_paths(exclude_files)
 
         # Members of VizTracer object
-        # Set it before ignore_multiprocess. If the name is invalid, __del__()
-        # must not uninstall the hooks of another tracer
+        # Check before the hooks are installed
         self.output_file = output_file
         self.process_name = process_name
         # The pid the child process keeps across fork_save()
@@ -358,7 +357,6 @@ class VizTracer(Tracer):
 
     @output_file.setter
     def output_file(self, output_file: str) -> None:
-        # Fail before the program runs, not when its trace is saved
         check_report_name(output_file)
         self.__output_file = output_file
 

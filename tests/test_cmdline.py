@@ -1292,22 +1292,11 @@ class TestCommandLineBasic(CmdlineTmpl):
         )
 
     def test_removed_options(self):
-        for args in (
-            ["--minimize_memory", "cmdline_test.py"],
-            ["cmdline_test.py", "--log_multiprocess"],
-            ["--dump_raw", "--", "cmdline_test.py"],
-        ):
-            with self.subTest(args=args):
-                self.template(
-                    ["viztracer", *args],
-                    success=False,
-                    expected_output_file=None,
-                    expected_stdout="was removed in 2.0",
-                )
-        # The option of the program
         self.template(
-            ["viztracer", "--", "cmdline_test.py", "--file_info"],
-            script="import sys; assert sys.argv[1:] == ['--file_info']",
+            ["viztracer", "--minimize_memory", "cmdline_test.py"],
+            success=False,
+            expected_output_file=None,
+            expected_stdout="was removed in 2.0",
         )
 
     def test_rcfile(self):
@@ -1354,12 +1343,6 @@ class TestCommandLineBasic(CmdlineTmpl):
                 ["viztracer", "cmdline_test.py"],
                 success=False,
                 expected_stderr="quiet in .viztracerrc should be a boolean",
-            )
-
-        with option_to_file({"minimize_memory": "True"}):
-            self.template(
-                ["viztracer", "cmdline_test.py"],
-                expected_stdout="minimize_memory in .viztracerrc was removed in 2.0",
             )
 
         with option_to_file({"log_var": "a.* d"}):

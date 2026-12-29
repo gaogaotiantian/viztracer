@@ -34,16 +34,6 @@ VizProcedureResult = tuple[bool, str | None]
 
 
 class VizUI:
-    # What these options did is always on since 2.0
-    REMOVED_OPTIONS = (
-        "minimize_memory",
-        "sanitize_function_name",
-        "log_multiprocess",
-        "log_subprocess",
-        "dump_raw",
-        "file_info",
-    )
-
     def __init__(self) -> None:
         self.tracer: VizTracer | None = None
         self.parser: argparse.ArgumentParser = self.create_parser()
@@ -51,7 +41,6 @@ class VizUI:
         self.ofile: str = "result.json"
         self.options: argparse.Namespace = argparse.Namespace()
         self.args: list[str] = []
-        self.removed_rc_options: list[str] = []
         self.cwd: str = os.getcwd()
 
     def create_parser(self) -> argparse.ArgumentParser:
@@ -374,9 +363,6 @@ class VizUI:
             cfg_parser.read(filename)
             if "default" not in cfg_parser:
                 raise ValueError("Config file does not contain [default] section")
-            self.removed_rc_options = [
-                name for name in self.REMOVED_OPTIONS if name in cfg_parser["default"]
-            ]
             for action in self.parser._actions:
                 if hasattr(action, "dest") and action.dest in cfg_parser["default"]:
                     convert = action.type if action.type is not None else str
@@ -438,10 +424,17 @@ class VizUI:
         elif "--run" in argv[1:]:
             idx = argv.index("--run")
 
-        for name in self.REMOVED_OPTIONS:
-            if f"--{name}" in argv[1:idx]:
+        for option in (
+            "--minimize_memory",
+            "--sanitize_function_name",
+            "--log_multiprocess",
+            "--log_subprocess",
+            "--dump_raw",
+            "--file_info",
+        ):
+            if option in argv[1:idx]:
                 return False, (
-                    f"--{name} was removed in 2.0. What it did is always on now, "
+                    f"{option} was removed in 2.0. What it did is always on now, "
                     "so you can just drop it. If it's an option of your program, "
                     "put -- before the program"
                 )
@@ -465,15 +458,6 @@ class VizUI:
 
         if options.quiet:
             self.verbose = 0
-
-        # The process that starts a report server reads the server's output
-        if self.verbose > 0 and options.report_server is None:
-            for name in self.removed_rc_options:
-                color_print(
-                    "WARNING",
-                    f"{name} in {rc_options.rcfile} was removed in 2.0. "
-                    "What it did is always on now, so you can just drop it.",
-                )
 
         if options.unique_output_file:
             exec_name = "python"
