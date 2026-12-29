@@ -1072,6 +1072,40 @@ class TestMultiprocessing(CmdlineTmpl):
         )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_multiprocessing_terminate_while_starting(self):
+        # A child terminated before multiprocessing sets it up saves its own
+        # trace, without the events of the parent
+        script = textwrap.dedent("""
+            import multiprocessing
+            import os
+            import signal
+
+            def before_fork():
+                pass
+
+            if __name__ == "__main__":
+                before_fork()
+                # Runs right after viztracer's own hook
+                os.register_at_fork(after_in_child=lambda: os.kill(os.getpid(), signal.SIGTERM))
+                p = multiprocessing.get_context("fork").Process(target=print)
+                p.start()
+                p.join()
+                assert p.exitcode == -signal.SIGTERM
+        """)
+
+        def check_func(data):
+            self.assertEqual(len({entry["pid"] for entry in data["traceEvents"]}), 2)
+            names = [entry["name"].split(" ")[0] for entry in data["traceEvents"]]
+            self.assertEqual(names.count("before_fork"), 1)
+
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+            check_func=check_func,
+        )
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_multiprocessing_pool_sigterm_lost(self):
         # Pool.terminate() must not wait forever for a worker that missed its
         # SIGTERM, and must not run the worker's SIGTERM handler twice

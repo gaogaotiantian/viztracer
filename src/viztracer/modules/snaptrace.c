@@ -1880,6 +1880,19 @@ tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
     Py_RETURN_NONE;
 }
 
+// A forked child inherits the events of the parent. Only the forking thread is
+// in the child, so this can clear them without stop(), which would also reset
+// the stack and the depths of the calls that the thread is still in
+static PyObject*
+tracer_clear_after_fork(TracerObject* self, PyObject* Py_UNUSED(unused))
+{
+    int collecting = is_collecting(self);
+    set_collecting(self, 0);
+    PyObject* result = tracer_clear(self, NULL);
+    set_collecting(self, collecting);
+    return result;
+}
+
 static PyObject*
 tracer_getts(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
@@ -2254,6 +2267,7 @@ static PyMethodDef Tracer_methods[] = {
     {"stop", (PyCFunction)tracer_stop, METH_O, "stop profiling"},
     {"dump", (PyCFunction)tracer_dump, METH_VARARGS|METH_KEYWORDS, "dump buffer to a binary writable object"},
     {"clear", (PyCFunction)tracer_clear, METH_NOARGS, "clear buffer"},
+    {"_clear_after_fork", (PyCFunction)tracer_clear_after_fork, METH_NOARGS, "clear the buffer inherited from the parent process"},
     {"_control_enter", (PyCFunction)tracer_control_enter, METH_NOARGS, "enter a method that controls the tracer"},
     {"_control_exit", (PyCFunction)tracer_control_exit, METH_NOARGS, "exit a method that controls the tracer"},
     {"add_instant", (PyCFunction)tracer_addinstant, METH_VARARGS|METH_KEYWORDS, "add instant event"},
