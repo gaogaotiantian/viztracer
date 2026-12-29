@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
+import contextlib
 import json
 import os
 import selectors
@@ -10,6 +11,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 from typing import Any, TextIO, cast
 
 from .report_writer import Fragment, ReportWriter
@@ -37,6 +39,9 @@ class ReportServer:
         )
         self._finish = False
         self._parent_pid: int | None = None
+        # Only for the server of a tracer, see _create_key()
+        self._key = b""
+        self._key_file: str | None = None
         configs = []
         if endpoint is not None:
             if "|" in endpoint:
@@ -72,7 +77,7 @@ class ReportServer:
         verbose: int = 1,
         report_endpoint: str | None = None,
     ) -> tuple[subprocess.Popen[bytes], str]:
-        # Returns the server process and its "host:port" endpoint
+        # Returns the server process and its endpoint
         args = [sys.executable, "-u", "-m", "viztracer", "-o", output_file]
 
         if report_endpoint is not None:
@@ -94,7 +99,8 @@ class ReportServer:
         assert proc.stdout is not None
         try:
             line = proc.stdout.readline().strip()
-            endpoint = line.decode().split()[-1]
+            # If the server failed, this is its error and connecting to it fails
+            endpoint = line.decode().removeprefix("Report server started at ")
         except BaseException:  # pragma: no cover
             # A signal like SIGTERM can arrive while we wait for the endpoint.
             # Kill the server instead of leaving it orphaned.
@@ -113,12 +119,28 @@ class ReportServer:
         self._socket.bind((self._host, self._port))
         self._host, self._port = self._socket.getsockname()
         try:
+            if self._parent_pid is not None:
+                self._create_key()
             self.collect()
             self.save()
         finally:
+            if self._key_file is not None:
+                with contextlib.suppress(OSError):
+                    os.remove(self._key_file)
+                self._key_file = None
             if self._spool_dir is not None:
                 shutil.rmtree(self._spool_dir, ignore_errors=True)
                 self._spool_dir = None
+
+    def _create_key(self) -> None:
+        # Every local user can connect to us, but only our user can read the file.
+        # The key itself would be visible in the command lines of the children.
+        # Remove the file when the tracer terminates us
+        signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
+        self._key = os.urandom(32)
+        fd, self._key_file = tempfile.mkstemp(prefix="viztracer_")
+        with os.fdopen(fd, "wb") as f:
+            f.write(self._key)
 
     @staticmethod
     def _raise_fd_limit() -> None:
@@ -144,10 +166,14 @@ class ReportServer:
 
     @property
     def endpoint(self) -> str:
-        return f"{self._host}:{self._port}"
+        # host:port[:key_file], the path is in hex to be safe in a shell command
+        endpoint = f"{self._host}:{self._port}"
+        if self._key_file is not None:
+            endpoint += f":{os.fsencode(self._key_file).hex()}"
+        return endpoint
 
     def collect(self) -> None:
-        import tempfile  # Avoid changing the traced program's import state.
+        import hmac  # Avoid changing the traced program's import state.
 
         assert self._socket is not None
         self._socket.listen()
@@ -207,6 +233,16 @@ class ReportServer:
                 for key, _ in events:
                     if key.fileobj is self._socket:
                         conn, _ = self._socket.accept()
+                        if self._key:
+                            conn.settimeout(5)
+                            try:
+                                data = conn.recv(len(self._key))
+                                verified = hmac.compare_digest(data, self._key)
+                            except OSError:  # pragma: no cover
+                                verified = False
+                            if not verified:
+                                conn.close()
+                                continue
                         conn.setblocking(False)
                         sel.register(
                             conn,
@@ -288,7 +324,8 @@ class ReportServer:
             fragment = json.load(spool)
         except (ValueError, UnicodeDecodeError):  # pragma: no cover
             return
-        if "output_file" in fragment:
+        # Without a key, anyone could choose the file we overwrite
+        if self._key and "output_file" in fragment:
             self.output_file = fragment.pop("output_file")
         spool.truncate(separator)
         spool.close()

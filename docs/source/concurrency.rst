@@ -174,6 +174,10 @@ Then run every program with that address, in one of these ways:
 * The output file is the one of the server. ``-o`` and ``output_file`` of the programs are ignored.
 * The child processes of the programs are traced the same way as without a report server.
 
+.. warning::
+
+    Anyone who can connect to this server can change the report and include files that you can read.
+
 combine reports
 ---------------
 

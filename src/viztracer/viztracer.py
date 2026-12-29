@@ -441,18 +441,22 @@ class VizTracer(Tracer):
                 old_socket_file.close()
             except Exception:  # pragma: no cover
                 pass
-        addr, port = self.report_endpoint.split(":")
         try:
+            # See ReportServer.endpoint
+            addr, port, *key_file = self.report_endpoint.split(":")
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                 # Don't inherit socket.setdefaulttimeout() from the traced program
                 sock.settimeout(None)
                 sock.connect((addr, int(port)))
+                if key_file:
+                    with open(bytes.fromhex(key_file[0]), "rb") as f:
+                        sock.sendall(f.read())
                 self.report_socket = sock
                 self.report_socket_file = sock.makefile("rwb")
             # The server's ack confirms the server accepted us
             if not self.report_socket_file.readline():
                 raise ConnectionResetError("the report server closed the connection")
-        except OSError as e:
+        except (OSError, ValueError) as e:
             # Tracing should never prevent the program from running. The report
             # server could be gone, e.g. the parent process already finished.
             if self.report_socket_file is not None:
