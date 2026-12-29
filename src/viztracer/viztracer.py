@@ -49,6 +49,7 @@ from .patch import (
 from .report_server import ReportServer
 from .report_writer import Fragment, FragmentWriter, ReportWriter
 from .util import (
+    check_report_name,
     frame_stack_has_func,
     print_report_messages,
     safe_print,
@@ -170,6 +171,9 @@ class VizTracer(Tracer):
         self.exclude_files = self._normalize_paths(exclude_files)
 
         # Members of VizTracer object
+        # Set it before ignore_multiprocess. If the name is invalid, __del__()
+        # must not uninstall the hooks of another tracer
+        self.output_file = output_file
         self.process_name = process_name
         # The pid the child process keeps across fork_save()
         self._fixed_pid = 0
@@ -184,8 +188,6 @@ class VizTracer(Tracer):
         # (epoch_ns, base_time_ns) samples taken when torch profiler starts and stops
         self.torch_base_times: list[tuple[int, int]] = []
         self.system_print = builtins.print
-
-        self.output_file = output_file
 
         # Members for the collected data
         self.enable = False
@@ -349,6 +351,16 @@ class VizTracer(Tracer):
             self.__pid_suffix = pid_suffix
         else:
             raise ValueError(f"pid_suffix needs to be a boolean, not {pid_suffix}")
+
+    @property
+    def output_file(self) -> str:
+        return self.__output_file
+
+    @output_file.setter
+    def output_file(self, output_file: str) -> None:
+        # Fail before the program runs, not when its trace is saved
+        check_report_name(output_file)
+        self.__output_file = output_file
 
     @staticmethod
     def _normalize_paths(paths: list[str] | None) -> list[str] | None:
@@ -654,6 +666,8 @@ class VizTracer(Tracer):
     def run(self, command: str, output_file: str | None = None) -> None:
         import __main__
 
+        if output_file is not None:
+            check_report_name(output_file)
         self.start()
         try:
             exec(command, __main__.__dict__)
@@ -669,15 +683,12 @@ class VizTracer(Tracer):
     ) -> None:
         # The buffer can only be read after the tracer stops
         self.stop()
-        if not isinstance(output_file, str):
-            raise ValueError("output_file should be a string")
+        check_report_name(output_file)
         if file_info is None:
             file_info = self.file_info
         if verbose is None:
             verbose = self.verbose
         output_file = os.path.abspath(output_file)
-        if not output_file.endswith((".json", ".gz")):
-            raise ValueError("Only json and gz are supported")
         os.makedirs(os.path.dirname(output_file), exist_ok=True)
         with ReportWriter(output_file, file_info=file_info) as writer:
             self._write_fragment(writer)
@@ -745,8 +756,8 @@ class VizTracer(Tracer):
         file_info: bool | None = None,
         verbose: int | None = None,
     ) -> None:
-        if output_file is not None and not isinstance(output_file, str):
-            raise ValueError("output_file should be a string or None")
+        if output_file is not None:
+            check_report_name(output_file)
 
         if self.ignore_multiprocess and self.report_endpoint is None:
             # Single process mode, just save the report normally

@@ -6,7 +6,7 @@ import os
 from typing import Any, BinaryIO
 
 from .report_writer import ReportWriter
-from .util import print_report_messages
+from .util import check_report_name, print_report_messages
 
 
 def combine_reports(
@@ -18,8 +18,7 @@ def combine_reports(
             raise ValueError(f"{path} does not exist")
         if not path.endswith(".json"):
             raise ValueError(f"{path} is not a json file")
-    if not output.endswith((".json", ".gz")):
-        raise Exception("Only json and gz are supported")
+    check_report_name(output)
     output = os.path.abspath(output)
     if os.path.exists(output) and any(os.path.samefile(path, output) for path in paths):
         raise ValueError("Output file must not be an input file")
