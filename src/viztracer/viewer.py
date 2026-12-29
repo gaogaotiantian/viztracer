@@ -244,7 +244,7 @@ class DirectoryHandler(HttpHandler):
 
 
 class ExternalProcessorProcess:
-    # The default of trace_processor, and the only port the Perfetto UI looks for it
+    # Hardcoded in the Perfetto UI
     port = 9001
     trace_processor_path = os.path.join(
         os.path.dirname(__file__), "web_dist", "trace_processor"
@@ -279,9 +279,6 @@ class ExternalProcessorProcess:
             output += line
             if "This server can be used" in line:
                 return
-            # It keeps running without the port. IPv6 is optional.
-            if "Failed to listen on IPv4 socket" in line:
-                break
         self.stop()
         raise RuntimeError(f"The external trace processor failed to start:\n{output}")
 

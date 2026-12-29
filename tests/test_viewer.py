@@ -261,7 +261,7 @@ class TestViewer(CmdlineTmpl):
             script_path = os.path.join(tmpdir, "viewer.py")
             trace_path = os.path.join(tmpdir, "trace.json")
             self.build_script(processor, name=processor_path)
-            self.build_script('{"traceEvents": []}', name=trace_path)
+            self.build_script("{}", name=trace_path)
             self.build_script(
                 f"""
                 import sys
@@ -280,37 +280,19 @@ class TestViewer(CmdlineTmpl):
             return p.returncode, p.stdout.decode("utf-8")
 
     def test_external_processor_failure(self):
-        for error, processor in (
-            ("bad trace", "import sys; sys.exit('bad trace')"),
-            # trace_processor keeps running and says it can be used without the port
-            (
-                "Failed to listen on IPv4 socket",
-                """
-                import sys, time
-                print("Failed to listen on IPv4 socket", file=sys.stderr)
-                print("This server can be used", file=sys.stderr, flush=True)
-                time.sleep(60)
-                """,
-            ),
-        ):
-            with self.subTest(error=error):
-                returncode, stdout = self.run_fake_processor(processor)
-                self.assertEqual(returncode, 1)
-                self.assertIn(error, stdout)
-
-        with socket.create_server(("127.0.0.1", 9001)):
+        with self.subTest("bad trace"):
+            returncode, stdout = self.run_fake_processor("exit('bad trace')")
+            self.assertEqual(returncode, 1)
+            self.assertIn("bad trace", stdout)
+        with self.subTest("port in use"), socket.create_server(("127.0.0.1", 9001)):
             returncode, stdout = self.run_fake_processor("")
-        self.assertEqual(returncode, 1)
-        self.assertIn("Port 9001 is already in use", stdout)
+            self.assertEqual(returncode, 1)
+            self.assertIn("Port 9001 is already in use", stdout)
 
     @unittest.skipIf(sys.platform == "win32", "SIGTERM can't be handled on Windows")
     def test_external_processor_sigterm(self):
         returncode, _ = self.run_fake_processor(
-            """
-            import sys, time
-            print("This server can be used", file=sys.stderr, flush=True)
-            time.sleep(60)
-            """,
+            "import os, time; os.write(2, b'This server can be used\\n'); time.sleep(60)",
             wait="Press Ctrl+C",
             send_signal=signal.SIGTERM,
         )
