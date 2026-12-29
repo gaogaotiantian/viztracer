@@ -25,7 +25,6 @@ from .report import Report
 from .transport import ProgressCallback, Transport
 
 SORTS = ("created_desc", "created_asc", "size_desc")
-_UNSET: Any = object()
 
 
 class VizCloud:
@@ -289,13 +288,13 @@ class VizCloud:
         self,
         trace_id: str,
         *,
-        title: str = _UNSET,
-        description: str = _UNSET,
-        tags: Iterable[str] = _UNSET,
-        visibility: str = _UNSET,
-        extend_expiry: bool = _UNSET,
+        title: str | None = None,
+        description: str | None = None,
+        tags: Iterable[str] | None = None,
+        visibility: str | None = None,
+        extend_expiry: bool = False,
     ) -> Trace:
-        """Change a trace; arguments left out stay as they are.
+        """Change a trace; None leaves a field as it is.
 
         ``visibility="unlisted_link"`` makes `share_url` a public link: anyone
         who has it can view and download the trace. ``"private"`` removes it.
@@ -306,9 +305,9 @@ class VizCloud:
             "description": description,
             "tags": tags,
             "visibility": visibility,
-            "extendExpiry": extend_expiry,
+            "extendExpiry": extend_expiry or None,
         }
-        fields = {name: value for name, value in fields.items() if value is not _UNSET}
+        fields = {name: value for name, value in fields.items() if value is not None}
         if not fields:
             raise ValueError("Nothing to update: pass at least one field.")
         return self._trace(

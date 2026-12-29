@@ -125,9 +125,10 @@ Python API
 
         Return one of your traces.
 
-    .. py:method:: update(trace_id, *, title=..., description=..., tags=..., visibility=..., extend_expiry=...)
+    .. py:method:: update(trace_id, *, title=None, description=None, tags=None, visibility=None, extend_expiry=False)
 
-        Change a trace and return it. Arguments left out are not changed.
+        Change a trace and return it. ``None`` leaves a field as it is; use
+        ``""`` or ``[]`` to clear the description or the tags.
 
         ``visibility="unlisted_link"`` creates a public link, available as
         ``share_url``: anyone who has the link can view and download the
