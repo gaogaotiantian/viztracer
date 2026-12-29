@@ -22,7 +22,6 @@ with confidence, do that and stop. Otherwise pick a workflow:
 [profile](workflows/profile.md) an unclear slowdown;
 [share](workflows/share.md) a bug seen only elsewhere;
 [compare](workflows/compare.md) before and after a change.
-Not for native code, memory, GPU or non-Python traces.
 
 ## Setup
 
@@ -72,6 +71,7 @@ in µs, and child processes need `ignore_multiprocess=False`.
 
 ```sh
 vizquery query --format csv --no-agent -f "$SKILL/scripts/overview.sql" trace.json
+vizquery query --format csv --no-agent trace.json "SELECT ..."  # SQL after the trace
 ```
 
 `$SKILL` is this directory. Run `overview.sql` first (overflow, open calls,
@@ -103,12 +103,11 @@ import errors). Other scripts: `top_self_time`, `top_total_time`,
 2. **Uninstrumented timing is the evidence for speed.** Hooks make tiny,
    frequent calls look costly and change scheduling. Slices are wall time.
 3. **Absence is conditional**: zero matches can be a filter, an overflow, the
-   recording window or a missing process.
-4. **Order is not causality**; overlap is not parallel CPU.
-5. **Read only the source lines** a query named.
-6. **Change code only when asked**; record through a scratch driver. A trace
+   window or a missing process. **Order is not causality.**
+4. **Read only the source lines** a query named.
+5. **Change code only when asked**; record through a scratch driver. A trace
    holds source and logged values: share it only where the code may go.
-7. **Kill every warm session**: `vizquery server kill <name>`.
+6. **Kill every warm session**: `vizquery server kill <name>`.
 
 ## Reporting
 
