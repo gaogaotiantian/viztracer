@@ -53,6 +53,11 @@ select = ["I"]
 [tool.ruff.format]
 quote-style = "double"
 
+[tool.mypy]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_any_generics = true
+
 [tool.pytest]
 junit_suite_name = "viztracer"
 testpaths = ["tests"]

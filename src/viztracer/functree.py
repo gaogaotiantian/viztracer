@@ -78,7 +78,7 @@ class FuncTreeNode:
                 self.children.insert(start_idx, other)
             elif start_idx < end_idx:
 
-                def change_parent(node):
+                def change_parent(node: FuncTreeNode) -> None:
                     node.parent = other
 
                 new_children = self.children[start_idx:end_idx]

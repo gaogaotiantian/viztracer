@@ -182,13 +182,14 @@ def patch_multiprocessing_pool() -> None:
     terminate_orig = BaseProcess.terminate
     join_orig = BaseProcess.join
 
-    def terminate(self):
+    # self is a BaseProcess
+    def terminate(self: Any) -> None:
         # Pool names its workers *PoolWorker-N, start() already deleted _target
         if "PoolWorker" in self.name:
             self._viztracer_terminated = True
         terminate_orig(self)
 
-    def join(self, timeout=None):
+    def join(self: Any, timeout: float | None = None) -> None:
         if timeout is None and getattr(self, "_viztracer_terminated", False):
             join_orig(self, 1)
             while self.exitcode is None:
@@ -217,7 +218,7 @@ def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
     if sys.platform == "win32":
         # For spawn process on Windows
         @functools.wraps(multiprocessing.spawn.get_command_line)
-        def get_command_line(**kwds) -> list[str]:
+        def get_command_line(**kwds: Any) -> list[str]:
             """
             Returns prefix of command line used for spawning a child process
             """
@@ -257,7 +258,8 @@ def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
         _spawnv_passfds = multiprocessing.util.spawnv_passfds
 
         @functools.wraps(_spawnv_passfds)
-        def spawnv_passfds(path, args, passfds):
+        def spawnv_passfds(path: Any, args: Any, passfds: Sequence[int]) -> int:
+            # args is the argv list of the new process
             if "-c" in args:
                 idx = args.index("-c")
                 cmd = args[idx + 1]
@@ -287,12 +289,14 @@ class SpawnProcess:
     def __init__(
         self,
         tracer: VizTracer,
-        run: Callable,
-        target: Callable,
-        args: list[Any],
+        run: Callable[[], Any],
+        target: Callable[..., Any] | None,
+        args: Sequence[Any],
         kwargs: dict[str, Any],
         cmdline_args: list[str],
-    ):
+    ) -> None:
+        # run, target, args and kwargs are from the multiprocessing.Process
+        # that is spawned
         self._tracer = tracer
         self._run = run
         self._target = target
@@ -307,7 +311,11 @@ class SpawnProcess:
         self._run()
 
 
-def patch_spawned_process(viztracer_kwargs: dict[str, Any], cmdline_args: list[str]):
+def patch_spawned_process(
+    viztracer_kwargs: dict[str, Any], cmdline_args: list[str]
+) -> None:
+    # viztracer_kwargs is VizTracer.init_kwargs and cmdline_args is
+    # VizTracer.get_args() of the parent process
     from multiprocessing import process, reduction  # type: ignore
     from multiprocessing.spawn import prepare
 
@@ -343,9 +351,13 @@ def patch_spawned_process(viztracer_kwargs: dict[str, Any], cmdline_args: list[s
 
 
 class HookManager:
-    _instance = None
+    # A singleton
+    _instance: HookManager | None = None
+    _tracer: weakref.ref[VizTracer] | None
+    _installed: bool
+    _fork_state: threading.local
 
-    def __new__(cls):
+    def __new__(cls) -> HookManager:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._tracer = None
@@ -370,7 +382,7 @@ class HookManager:
         self._tracer = weakref.ref(tracer) if tracer is not None else None
         self.install_hooks()
 
-    def install_hooks(self):
+    def install_hooks(self) -> None:
         if not self._installed:
             if hasattr(os, "register_at_fork"):
                 os.register_at_fork(
@@ -384,7 +396,7 @@ class HookManager:
             sys.addaudithook(self._audit_callback)
             self._installed = True
 
-    def _before_fork(self):
+    def _before_fork(self) -> None:
         # The child inherits our Python-level SIGTERM handler, but it can't
         # act on SIGTERM until it's set up. CPython drops signals that arrive
         # before PyOS_AfterFork_Child() and ignores the SystemExit raised in
@@ -397,11 +409,11 @@ class HookManager:
                 signal.SIG_BLOCK, {signal.SIGTERM}
             )
 
-    def _after_fork_in_parent(self):
+    def _after_fork_in_parent(self) -> None:
         if self._fork_state.sigmask is not None:
             signal.pthread_sigmask(signal.SIG_SETMASK, self._fork_state.sigmask)
 
-    def _after_multiprocessing_fork(self):
+    def _after_multiprocessing_fork(self) -> None:
         # Registered once, so it runs once per child. Like _after_fork, it does
         # nothing unless the hooks are installed for a multiprocess tracer
         if (tracer := self.multiprocess_tracer) is None:
@@ -437,7 +449,7 @@ class HookManager:
                 else:
                     tracer._start()
 
-    def _after_fork(self):
+    def _after_fork(self) -> None:
         if self._fork_state.sigmask is None:
             return
         try:
@@ -456,7 +468,7 @@ class HookManager:
         finally:
             self._unblock_sigterm_in_child()
 
-    def _unblock_sigterm_in_child(self):
+    def _unblock_sigterm_in_child(self) -> None:
         # Use the default action for a SIGTERM received while blocked, the
         # SystemExit from a Python-level handler would be ignored here.
         handler = signal.getsignal(signal.SIGTERM)

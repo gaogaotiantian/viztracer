@@ -10,8 +10,9 @@ import signal
 import socket
 import subprocess
 import sys
+from typing import Any, cast
 
-from .report_writer import ReportWriter
+from .report_writer import Fragment, ReportWriter
 from .util import print_report_messages, safe_print, same_line_print
 
 
@@ -27,7 +28,7 @@ class ReportServer:
         # Finished reports are (spool path, trailer). The spools live in
         # _spool_dir and are closed, so the server only holds file
         # descriptors for the processes that are still sending.
-        self.fragments: list[tuple[str, dict]] = []
+        self.fragments: list[tuple[str, Fragment]] = []
         self._spool_dir: str | None = None
         self.output_file = output_file
         self.verbose = verbose
@@ -70,7 +71,8 @@ class ReportServer:
         output_file: str,
         verbose: int = 1,
         report_endpoint: str | None = None,
-    ) -> tuple["subprocess.Popen", str]:
+    ) -> tuple[subprocess.Popen[bytes], str]:
+        # Returns the server process and its "host:port" endpoint
         args = [sys.executable, "-u", "-m", "viztracer", "-o", output_file]
 
         if report_endpoint is not None:
@@ -144,9 +146,10 @@ class ReportServer:
     def endpoint(self) -> str:
         return f"{self._host}:{self._port}"
 
-    def collect(self):
+    def collect(self) -> None:
         import tempfile  # Avoid changing the traced program's import state.
 
+        assert self._socket is not None
         self._socket.listen()
         print(f"Report server started at {self.endpoint}", flush=True)
         sel = selectors.DefaultSelector()
@@ -216,15 +219,15 @@ class ReportServer:
                             main_conn = conn
                     elif key.fileobj is sys.stdin:
                         # On Unix, we can use stdin to break the loop
-                        data = key.fileobj.readline()
-                        if data == "\n":
+                        line = sys.stdin.readline()
+                        if line == "\n":
                             raise KeyboardInterrupt()
-                        elif not data:
+                        elif not line:
                             # EOF, stop watching stdin or select() never blocks
                             sel.unregister(sys.stdin)
                             const_count -= 1
                     else:
-                        conn = key.fileobj
+                        conn = cast(socket.socket, key.fileobj)
                         state = key.data
                         try:
                             data = conn.recv(1 << 20)
@@ -267,14 +270,15 @@ class ReportServer:
                 if (
                     key.fileobj is not self._socket and key.fileobj is not sys.stdin
                 ):  # pragma: no cover
-                    key.fileobj.close()
+                    cast(socket.socket, key.fileobj).close()
                     if key.data["file"] is not None:
                         key.data["file"].close()
             if self.verbose > 0 or unfinished_children:
                 same_line_print("")
             sel.close()
 
-    def _finish_fragment(self, state: dict) -> None:
+    def _finish_fragment(self, state: dict[str, Any]) -> None:
+        # state is the data of a connection, see collect()
         spool = state["file"]
         separator = state["separator"]
         if spool is None or not separator:
@@ -310,7 +314,7 @@ class ReportServer:
                 same_line_print(
                     f"Dumping trace data, total entries: {writer.total_events}"
                 )
-                messages: list[tuple[str, dict]] = [
+                messages: list[tuple[str, dict[str, Any]]] = [
                     ("total_entries", {"total_entries": writer.total_events})
                 ]
                 if {**(writer.metadata or {}), **writer.plugin_metadata}.get(

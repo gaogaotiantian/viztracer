@@ -2,6 +2,7 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
+from types import TracebackType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -21,7 +22,12 @@ class VizEvent:
     def __enter__(self) -> None:
         self.start = self._tracer.getts()
 
-    def __exit__(self, type, value, trace) -> None:
+    def __exit__(
+        self,
+        type: type[BaseException] | None,
+        value: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
         dur = self._tracer.getts() - self.start
         raw_data = {
             "ph": "X",

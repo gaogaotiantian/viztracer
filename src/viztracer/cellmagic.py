@@ -1,8 +1,11 @@
 # Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
+from typing import Any
 
-def load_ipython_extension(ipython) -> None:
+
+# ipython is the IPython.InteractiveShell
+def load_ipython_extension(ipython: Any) -> None:
     """
     Use `%load_ext viztracer`
     Lazy execute the following code because importing IPython is slow
@@ -78,7 +81,7 @@ def load_ipython_extension(ipython) -> None:
         )
         @needs_local_scope
         @cell_magic
-        def viztracer(self, line, cell, local_ns) -> None:
+        def viztracer(self, line: str, cell: str, local_ns: dict[str, Any]) -> None:
             from IPython.display import display  # type: ignore
             from ipywidgets import Button  # type: ignore
 
@@ -89,7 +92,7 @@ def load_ipython_extension(ipython) -> None:
             assert self.shell is not None
             code = self.shell.transform_cell(cell)
             file_path = options.output_file
-            tracer_kwargs = {
+            tracer_kwargs: dict[str, Any] = {
                 "output_file": file_path,
                 "verbose": 0,
                 "max_stack_depth": options.max_stack_depth,
@@ -103,7 +106,7 @@ def load_ipython_extension(ipython) -> None:
             with VizTracer(**tracer_kwargs):
                 exec(code, local_ns, local_ns)
 
-            def view():  # pragma: no cover
+            def view() -> None:  # pragma: no cover
                 server = ServerThread(file_path, port=options.port, once=True)
                 server.start()
                 server.ready.wait()

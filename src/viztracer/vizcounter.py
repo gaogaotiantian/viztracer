@@ -8,7 +8,7 @@ class VizCounter(_EventBase):
     def _viztracer_log(self) -> None:
         if not self._viztracer_tracer:
             return
-        d = {}
+        d: dict[str, int | float] = {}
         for attr in self._viztracer_get_attr_list():
             if hasattr(self, attr):
                 val = self.__getattribute__(attr)

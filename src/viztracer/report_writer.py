@@ -8,11 +8,35 @@ import re
 import shutil
 import tokenize
 from types import TracebackType
-from typing import Any, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Mapping, NotRequired, TypedDict, cast
 
 from viztracer.snaptrace import Tracer
 
 from . import __version__
+
+if TYPE_CHECKING:
+    # Only in the stub of the C module
+    from viztracer.snaptrace import DumpResult  # pragma: no cover
+
+# An event in Chrome Trace Event Format
+Event = dict[str, Any]
+# "name (file:lineno)" of a function -> [file, lineno], or None if the
+# location is only known from the name
+Functions = dict[str, list[Any] | None]
+
+
+class Fragment(TypedDict):
+    """
+    The trailer of the events a traced process sends to the report server,
+    see VizTracer.save() and ReportServer
+    """
+
+    metadata: dict[str, Any]
+    functions: Functions
+    total_events: int
+    plugin_metadata: NotRequired[dict[str, Any]]
+    # Only from the process that started the report server
+    output_file: NotRequired[str]
 
 
 class FragmentWriter:
@@ -23,12 +47,13 @@ class FragmentWriter:
         self.first = True
         self.metadata: dict[str, Any] | None = None
         self.plugin_metadata: dict[str, Any] = {}
-        self.functions: dict[str, list | None] = {}
-        self.files: dict[str, list] = {}
+        self.functions: Functions = {}
+        # file path -> [source, line count]
+        self.files: dict[str, list[Any]] = {}
         self.total_events = 0
 
     @staticmethod
-    def load_torch(path: str, base_times: list[tuple[int, int]]) -> list[dict]:
+    def load_torch(path: str, base_times: list[tuple[int, int]]) -> list[Event]:
         with open(path, encoding="utf-8") as f:
             trace = json.load(f)
         epoch_0, base_0 = base_times[0]  # Epoch and tracer base time, in ns.
@@ -50,7 +75,9 @@ class FragmentWriter:
         else:
             self.file.write(b",")
 
-    def _add_metadata(self, metadata: dict, functions: dict) -> None:
+    def _add_metadata(
+        self, metadata: dict[str, Any], functions: Mapping[str, list[Any] | None]
+    ) -> None:
         info = metadata.get("viztracer_file_info", {})
         self.files.update(info.get("files", {}))
         self.functions.update(info.get("functions", {}))
@@ -68,8 +95,8 @@ class FragmentWriter:
                 self.functions[name] = location
 
     def add_dump(
-        self, tracer: Tracer, pid: int, process_name: str, metadata: dict
-    ) -> dict:
+        self, tracer: Tracer, pid: int, process_name: str, metadata: dict[str, Any]
+    ) -> "DumpResult":
         self._separator()
         result = tracer.dump(self.file, pid, process_name)
         metadata = {"viztracer_overflow": result["overflow"], **metadata}
@@ -77,7 +104,7 @@ class FragmentWriter:
         self.total_events += result["event_count"]
         return result
 
-    def add_events(self, events: list[dict], metadata: dict) -> None:
+    def add_events(self, events: list[Event], metadata: dict[str, Any]) -> None:
         functions: dict[str, None] = {}
         for start in range(0, len(events), 10000):
             self._separator()
@@ -90,7 +117,7 @@ class FragmentWriter:
         self.total_events += len(events)
         self._add_metadata(metadata, functions)
 
-    def add_trace(self, source: BinaryIO, size: int, metadata: dict) -> None:
+    def add_trace(self, source: BinaryIO, size: int, metadata: dict[str, Any]) -> None:
         if size:
             self._separator()
             while size:
@@ -101,7 +128,7 @@ class FragmentWriter:
                 size -= len(chunk)
         self._add_metadata(metadata, {})
 
-    def add_file(self, source: BinaryIO, fragment: dict) -> None:
+    def add_file(self, source: BinaryIO, fragment: Fragment) -> None:
         self._separator()
         shutil.copyfileobj(source, self.file, length=1024 * 1024)
         self.total_events += fragment["total_events"]

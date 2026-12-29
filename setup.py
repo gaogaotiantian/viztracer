@@ -6,6 +6,8 @@ import setuptools
 # Determine which attach binary to take into package
 package_data = {
     "viztracer": [
+        "py.typed",
+        "snaptrace.pyi",
         "html/LICENSE",
         "web_dist/*",
         "web_dist/*/*",
