@@ -13,8 +13,7 @@ viztracer -o trace.json -c "import mypkg; mypkg.main()"
 
 Translate `python script.py ...` by dropping `python`. Put `--` before the
 script and its arguments, or after the module name and before its arguments.
-Otherwise VizTracer can consume the target's flags (including `-o`). This is
-especially important for options taking lists. Flags take no value
+Otherwise VizTracer can consume the target's flags (including `-o`). Flags take no value
 (`--log_gc`, not `--log_gc=true`), and `--quiet` has no short form.
 
 First choices: `--ignore_c_function`, `--max_stack_depth N`,
@@ -39,11 +38,9 @@ events to understand behavior see [debugging](../workflows.md#debug).
 Example with two paths: `viztracer --include_files pkg/ app.py -- app.py`.
 List options consume words until the next option or `--`; always use the
 separator. Filters affect evidence: a missing slice does not mean the call
-never happened. On threaded, async or pytest code a file filter can leave
-only the main thread's entry frames; shrink those traces with
-`--max_stack_depth`, `--min_duration` or a smaller input instead. Filters
-shrink the trace, not the run: only
-`--ignore_c_function` (on 3.12+) and `--log_sparse` remove hook cost. See
+never happened. Most filters shrink the trace, not the run: on 3.12+ file
+filters and `--ignore_c_function` remove hooks, and `--log_sparse` does
+everywhere. See
 [filter costs](overhead.md#filters-reduce-size-not-overhead).
 
 ## Logging extra data
@@ -119,8 +116,8 @@ These APIs and the extra logging flags can record sensitive values.
   `@log_sparse(dynamic_tracer_check=True)` or
   `@log_only(dynamic_tracer_check=True)` if the tracer is not registered when
   the function is decorated.
-- `@ignore_function` skips a function and calls inside it. It needs a global
-  tracer at call time or an explicit `tracer=`. `@trace_and_save`
+- `@ignore_function` skips a function and calls inside it, in the global
+  tracer or an explicit `tracer=`; with neither, it just runs. `@trace_and_save`
   traces and saves each decorated call separately; it accepts VizTracer kwargs
   and `output_dir`. Don't layer an independent tracer onto an active CLI tracer.
 - For explicit control, `start()`, `stop()`, `save()` and `terminate()` are
@@ -148,12 +145,12 @@ child tracing. When using the Python API, explicitly set
 ## Output and buffer
 
 - Use `-o trace.json` or `-o trace.json.gz`. Do not use HTML output; the CLI
-  rejects it. `--compress input.json -o output.cvf` creates a compact format
+  rejects it. `--compress input.json -o output.xz` makes an xz file
   that the trace processor cannot query; convert back using
-  `--decompress output.cvf -o output.json`.
+  `--decompress output.xz -o output.json`.
 - `--tracer_entries N` sets the circular buffer capacity (default 1,000,000).
-  Memory is allocated as events are written, so a large buffer costs nothing
-  until it fills. On overflow the oldest entries are lost. Check
+  Memory grows with the events written, not with the capacity.
+  On overflow the oldest entries are lost. Check
   `json_metadata.viztracer_overflow`, especially with `--quiet`, which hides
   the warning. Each call takes about 150 bytes of JSON: 2M calls make a
   300 MB trace that loads in seconds, while 10M make one too large to query

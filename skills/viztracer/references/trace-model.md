@@ -172,11 +172,11 @@ time on those tracks are ambiguous; say so in the report.
 ## Multiprocessing
 
 Fork, spawn, forkserver and `subprocess` children are recorded and combined
-into one report, each as its own process (`upid`). Each child's slices are on
-its own thread (a tid that is not the parent's; on Linux the tid equals the child's
-`pid`, on macOS it does not), and the parent's thread names
-are not inherited. Spawn, forkserver and `subprocess` children are named
-`python -c`; that is the interpreter's bootstrap command, not a meaningful name.
+into one report, each as its own process (`upid`) with its own threads (on
+Linux the child's main thread tid equals its `pid`, on macOS it does not), and
+the parent's thread names are not inherited. Spawn and forkserver children
+are named `python -c` (the interpreter's bootstrap command, not a meaningful
+name); a script subprocess is named after its script.
 
 Join through `upid` for processes. Join through `utid` for threads.
 

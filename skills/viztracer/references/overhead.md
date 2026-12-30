@@ -11,8 +11,8 @@ They are orders of magnitude. Calibrate on your machine
 
 - A trace's size and the run's overhead are different numbers.
 - Overhead follows the number of hooked calls, not the number of slices.
-- `--ignore_c_function` and `@log_sparse` remove hooks. The other filters
-  mostly do not.
+- `--ignore_c_function`, file filters (both on 3.12+) and `@log_sparse`
+  remove hooks. The other filters mostly do not.
 - The uninstrumented run is the evidence. The trace says where, not how much.
 
 ## How VizTracer hooks calls
@@ -37,15 +37,15 @@ slower traced on 3.11, but 1.03x on 3.12.
 | Check | When |
 | --- | --- |
 | `max_stack_depth` | call |
-| `include_files` / `exclude_files` (filename prefix) | call |
+| `include_files` / `exclude_files` (file or directory) | call; on 3.12+ a filtered function's later events are disabled |
 | `ignore_frozen`, `log_async` task lookup | call |
 | Push the stack node; `--log_func_args` reprs each argument | call, after the filters |
 | `min_duration` | return, after the call was pushed |
 | `--log_func_retval` repr; event written to the ring buffer | return, recorded calls only |
 
 The ring buffer holds `--tracer_entries` events and overwrites the oldest when
-full. A rejected call still fires its callbacks, and so does every call inside
-it; the rejection only skips the recording.
+full. A call rejected by the other filters still fires its callbacks, and so
+does every call inside it; the rejection only skips the recording.
 
 ## Cost of each option
 
@@ -55,7 +55,7 @@ Costs are per hooked call, record time only. Save time is separate: about
 | Option | What it saves | What it still costs | Measured (3.12; 3.11 where different) |
 | --- | --- | --- | --- |
 | *(default)* | nothing | about 105 ns per call, plus save | 1M `add()` calls: 37 ms plain, 144 ms traced (3.9x), 230 ms save, 193 MB JSON (3.11: 133 ns per call) |
-| `--include_files P`, `--exclude_files P` | slices and save for filtered calls | the hook: about 75 ns per filtered call | library, 407k calls: 406,726 slices to 20,006; 1.27x to 1.14x (3.11: 1.41x to 1.25x) |
+| `--include_files P`, `--exclude_files P` | slices, save and (3.12+) most hooks of filtered functions | the hook on 3.11 | library, 407k calls: 406,693 slices to 20,005; 1.32x to 1.04x (3.11 not re-measured) |
 | `--max_stack_depth N` | slices below depth N | the hook: about 40 ns per deeper call | `fib(27)`, 636k slices to 20; 5.7x to 2.7x |
 | `--ignore_c_function` | C-call hooks (not registered on 3.12+) and their slices | Python calls keep their hook | 3M C calls (`abs/len/min`): 4.1x to 1.06x (3.11: 4.2x to 2.0x) |
 | `--ignore_frozen` | frozen-module slices | a prefix check per call | not measured |
@@ -78,17 +78,17 @@ cost is the repr of the arguments, so it grows with their size, not the call cou
 
 ## Filters reduce size, not overhead
 
-A filter decides what reaches the trace. It does not decide whether the hook
-runs. So a trace can be tiny while the run is slow:
+Most filters decide what reaches the trace, not whether the hook runs, so a
+trace can be tiny while the run is slow. File filters are the exception on
+3.12+: they disable the hooks of filtered functions.
 
 - **Measured.** `overhead_library.py` (20k `Fraction` steps, about 407k hooked
   calls): `--include_files` on the workload file cut the trace by 95%, and the
-  traced run from 1.27x to 1.14x of plain. The hooks on the filtered library
-  calls still cost about half of a recorded call. A 20-slice trace of
+  traced run from 1.32x to 1.04x of plain (3.12). A 20-slice trace of
   `fib(27)` with `--max_stack_depth 5` still ran 2.7x slower than plain (3.5x on 3.11).
 - **The trace cannot count the hooked calls it dropped.** Estimate them from the
   per-call cost and the program's behavior, or record the same input unfiltered.
-- **C calls are not filtered by file.** `len()` in your loop stays in the trace
+- **C calls go with their caller.** `len()` in your loop stays in the trace
   with `--include_files` on your file (`overhead_c_calls.py` kept all 3M slices).
   Use `--ignore_c_function` to drop them.
 - **Time moves to the caller.** A skipped function leaves no slice, so its time
@@ -98,8 +98,8 @@ runs. So a trace can be tiny while the run is slow:
 - **`--min_duration` drops records, not work.** The child's time stays in its
   parent's self time, and every hook is still paid. The `add()` trace kept 3
   slices and still ran 3.1x (3.12).
-- **What does reduce overhead:** `--ignore_c_function` (3.12+), `@log_sparse`
-  on the few functions that matter, or a smaller input.
+- **What does reduce overhead:** `--ignore_c_function` and file filters
+  (3.12+), `@log_sparse` on the few functions that matter, or a smaller input.
 
 ## Measuring overhead
 
@@ -224,8 +224,8 @@ made the trace small: the hooks still ran. Time the plain run and the traced
 run with the same options. Compare the traced run's extra time with
 `recorded_calls` x calibrated cost. If the extra time is much larger, filtered
 calls are a large part of it; record the same input unfiltered to count them.
-Then cut the hooks, not only the trace: `--ignore_c_function`, `@log_sparse`
-on the few functions that matter, or a smaller input.
+Then cut the hooks, not only the trace: `--ignore_c_function` or file filters
+(3.12+), `@log_sparse` on the few functions that matter, or a smaller input.
 
 **Choosing options for a question.** Every option changes what the trace shows, so pick by question:
 
