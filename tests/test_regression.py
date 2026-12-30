@@ -1187,3 +1187,39 @@ class TestFreedTypeName(BaseTmpl):
         # Saving the events releases the type
         gc.collect()
         self.assertIsNone(cls_ref())
+
+    # The type can also be freed, or the tracer stopped, by code that the C
+    # method runs
+    def test_type_name_of_running_method(self):
+        length = 50
+        names = []
+
+        class Other(list):
+            __slots__ = ()
+
+        def sort():
+            classes = [type("T" * length, (list,), {"__slots__": ()})]
+            obj = classes[0]([1])
+
+            def free_type(item):
+                obj.__class__ = Other
+                classes.clear()
+                gc.collect()
+                names.extend(str(i).zfill(length) for i in range(2000))
+                return item
+
+            obj.sort(key=free_type)
+
+        with self.trace() as tracer:
+            sort()
+            Other([1]).sort(key=lambda item: tracer.stop())
+
+        sorts = [
+            (e["ph"], e["name"])
+            for e in tracer.data["traceEvents"]
+            if e["name"].endswith(".sort")
+        ]
+        # sys.setprofile() on 3.11 binds the method, so its type is read when
+        # the method returns
+        first = "Other" if sys.version_info < (3, 12) else "T" * length
+        self.assertEqual(sorts, [("X", f"{first}.sort"), ("B", "Other.sort")])

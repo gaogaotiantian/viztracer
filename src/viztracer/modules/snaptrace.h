@@ -79,8 +79,11 @@ struct FunctionNode {
     struct FunctionNode* prev;
     int64_t ts;
     PyObject* args;
-    // PyCodeObject* for Python function, PyCFunctionObject* for C function
+    // PyCodeObject* for Python function, PyCFunctionObject* or
+    // PyMethodDescrObject* for C function
     PyObject* func;
+    // The type of __self__ if func is a method descriptor, otherwise NULL
+    PyTypeObject* self_type;
 };
 
 struct ThreadInfo {

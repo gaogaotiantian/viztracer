@@ -234,10 +234,12 @@ void
 clear_stack(struct FunctionNode** stack_top) {
     Py_CLEAR((*stack_top)->args);
     Py_CLEAR((*stack_top)->func);
+    Py_CLEAR((*stack_top)->self_type);
     while ((*stack_top)->prev) {
         (*stack_top) = (*stack_top) -> prev;
         Py_CLEAR((*stack_top)->args);
         Py_CLEAR((*stack_top)->func);
+        Py_CLEAR((*stack_top)->self_type);
     }
 }
 
@@ -437,6 +439,7 @@ snaptrace_releasethreadinfo(struct ThreadInfo* info)
         struct FunctionNode* next = node->next;
         Py_XDECREF(node->args);
         Py_XDECREF(node->func);
+        Py_XDECREF(node->self_type);
         PyMem_FREE(node);
         node = next;
     }
@@ -806,8 +809,10 @@ cleanup_ignore:
     return 0;
 }
 
+// self_type is the type of __self__ if func is a method descriptor, otherwise NULL
 static int
-tracer_ccall_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code, PyObject* arg)
+tracer_ccall_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code, PyObject* func,
+                      PyTypeObject* self_type)
 {
     if (!prepare_before_trace(self, 1, info)) {
         goto cleanup_ignore;
@@ -820,7 +825,8 @@ tracer_ccall_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject*
     }
     info->stack_top = info->stack_top->next;
     info->stack_top->ts = get_ts();
-    info->stack_top->func = Py_NewRef(arg);
+    info->stack_top->func = Py_NewRef(func);
+    info->stack_top->self_type = (PyTypeObject*)Py_XNewRef(self_type);
 
     info->curr_stack_depth += 1;
 
@@ -922,10 +928,25 @@ cleanup_ignore:
     return 0;
 }
 
-// Set what the event needs to name the C function
-static inline void
-set_fee_cfunc(struct EventNode* node, PyCFunctionObject* cfunc)
+static inline int
+is_cfunc(PyObject* func)
 {
+    return PyCFunction_Check(func) || Py_IS_TYPE(func, &PyMethodDescr_Type);
+}
+
+// Move what the event needs to name the C function on the stack into the event
+static inline void
+set_fee_cfunc(struct EventNode* node, struct FunctionNode* stack_node)
+{
+    if (Py_IS_TYPE(stack_node->func, &PyMethodDescr_Type)) {
+        node->data.fee.ml_name = ((PyMethodDescrObject*)stack_node->func)->d_method->ml_name;
+        node->data.fee.m_module = NULL;
+        node->data.fee.self_type = stack_node->self_type;
+        stack_node->self_type = NULL;
+        return;
+    }
+
+    PyCFunctionObject* cfunc = (PyCFunctionObject*)stack_node->func;
     node->data.fee.ml_name = cfunc->m_ml->ml_name;
     node->data.fee.m_module = Py_XNewRef(cfunc->m_module);
     // The functions of a module have it as __self__, static methods have none
@@ -950,9 +971,7 @@ tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObjec
         int log_this_entry = self->min_duration == 0 || dur_ts_to_ns(dur) >= self->min_duration;
 
         if (log_this_entry) {
-            PyCFunctionObject* cfunc = (PyCFunctionObject*) stack_top->func;
-
-            if (!PyCFunction_Check(cfunc)) {
+            if (!is_cfunc(stack_top->func)) {
                 set_collecting(self, 0);
                 PyErr_WarnEx(PyExc_RuntimeWarning,
                     "VizTracer: Unexpected function return, tracing is stopped", 1);
@@ -966,7 +985,7 @@ tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObjec
             node->data.fee.dur = dur;
             node->tid = info->tid;
             node->data.fee.type = PyTrace_C_RETURN;
-            set_fee_cfunc(node, cfunc);
+            set_fee_cfunc(node, stack_top);
 
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
                 node->data.fee.asyncio_task = Py_XNewRef(info->curr_task);
@@ -977,6 +996,7 @@ tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObjec
 
         Py_CLEAR(stack_top->args);
         Py_CLEAR(stack_top->func);
+        Py_CLEAR(stack_top->self_type);
     }
 
 
@@ -1030,7 +1050,7 @@ tracer_tracefunc(PyObject* obj, PyFrameObject* frame, int what, PyObject* arg)
             ret = tracer_pycall_callback(self, info, code);
             break;
         case PyTrace_C_CALL:
-            ret = tracer_ccall_callback(self, info, code, arg);
+            ret = tracer_ccall_callback(self, info, code, arg, NULL);
             break;
         case PyTrace_RETURN:
             ret = tracer_pyreturn_callback(self, info, code, arg);
@@ -1108,22 +1128,6 @@ is_traced_cfunc_call(TracerObject* self, PyObject* callable, PyObject* self_arg)
         return func && PyCFunction_Check(func) && PyCFunction_GET_SELF(func) != (PyObject*)self;
     }
     return 0;
-}
-
-// Return a new reference to the C function of a call accepted by is_traced_cfunc_call()
-static inline PyObject*
-get_cfunc_from_callable(PyObject* callable, PyObject* self_arg)
-{
-    if (Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
-        /* For backwards compatibility need to
-         * convert to builtin method */
-        return Py_TYPE(callable)->tp_descr_get(
-            callable, self_arg, (PyObject*)Py_TYPE(self_arg));
-    }
-    if (Py_IS_TYPE(callable, &PyMethod_Type)) {
-        return Py_NewRef(PyMethod_GET_FUNCTION(callable));
-    }
-    return Py_NewRef(callable);
 }
 
 // sys.monitoring calls the callbacks with vectorcall. A PyCFunction would add
@@ -1248,14 +1252,17 @@ _ccall_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObje
         writer_exit(info);
         return ret;
     }
-    PyObject* cfunc = get_cfunc_from_callable(args[2], args[3]);
-    if (!cfunc) {
-        writer_exit(info);
-        return NULL;
+    PyObject* func = args[2];
+    PyTypeObject* self_type = NULL;
+    if (Py_IS_TYPE(func, &PyMethodDescr_Type)) {
+        // The event only needs the names of the method and the type. Binding
+        // the descriptor to args[3] would create an object for every call
+        self_type = Py_TYPE(args[3]);
+    } else if (Py_IS_TYPE(func, &PyMethod_Type)) {
+        func = PyMethod_GET_FUNCTION(func);
     }
-    int ret = tracer_ccall_callback(self, info, code, cfunc);
+    int ret = tracer_ccall_callback(self, info, code, func, self_type);
     writer_exit(info);
-    Py_DECREF(cfunc);
     if (ret != 0) {
         return NULL;
     }
@@ -1267,7 +1274,7 @@ _creturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
 {
     TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
     PyCodeObject* code = (PyCodeObject*)args[0];
-    // The function is taken from the stack, no need to bind a method descriptor
+    // The function is taken from the stack
     if (!is_traced_cfunc_call(self, args[2], args[3])) {
         Py_RETURN_NONE;
     }
@@ -1544,19 +1551,19 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
                     fee_node->data.fee.type = PyTrace_CALL;
                 }
                 fee_node->data.fee.code = (PyCodeObject*)Py_NewRef(code);
-            } else if (PyCFunction_Check(func_node->func)) {
-                PyCFunctionObject* cfunc = (PyCFunctionObject*) func_node->func;
+            } else if (is_cfunc(func_node->func)) {
                 if (flush_as_finish) {
                     fee_node->data.fee.type = PyTrace_C_RETURN;
                 } else {
                     fee_node->data.fee.type = PyTrace_C_CALL;
                 }
-                set_fee_cfunc(fee_node, cfunc);
+                set_fee_cfunc(fee_node, func_node);
             }
 
             // Clean up the node
             Py_CLEAR(func_node->args);
             Py_CLEAR(func_node->func);
+            Py_CLEAR(func_node->self_type);
 
             func_node = func_node->prev;
             info->curr_stack_depth -= 1;
