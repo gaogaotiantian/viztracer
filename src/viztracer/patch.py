@@ -461,9 +461,10 @@ class HookManager:
                     # issues ResourceWarnings, which can deadlock in a forked child
                     # on Python 3.14.0-3.14.8 and 3.15.0 (gh-158973)
                     proc.returncode = 0
-                    if proc.stdout is not None:
-                        with contextlib.suppress(OSError):
-                            proc.stdout.close()
+                    for pipe in (proc.stdout, proc.stderr):
+                        if pipe is not None:
+                            with contextlib.suppress(OSError):
+                                pipe.close()
                     tracer.report_server_process = None
                 # SIGTERM is still blocked. Its handler saves the buffer, which
                 # must not have the parent's events by then
