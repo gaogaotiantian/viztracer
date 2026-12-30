@@ -1,4 +1,4 @@
-# Timeline questions in Perfetto SQL
+# SQL recipes: timeline, paths, concurrency, hot spots
 
 Run a block with `vizquery query --format csv --no-agent -f - trace.json`
 (stdin), with the names replaced by exact names from the trace. `ts`/`dur`
@@ -164,3 +164,121 @@ For asyncio, record with `--log_async`: a synchronous call (a `time.sleep`)
 in one task overlapping another task's start-to-resume interval supports a
 blocked loop. Task tracks use synthetic tids, split at awaits, and are not OS
 threads; confirm with instrumentation and a repeat run.
+
+## Hot spots
+
+Blocks name the function `tiny`, `batch`, `crunch` or `fib`; replace the
+literal. The scripts already rank self time, total time and call counts.
+Duration spread of one function (one slow outlier vs many small calls),
+direct callers, and what a function spends its time in:
+
+```sql
+SELECT CAST(ROUND(LOG10(MAX(dur, 1))) AS INT) AS ten_to_the_ns, COUNT(*) AS calls
+FROM slice
+WHERE name GLOB 'tiny (*' AND dur >= 0
+GROUP BY ten_to_the_ns
+ORDER BY ten_to_the_ns;
+```
+
+```sql
+SELECT p.name AS caller, COUNT(*) AS calls
+FROM slice s
+JOIN slice p ON p.id = s.parent_id
+WHERE s.name GLOB 'tiny (*'
+GROUP BY p.name
+ORDER BY calls DESC
+LIMIT 20;
+```
+
+```sql
+SELECT c.name AS callee, COUNT(*) AS calls, ROUND(SUM(c.dur) / 1e6, 3) AS total_ms
+FROM slice s
+JOIN slice c ON c.parent_id = s.id
+WHERE s.name GLOB 'batch (*' AND s.dur >= 0
+GROUP BY c.name
+ORDER BY total_ms DESC
+LIMIT 20;
+```
+
+Slowest calls with their thread and process (a few calls, or all of them?):
+
+```sql
+SELECT s.id, s.ts, ROUND(s.dur / 1e6, 3) AS dur_ms, s.depth,
+       p.pid, th.name AS thread_name
+FROM slice s
+JOIN thread_track tt ON tt.id = s.track_id
+JOIN thread th ON th.utid = tt.utid
+JOIN process p ON p.upid = th.upid
+WHERE s.name GLOB 'batch (*' AND s.dur >= 0
+ORDER BY s.dur DESC
+LIMIT 10;
+```
+
+Recursion depth (above 1: recursive), and top-level calls over 10 ms, which
+under `--log_async` show a blocked event loop as one long task slice:
+
+```sql
+SELECT s.name, MAX(same_name_depth) AS max_recursion
+FROM (
+  SELECT s.id, s.name,
+         1 + (SELECT COUNT(*) FROM ancestor_slice(s.id) a WHERE a.name = s.name)
+           AS same_name_depth
+  FROM slice s
+  WHERE s.category = 'FEE' AND s.name GLOB 'fib (*'
+) AS s
+GROUP BY s.name;
+```
+
+```sql
+SELECT th.name AS thread_name, s.name, ROUND(s.dur / 1e6, 3) AS dur_ms, s.ts
+FROM slice s
+JOIN thread_track tt ON tt.id = s.track_id
+JOIN thread th ON th.utid = tt.utid
+WHERE s.depth = 0 AND s.dur > 10000000
+ORDER BY s.dur DESC
+LIMIT 20;
+```
+
+Counter ranges, GC per generation (`--log_gc`; GC spans count as their own
+self time, not the trigger's), and self time per process:
+
+```sql
+SELECT ct.name, COUNT(*) AS samples, MIN(c.value) AS min_value, MAX(c.value) AS max_value
+FROM counter c
+JOIN counter_track ct ON ct.id = c.track_id
+GROUP BY ct.name
+ORDER BY ct.name;
+```
+
+```sql
+SELECT EXTRACT_ARG(arg_set_id, 'args.generation') AS generation,
+       COUNT(*) AS collections,
+       ROUND(SUM(dur) / 1e6, 3) AS total_ms,
+       ROUND(MAX(dur) / 1e6, 3) AS max_ms
+FROM slice
+WHERE category = 'GC'
+GROUP BY generation
+ORDER BY generation;
+```
+
+```sql
+WITH child AS (
+  SELECT parent_id, SUM(dur) AS child_ns, SUM(dur < 0) AS open_children
+  FROM slice WHERE parent_id IS NOT NULL GROUP BY parent_id
+),
+self_time AS (
+  SELECT s.id, s.dur - COALESCE(c.child_ns, 0) AS self_ns
+  FROM slice s LEFT JOIN child c ON c.parent_id = s.id
+  WHERE s.category IN ('FEE', 'GC') AND s.dur >= 0 AND COALESCE(c.open_children, 0) = 0
+)
+SELECT p.pid, p.name AS process_name,
+       COUNT(*) AS calls,
+       ROUND(SUM(st.self_ns) / 1e6, 3) AS self_ms
+FROM self_time st
+JOIN slice s ON s.id = st.id
+JOIN thread_track tt ON tt.id = s.track_id
+JOIN thread th ON th.utid = tt.utid
+JOIN process p ON p.upid = th.upid
+GROUP BY p.upid
+ORDER BY self_ms DESC;
+```

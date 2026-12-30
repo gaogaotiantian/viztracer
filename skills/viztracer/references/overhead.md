@@ -1,27 +1,13 @@
 # Overhead: what tracing costs, and why a small trace can still be slow
 
-Every hooked call costs time whether or not it is recorded, and most options
-that shrink a trace don't remove that cost. Overhead follows hooked calls, not
-slices; the uninstrumented run is the evidence for speed, the trace says where.
-
-Numbers below: one 32-vCPU Xeon Linux box, CPython 3.12.12 and 3.11.18, median
-of 5 runs, record time apart from save time. They are orders of magnitude;
-calibrate on your machine ([measuring overhead](#measuring-overhead)).
-
-## How calls are hooked
-
-On 3.12+ VizTracer uses `sys.monitoring`: a Python call fires start and return
-callbacks (plus `CALL` at the call site), a C call fires `CALL` and
-`C_RETURN`. `--ignore_c_function` unregisters `CALL`, so it also makes Python
-calls about 8 ns cheaper. On 3.11 one profile function gets every call and
-return, C calls included even with `--ignore_c_function`; code with no calls
-at all ran 1.7x slower traced on 3.11, 1.03x on 3.12.
-
-`max_stack_depth`, file filters, `ignore_frozen` and the `--log_async` task
-lookup run at each call; `--log_func_args` reprs arguments after the filters;
-`min_duration` and `--log_func_retval` run at return. On 3.12+ file filters
-disable a filtered function's events; a call rejected by the other filters
-still fires its callbacks, and so does every call inside it.
+Overhead follows hooked calls, not slices: most options that shrink a trace
+don't remove the hook. The uninstrumented run is the evidence for speed.
+Numbers: one 32-vCPU Xeon Linux box, CPython 3.12.12 and 3.11.18, median of
+5 runs, record time apart from save. On 3.12+ (`sys.monitoring`)
+`--ignore_c_function` unregisters the C-call hook and file filters disable a
+filtered function's events; the other filters still fire every callback of a
+rejected call and its callees. 3.11 (one profile function) gets every event:
+code with no calls at all ran 1.7x slower traced there, 1.03x on 3.12.
 
 ## Cost of each option
 
@@ -53,42 +39,31 @@ with `--log_func_args`, on large arguments (the repr grows with their size).
 
 ## Most filters reduce size, not overhead
 
-- A tiny trace can come from a slow run. File filters are the exception on
-  3.12+ (the library run went from 1.32x to 1.04x), but a 20-slice
-  `--max_stack_depth 5` trace of `fib(27)` still ran 2.7x (3.5x on 3.11).
-  The trace can't count the hooked calls it dropped; record the same input
-  unfiltered to count them.
+- A 20-slice `--max_stack_depth 5` trace of `fib(27)` still ran 2.7x; the
+  trace can't count the hooked calls it dropped (record unfiltered to count).
+  `--min_duration` drops records, not work.
 - C calls go with their caller: `len()` in your loop stays with
-  `--include_files` on your file. Use `--ignore_c_function`.
-- Time moves to the caller: a skipped function's time becomes self time of the
-  nearest recorded caller, so with `--include_files` on your code your
-  functions' self time includes the library they call. That changes the
-  ranking; it is not overhead.
-- `--min_duration` drops records, not work: every hook is still paid.
+  `--include_files` on your file.
+- A skipped function's time becomes self time of the nearest recorded caller:
+  with `--include_files` on your code, your functions' self time includes the
+  library they call. That changes the ranking; it is not overhead.
 - What reduces overhead: `--ignore_c_function` and file filters (3.12+),
   `@log_sparse` on the few functions that matter, or a smaller input.
 
 ## Measuring overhead
 
-1. Time the uninstrumented run: same command and input, 5 or more runs,
-   median and range.
-2. After `overview.sql` says the trace is healthy, run
-   `python $SKILL/scripts/overhead.py trace.json [ns_per_call]` with the same
-   Python as the traced run. It calibrates the per-call cost on this machine
-   (unless given), then prints recorded calls x cost against the trace span,
-   and per function the share of its traced self time that cost explains. If the
-   estimate is a large share of the plain run, the traced numbers are mostly
-   overhead; a function above about 50% ranks mostly on tracing cost (a
-   recursive `fib(27)` gives about 83%: 85 ms traced self time, 15 ms plain).
-3. Confirm without VizTracer in the loop: time the suspect alone, with and
-   without the change.
+Time the uninstrumented run (same command and input, 5+ runs), then on a
+healthy trace run
+`python $SKILL/scripts/overhead.py trace.json [ns_per_call]` with the
+Python of the traced run. It calibrates the per-call cost here (unless
+given) and prints recorded calls x cost against the trace span, and per
+function the share of its self time that cost explains: above about 50% the
+rank is mostly tracing (recursive `fib(27)`: 83%, 85 ms traced self time vs
+15 ms plain). It assumes one cost per recorded call; save, I/O, noise and
+filtered calls are outside it. Confirm a suspect untraced, with and without
+the change.
 
-The estimate assumes one constant cost per recorded call; save time, the
-program's own I/O, noise and filtered calls are outside it.
-
-## Decision guide
-
-**Choosing options for a question.** Every option changes what the trace shows:
+## Options by question
 
 | Question | Options | Distortion to read for |
 | --- | --- | --- |
@@ -98,7 +73,6 @@ program's own I/O, noise and filtered calls are outside it.
 | Where does the library spend time? | Default, `--exclude_files` for noisy parts | Hooks inflate the small calls; confirm with the plain run |
 | How much does a fix save? | Uninstrumented timing, same options and input | Trace diffs overstate gains that remove calls |
 
-**Before and after** ([compare](../workflows.md#compare)): same options on both
-sides, uninstrumented timing first. A change that removes hooked calls
-shrinks the traced run more than the plain one; compare the estimate on both
-sides.
+Before and after: same options on both sides, untraced timing first; a
+change that removes hooked calls shrinks the traced run more than the plain
+one.

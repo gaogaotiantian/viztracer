@@ -16,8 +16,9 @@ If the code or one quick check (a timer, a print, a test) answers with
 confidence, do that and stop. [Workflows](workflows.md): confirm a
 theory, debug, profile, record elsewhere and analyze here, compare a fix.
 
-No `vizquery`: `pip install -U "viztracer>=2.0.0"` or `uvx --from
-"viztracer>=2.0.0" vizquery ...`.
+No `vizquery`: `pip install "viztracer>=2.0.0"` or `uvx --from
+"viztracer>=2.0.0" vizquery ...`. If the trace processor won't download, say
+so; don't guess.
 
 A trace link (`/s/<token>` or `/t/<id>`, any host): `vizcloud download <link>
 -o trace.json.gz`, not curl (another host: set `VIZTRACER_URL`).
@@ -73,7 +74,7 @@ warm session ([querying.md](references/querying.md)), killed after.
 - Nested and recursive calls overlap: sum outermost calls only. Coroutines and
   generators get a slice per resume (slices ≠ calls).
 - Source of traced files: `python3 $SKILL/scripts/source.py trace.json [file [first-last]]`.
-- [sql-cookbook.md](references/sql-cookbook.md), [timeline.md](references/timeline.md) (order, concurrency).
+- More SQL: [timeline.md](references/timeline.md).
 
 ## Golden rules
 

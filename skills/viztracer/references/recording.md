@@ -97,12 +97,6 @@ current call.
 - `--magic_comment` enables comments such as
   `# !viztracer: log_instant("checkpoint")`; only on source you control.
 
-## Concurrency
-
-Threads get their own tracks; `--log_async` gives asyncio tasks theirs. The
-CLI traces and merges child processes (`--ignore_multiprocess` stops it); the
-API needs `ignore_multiprocess=False`. See [timeline](timeline.md).
-
 ## Output and buffer
 
 - `-o trace.json` or `.json.gz`; HTML is rejected. `--compress in.json -o
@@ -114,6 +108,7 @@ API needs `ignore_multiprocess=False`. See [timeline](timeline.md).
   the warning. About 150 bytes of JSON per call: 2M calls is 300 MB and loads
   in seconds, 10M is too large to query comfortably; past 2-3M, narrow the
   trace instead.
+- The CLI traces and merges child processes; `--ignore_multiprocess` stops it.
 - `--pid_suffix`, `--output_dir DIR`, `--unique_output_file` (`-u`, not with
   `-o`).
 - `--combine a.json b.json -o merged.json` merges captures on one clock;

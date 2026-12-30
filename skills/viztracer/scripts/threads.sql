@@ -1,5 +1,5 @@
 -- Threads and processes that recorded slices. Join on utid/upid, not tid:
--- async tasks get fake tids (see references/trace-model.md).
+-- async tasks get fake tids (see references/querying.md).
 -- utid 0 / upid 0 are Perfetto placeholders.
 SELECT p.upid,
        p.pid,
