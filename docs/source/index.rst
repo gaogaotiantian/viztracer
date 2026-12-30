@@ -32,6 +32,7 @@ Looking for an option or a method? See :doc:`cli` and :doc:`viztracer`.
    vizcloud
    global_tracer
    limitations
+   migration
 
 .. toctree::
    :maxdepth: 1
