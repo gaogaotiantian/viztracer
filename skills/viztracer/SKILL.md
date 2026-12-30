@@ -2,7 +2,7 @@
 name: viztracer
 description: "How to use VizTracer: record a Python run (its function calls on every thread, process and asyncio task, on one clock) into a trace file, then query it with SQL (vizquery, Perfetto). Trace a whole program, or only the region around a theory to confirm it cheaply. The trace is a portable file: record on another machine, in CI or at the user's site and analyze it here, or keep before/after traces to show a run or prove a fix. Read this before running viztracer or vizquery. Use it when a Python performance or behavior question can't be settled quickly and confidently from the code or one quick check: an unclear cause, which path led to a call, error or wrong result, what threads, processes or asyncio tasks were doing and who waited on whom, hangs, an issue that only reproduces elsewhere, or a run that must be shown to someone. Not for native-only profiling or memory leaks."
 license: Apache-2.0
-compatibility: "Python 3.11+, viztracer >= 2.0.0 (with vizquery). The first query downloads the Perfetto trace processor (network, curl; Linux x86_64 needs glibc 2.34+)."
+compatibility: "Python 3.11+, viztracer >= 2.0.0 (with vizquery). The first query downloads Perfetto's trace processor (network; Linux x86_64 needs glibc 2.34+)."
 metadata:
   perfetto-skill-commit: "c08bce1177386ac10290c1715df522d2528f3000"
 ---
@@ -17,8 +17,10 @@ confidence, do that and stop. [Workflows](workflows.md): confirm a
 theory, debug, profile, record elsewhere and analyze here, compare a fix.
 
 No `vizquery`: `pip install -U "viztracer>=2.0.0"` or `uvx --from
-"viztracer>=2.0.0" vizquery ...`. If the trace processor won't download, say
-so; don't guess numbers.
+"viztracer>=2.0.0" vizquery ...`.
+
+A trace link (`/s/<token>` or `/t/<id>`, any host): `vizcloud download <link>
+-o trace.json.gz`, not curl (another host: set `VIZTRACER_URL`).
 
 ## Record
 
@@ -52,7 +54,7 @@ By question:
 | over ~1M calls | a region, or `--tracer_entries N` (a full buffer drops the oldest) |
 | less noise | `--max_stack_depth N`, `--ignore_c_function`, `--min_duration 1ms` |
 
-All options: [recording.md](references/recording.md); costs: [overhead.md](references/overhead.md).
+Options: [recording.md](references/recording.md); costs: [overhead.md](references/overhead.md).
 
 ## Query
 
@@ -61,10 +63,9 @@ vizquery query --format csv --no-agent -f "$SKILL/scripts/overview.sql" trace.js
 vizquery query --format csv --no-agent trace.json "SELECT ..."  # SQL after the trace
 ```
 
-`$SKILL` is this directory. `overview.sql` first (overflow drops the
-earliest calls), then `top_self_time`, `top_total_time`,
-`call_counts`, `threads`, `timeline_*`. Several queries: a warm session
-([querying.md](references/querying.md)), killed after.
+`$SKILL` is this directory. `overview.sql` first, then `top_self_time`,
+`top_total_time`, `call_counts`, `threads`, `timeline_*`. Several queries: a
+warm session ([querying.md](references/querying.md)), killed after.
 
 - A call is a `slice`, `category = 'FEE'`, named `qualname (file:line)`
   (`GLOB 'name (*'`); `ts`, `dur` in ns; leave `dur = -1` (open) out of
@@ -91,6 +92,5 @@ earliest calls), then `top_self_time`, `top_total_time`,
 
 Trace numbers with their queries, theories apart from facts: command,
 options, trace health; for speed the untraced baseline and the
-[overhead estimate](references/overhead.md#measuring-overhead); each
-hypothesis confirmed, refuted or unknown; supported next steps; what's
-unverified; the trace path.
+`scripts/overhead.py` estimate; each hypothesis confirmed, refuted or unknown;
+supported next steps; what's unverified; the trace path.
