@@ -88,14 +88,17 @@ class ReportServer:
         if verbose == 0:
             args.append("--quiet")
 
+        # Read after the server exits. Unlike a pipe, a file can't fill up and block it
+        stderr = tempfile.TemporaryFile(buffering=0)
         proc = subprocess.Popen(
             args,
             bufsize=0,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=stderr,
             start_new_session=sys.platform != "win32",
         )
+        proc.stderr = stderr
         assert proc.stdout is not None
         try:
             line = proc.stdout.readline().strip()

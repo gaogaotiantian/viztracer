@@ -496,14 +496,14 @@ class VizTracer(Tracer):
             return
         self.report_server_process.terminate()
         self.report_server_process.wait()
-        for pipe in (
+        for file in (
             self.report_server_process.stdout,
             self.report_server_process.stderr,
         ):
-            if pipe is not None:
-                # The traced program may have closed our end of the pipe
+            if file is not None:
+                # The traced program may have closed it
                 with contextlib.suppress(OSError):
-                    pipe.close()
+                    file.close()
         self.report_server_process = None
         self.report_endpoint = None
 
@@ -897,6 +897,7 @@ class VizTracer(Tracer):
             # The server warns about lost data on stderr
             if self.report_server_process.stderr is not None:
                 with contextlib.suppress(OSError):
+                    self.report_server_process.stderr.seek(0)
                     warning = self.report_server_process.stderr.read()
                     safe_print(
                         warning.decode(errors="replace"), end="", file=sys.stderr
