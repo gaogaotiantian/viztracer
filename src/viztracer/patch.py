@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import multiprocessing.spawn
 import multiprocessing.util
@@ -455,7 +456,14 @@ class HookManager:
             return
         try:
             if (tracer := self.multiprocess_tracer) is not None:
-                if tracer.report_server_process is not None:
+                if (proc := tracer.report_server_process) is not None:
+                    # It's the parent's child, not ours. Without this, dropping it
+                    # issues ResourceWarnings, which can deadlock in a forked child
+                    # before Python 3.14.9 (gh-158973)
+                    proc.returncode = 0
+                    if proc.stdout is not None:
+                        with contextlib.suppress(OSError):
+                            proc.stdout.close()
                     tracer.report_server_process = None
                 # SIGTERM is still blocked. Its handler saves the buffer, which
                 # must not have the parent's events by then

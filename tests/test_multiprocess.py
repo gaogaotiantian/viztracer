@@ -1122,6 +1122,28 @@ class TestMultiprocessing(CmdlineTmpl):
         )
 
     @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_os_fork_no_resource_warning(self):
+        # A warning in the child can deadlock if another thread was issuing one
+        script = textwrap.dedent("""
+            import os
+            import warnings
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                pid = os.fork()
+            if pid == 0:
+                os._exit(len(caught))
+            _, status = os.waitpid(pid, 0)
+            assert status == 0
+        """)
+
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+        )
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
     def test_multiprocessing_terminate_after_start(self):
         script = textwrap.dedent("""
             import multiprocessing
