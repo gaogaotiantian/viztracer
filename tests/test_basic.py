@@ -2,7 +2,9 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import builtins
+import contextlib
 import gzip
+import io
 import json
 import multiprocessing
 import os
@@ -223,6 +225,30 @@ class TestVizTracerBasic(BaseTmpl):
             self.assertFileExists(path)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_save_twice(self):
+        # Saving again without new events keeps the good report
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "result.json")
+            with VizTracer(output_file=path, verbose=0) as tracer:
+                fib(5)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                tracer.save()
+                tracer.start()
+                tracer.stop()
+                tracer.save(os.path.join(tmpdir, "other.json"))
+            self.assertEqual(stderr.getvalue().count("nothing was recorded"), 2)
+            self.assertEqual(os.listdir(tmpdir), ["result.json"])
+            with open(path) as f:
+                self.assertEventNumber(json.load(f), 15)
+
+            # Tracing again makes it save again
+            tracer.start()
+            fib(6)
+            tracer.save()
+            with open(path) as f:
+                self.assertEventNumber(json.load(f), 25)
 
     def test_save_while_enabled(self):
         # save() stops the tracer

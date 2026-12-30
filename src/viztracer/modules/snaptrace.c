@@ -1854,6 +1854,15 @@ clear_buffer(TracerObject* self)
 }
 
 static PyObject*
+tracer_has_events(TracerObject* self, PyObject* Py_UNUSED(unused))
+{
+    if (check_stopped(self) < 0) {
+        return NULL;
+    }
+    return PyBool_FromLong(self->buffer_tail_idx != self->buffer_head_idx);
+}
+
+static PyObject*
 tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
     if (check_stopped(self) < 0) {
@@ -2264,6 +2273,7 @@ static PyMethodDef Tracer_methods[] = {
     {"_claim", (PyCFunction)tracer_claim, METH_NOARGS, "make the tracer the active one"},
     {"stop", (PyCFunction)tracer_stop, METH_O, "stop profiling"},
     {"dump", (PyCFunction)tracer_dump, METH_VARARGS|METH_KEYWORDS, "dump buffer to a binary writable object"},
+    {"_has_events", (PyCFunction)tracer_has_events, METH_NOARGS, "whether the buffer has events"},
     {"clear", (PyCFunction)tracer_clear, METH_NOARGS, "clear buffer"},
     {"_clear_after_fork", (PyCFunction)tracer_clear_after_fork, METH_NOARGS, "clear the buffer inherited from the parent process"},
     {"_control_enter", (PyCFunction)tracer_control_enter, METH_NOARGS, "enter a method that controls the tracer"},

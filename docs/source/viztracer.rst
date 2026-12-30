@@ -140,7 +140,8 @@ VizTracer
     .. py:method:: save(output_file=None, file_info=None)
 
         Stop tracing if needed and write the trace to ``output_file``, or to the ``output_file`` of the tracer.
-        The buffer is empty after saving.
+        The buffer is empty after saving. If nothing was recorded since the last save, it prints a warning and
+        doesn't write the file.
 
         :param str output_file: a path ending with ``.json`` or ``.gz``. Missing directories are created
         :param bool file_info: override the ``file_info`` of the tracer

@@ -214,6 +214,8 @@ class VizTracer(Tracer):
         # start() was called without a matching stop(), the tracer itself is
         # only enabled outside of log_sparse
         self._started = False
+        # save() wrote a report already
+        self._saved = False
         self.tracer_entries = tracer_entries
         self.data: dict[str, Any] = {}
         self.total_entries = 0
@@ -744,6 +746,14 @@ class VizTracer(Tracer):
         # The buffer can only be read after the tracer stops
         self.stop()
         check_report_name(output_file)
+        if self._saved and not self._has_events():
+            # Don't replace a good report with an empty one
+            safe_print(
+                "viztracer: nothing was recorded since the last save, "
+                f"{output_file} is not written",
+                file=sys.stderr,
+            )
+            return
         if file_info is None:
             file_info = self.file_info
         if verbose is None:
@@ -768,6 +778,7 @@ class VizTracer(Tracer):
             return EventWriter.load_torch(path, self.torch_base_times)
 
     def _write_events(self, writer: EventWriter) -> None:
+        self._saved = True
         if self.log_torch and self.torch_profile is not None:
             writer.add_events(self._read_torch_trace(), {})
 
