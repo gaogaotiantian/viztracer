@@ -459,7 +459,7 @@ class HookManager:
                 if (proc := tracer.report_server_process) is not None:
                     # It's the parent's child, not ours. Without this, dropping it
                     # issues ResourceWarnings, which can deadlock in a forked child
-                    # before Python 3.14.9 (gh-158973)
+                    # on Python 3.14.0-3.14.8 and 3.15.0 (gh-158973)
                     proc.returncode = 0
                     if proc.stdout is not None:
                         with contextlib.suppress(OSError):
