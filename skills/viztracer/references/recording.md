@@ -1,9 +1,7 @@
 # Recording and options catalog
 
-## Start here
-
-Reproduce the real workload, inputs, environment and arguments. Start with JSON
-and defaults; add options when you need less noise or more detail.
+Reproduce the real workload, inputs, environment and arguments. Start with
+defaults and add options for the question ([costs](overhead.md#cost-of-each-option)).
 
 ```sh
 viztracer -o trace.json -- script.py -n 5000
@@ -11,84 +9,63 @@ viztracer -o trace.json -m pytest -- tests/test_x.py
 viztracer -o trace.json -c "import mypkg; mypkg.main()"
 ```
 
-Translate `python script.py ...` by dropping `python`. Put `--` before the
-script and its arguments, or after the module name and before its arguments.
-Otherwise VizTracer can consume the target's flags (including `-o`). Flags take no value
-(`--log_gc`, not `--log_gc=true`), and `--quiet` has no short form.
-
-First choices: `--ignore_c_function`, `--max_stack_depth N`,
-`--log_func_args`, and `--log_async`. Choose them for the question, not by
-default. Check trace health after recording. For costs and
-measurement see [overhead](overhead.md#cost-of-each-option); for using these
-events to understand behavior see [debugging](../workflows.md#debug).
+Put `--` before the script, or after the module name: otherwise VizTracer can
+consume the target's flags (including `-o`), and list options consume words
+until the next option. Flags take no value (`--log_gc`, not
+`--log_gc=true`); `--quiet` has no short form.
 
 ## Filtering what is traced
 
-| Option | Effect and when to use |
+| Option | Effect |
 | --- | --- |
 | `--include_files PATH ...` | Record only the functions in the named files/directories, wherever they are called from: worker threads, asyncio tasks, pytest and library callbacks included. A C function goes with its caller. |
 | `--exclude_files PATH ...` | Skip the functions in the named files/directories; what they call is still recorded if its own file passes. Cannot be combined with include. |
-| `--max_stack_depth N` | Keep only the top N stack levels from tracing start; use to limit deep call trees. The entry module consumes a level. |
-| `--ignore_c_function` | Drop C/builtin calls (e.g. `builtins.len`); their time remains in the parent. |
+| `--max_stack_depth N` | Keep the top N stack levels from tracing start; the entry module takes a level. |
+| `--ignore_c_function` | Drop C/builtin calls (`builtins.len`); their time stays in the parent. |
 | `--ignore_frozen` | Drop frozen functions such as import machinery. |
-| `--min_duration 10ms` | Drop short function events. Units include `us` and `ms`; a bare number is microseconds. Parent durations remain inclusive, so filtered children inflate apparent self time. |
-| `--log_sparse` | Record individual calls decorated with `@log_sparse`; see selection below. |
-| `--log_only` | Record calls inside `@log_only` functions; see selection below. |
+| `--min_duration 10ms` | Drop short calls (`us`, `ms`; a bare number is µs). Parents stay inclusive, so dropped children inflate self time. |
+| `--log_sparse` | Record only calls decorated with `@log_sparse` (below). |
+| `--log_only` | Record only calls inside `@log_only` functions (below). |
 
-Example with two paths: `viztracer --include_files pkg/ app.py -- app.py`.
-List options consume words until the next option or `--`; always use the
-separator. Filters affect evidence: a missing slice does not mean the call
-never happened. Most filters shrink the trace, not the run: on 3.12+ file
-filters and `--ignore_c_function` remove hooks, and `--log_sparse` does
-everywhere. See
-[filter costs](overhead.md#filters-reduce-size-not-overhead).
+A missing slice under a filter doesn't mean the call never happened. Most
+filters shrink the trace, not the run: on 3.12+ file filters and
+`--ignore_c_function` remove hooks, `--log_sparse` does everywhere
+([why](overhead.md#most-filters-reduce-size-not-overhead)).
 
 ## Logging extra data
 
-These settings can expose secrets and application data in the trace; store and
-share it accordingly. `--log_func_args` logs the `self` of `os.environ` lookups
-as the whole environment, values included, and asyncio makes such lookups.
-Limit the scope and collect only what is needed.
+Logged values can hold secrets: `--log_func_args` logs the `self` of
+`os.environ` lookups as the whole environment (asyncio makes such lookups).
 
-| Option | Effect and use |
+| Option | Effect |
 | --- | --- |
-| `--log_func_args` | Python call arguments as repr strings in `args.func_args.<name>`. |
-| `--log_func_retval` | Return repr in `args.return_value`; an exception exit has no return value. |
-| `--log_func_with_objprint` | Use objprint formatting for the above instead of repr; requires objprint. |
-| `--log_var REGEX ...` | Log matching assignments as instant events with repr values. |
-| `--log_number REGEX ...` | Log matching numeric assignments as counters; non-numeric values become instants. |
-| `--log_attr REGEX ...` | Log matching attribute writes as instants. |
-| `--log_func_entry REGEX ...` | Add an instant at entry to matching functions. |
-| `--log_func_exec REGEX ...` | Put matching functions' assignment steps in `args.exec_steps`. |
-| `--log_exception` | Add an instant for each `raise` statement in the traced Python source (script, `-m`, `-c` and imported modules), caught or not. Exceptions raised inside C code, such as `int('x')`, are not logged. |
-| `--log_print` | Replace `print` and log its output as instants while tracing; this changes normal print behavior. |
-| `--log_gc` | Record each cyclic garbage collection as a `garbage collection` span, with its generation and counts, inside the call that triggered it. |
-| `--log_audit REGEX ...` | Log matching Python audit events as instants. With no regex it logs all audit events. |
-| `--log_exit` | Include exit-hook code such as `atexit` handlers. |
+| `--log_func_args` | Call arguments as repr strings in `args.func_args.<name>`. |
+| `--log_func_retval` | Return repr in `args.return_value`; an exception exit has none. |
+| `--log_func_with_objprint` | objprint formatting for the above (needs objprint). |
+| `--log_var REGEX ...` | Matching assignments as instants with repr values. |
+| `--log_number REGEX ...` | Matching numeric assignments as counters. |
+| `--log_attr REGEX ...` | Matching attribute writes as instants. |
+| `--log_func_entry REGEX ...` | An instant at entry to matching functions. |
+| `--log_func_exec REGEX ...` | Matching functions' assignment steps in `args.exec_steps`. |
+| `--log_exception` | An instant per Python `raise` in traced source, caught or not; not exceptions raised in C (`int('x')`). |
+| `--log_print` | Replaces `print` and logs its output as instants. |
+| `--log_gc` | Each garbage collection as a `garbage collection` span (generation, counts) inside the call that triggered it. |
+| `--log_audit REGEX ...` | Matching audit events as instants; no regex logs all. |
+| `--log_exit` | Include exit hooks such as `atexit` handlers. |
 
-For example, `viztracer --log_var 'request_id' 'status' -- script.py`.
-Quote regexes to prevent shell expansion. Variable, attribute, function-entry,
-function-execution and exception logging instruments Python source; it is not a
-general native-code probe. See [option costs](overhead.md#cost-of-each-option).
+Quote regexes: `viztracer --log_var 'request_id' 'status' -- script.py`. The
+variable, attribute, entry, exec and exception options instrument Python
+source, not native code.
 
-## Selecting code and adding events in Python
-
-Without the CLI, wrap a region in the public API (the context manager saves):
+## The Python API
 
 ```python
-from viztracer import VizTracer
+from viztracer import VizTracer, get_tracer
 
 with VizTracer(output_file="trace.json", tracer_entries=2_000_000):
     run_the_slow_part()
-```
 
-Do not start another tracer inside a CLI-traced process. Use `get_tracer()`
-instead; it can return `None` when no global tracer is registered.
-
-```python
-from viztracer import get_tracer
-
-tracer = get_tracer()
+tracer = get_tracer()  # inside a CLI-traced process; None without one
 if tracer is not None:
     with tracer.log_event("load-config"):
         load_config()
@@ -96,109 +73,79 @@ if tracer is not None:
     tracer.log_var("queue-size", queue_size)
 ```
 
-A tracer started mid-run with `start()` (or the context manager) also records
-threads that are already running on Python 3.12+; on 3.11 it records only the
-calling thread and threads started later.
+Don't start another tracer inside a CLI-traced process; use `get_tracer()`.
+A tracer started mid-run records threads already running on 3.12+; on 3.11
+only the calling thread and later ones. `log_instant` scopes: thread (`t`),
+process (`p`), global (`g`); `log_var` records numbers as counters, other
+values as instants; `tracer.add_func_args("key", value)` adds a field to the
+current call.
 
-`log_event` adds a named duration; `log_instant` adds an instant with optional
-arguments and thread (`t`), process (`p`), or global (`g`) scope. `log_var`
-records numbers as counters and other values as instants (using objprint).
-`tracer.add_func_args("key", value)` adds a field to the current function event.
-These APIs and the extra logging flags can record sensitive values.
-
-- `@log_sparse` with sparse mode records only the decorated function call, not
-  its descendants. Explicitly logged events can still appear. `@log_only`
-  with only mode records the function and its
-  descendants; `@log_only(depth=N)` limits levels, with the function at level
-  1. Each thread traces only calls within its own decorated functions. Only
-  mode cannot decorate generator or async functions. The two modes are mutually
-  exclusive. With an inline context manager, use
-  `@log_sparse(dynamic_tracer_check=True)` or
-  `@log_only(dynamic_tracer_check=True)` if the tracer is not registered when
-  the function is decorated.
-- `@ignore_function` skips a function and calls inside it, in the global
-  tracer or an explicit `tracer=`; with neither, it just runs. `@trace_and_save`
-  traces and saves each decorated call separately; it accepts VizTracer kwargs
-  and `output_dir`. Don't layer an independent tracer onto an active CLI tracer.
-- For explicit control, `start()`, `stop()`, `save()` and `terminate()` are
-  available on a `VizTracer`; `set_afterfork(callback, *args, **kwargs)` sets a
-  callback receiving the tracer first after a fork. Constructor kwargs include
-  counterparts to many CLI options, `log_func_repr` for custom formatting, `process_name`, `file_info`,
-  `register_global` and `verbose`. API `min_duration` is in microseconds.
-  The API defaults to `ignore_multiprocess=True`, unlike the CLI.
-- Upstream documents `VizCounter` and `VizObject` for attribute-driven events
-  and `VizLoggingHandler` for Python logging. These are not exports of the
-  top-level API used by this skill; consult the upstream docs if needed.
-  Prefer `log_var` for a simple counter.
-- `--magic_comment` enables source comments such as
-  `# !viztracer: log_instant("checkpoint")`; only use on source you control.
+- `@log_sparse` records only the decorated call, not its descendants.
+  `@log_only` records the function and its descendants (`depth=N` limits
+  levels; not for generator or async functions); each thread traces only
+  within its own decorated calls. The modes are exclusive. Pass
+  `dynamic_tracer_check=True` if the tracer isn't registered at decoration.
+- `@ignore_function` skips a function and its calls in the global tracer or
+  `tracer=` (with neither, it just runs); `@trace_and_save` saves each decorated call
+  separately (VizTracer kwargs plus `output_dir`).
+- `start()`, `stop()`, `save()`, `terminate()`, and
+  `set_afterfork(callback, *args, **kwargs)` for a callback after fork.
+  Kwargs mirror most CLI options, plus `log_func_repr`, `process_name`,
+  `file_info`, `register_global`, `verbose`. API `min_duration` is in µs.
+- `VizCounter`, `VizObject` and `VizLoggingHandler` are documented upstream
+  but not top-level exports; prefer `log_var` for a counter.
+- `--magic_comment` enables comments such as
+  `# !viztracer: log_instant("checkpoint")`; only on source you control.
 
 ## Concurrency
 
-Threads are traced on separate tracks by default. `--log_async` puts asyncio
-tasks on separate tracks so their interleaving is visible. The CLI traces and
-merges supported child processes by default; `--ignore_multiprocess` suppresses
-child tracing. When using the Python API, explicitly set
-`ignore_multiprocess=False` to enable multiprocess support. See
-[timeline](timeline.md) for interpreting concurrency.
+Threads get their own tracks; `--log_async` gives asyncio tasks theirs. The
+CLI traces and merges child processes (`--ignore_multiprocess` stops it); the
+API needs `ignore_multiprocess=False`. See [timeline](timeline.md).
 
 ## Output and buffer
 
-- Use `-o trace.json` or `-o trace.json.gz`. Do not use HTML output; the CLI
-  rejects it. `--compress input.json -o output.xz` makes an xz file
-  that the trace processor cannot query; convert back using
-  `--decompress output.xz -o output.json`.
-- `--tracer_entries N` sets the circular buffer capacity (default 1,000,000).
-  Memory grows with the events written, not with the capacity.
-  On overflow the oldest entries are lost. Check
+- `-o trace.json` or `.json.gz`; HTML is rejected. `--compress in.json -o
+  out.xz` makes an xz file the trace processor can't query (`--decompress`
+  converts back).
+- `--tracer_entries N` (default 1,000,000) is a circular buffer; memory grows
+  with the events written. On overflow the oldest entries are lost. Check
   `json_metadata.viztracer_overflow`, especially with `--quiet`, which hides
-  the warning. Each call takes about 150 bytes of JSON: 2M calls make a
-  300 MB trace that loads in seconds, while 10M make one too large to query
-  comfortably. Rather than raising the capacity past 2-3M, narrow the trace
-  and record again.
-- `--pid_suffix` appends a PID; `--output_dir DIR` directs output there.
-  `--unique_output_file` (`-u`) generates a unique filename; it is mutually
-  exclusive with `-o`. Both PID suffixes and unique names can be used with an
-  output directory.
-- `--combine a.json b.json -o merged.json` merges reports; use for separate
-  captures on a common clock. `--align_combine a.json b.json -o aligned.json`
-  instead aligns starts for side-by-side comparisons, so don't infer true
-  cross-run temporal causality. Combining can copy events without validating
-  them; check trace health after import.
-- `--open` opens the resulting report in a browser. For headless analysis use
-  `vizquery`; `vizviewer trace.json` is a human-facing fallback.
+  the warning. About 150 bytes of JSON per call: 2M calls is 300 MB and loads
+  in seconds, 10M is too large to query comfortably; past 2-3M, narrow the
+  trace instead.
+- `--pid_suffix`, `--output_dir DIR`, `--unique_output_file` (`-u`, not with
+  `-o`).
+- `--combine a.json b.json -o merged.json` merges captures on one clock;
+  `--align_combine` aligns their starts for side-by-side views (no cross-run
+  causality). Check the health of a combined trace.
+- `--open` opens the report in a browser; headless, use `vizquery` (a human
+  can use `vizviewer trace.json`).
 
 ## Configuration and advanced collection
 
-A `.viztracerrc` in the current working directory supplies defaults; choose a
-file explicitly with `--rcfile PATH`. It is an INI file with a `[default]`
-section, option names without leading dashes, boolean values, and whitespace-
-separated lists. List entries are split on whitespace, so paths containing
-spaces cannot be represented as a single list entry. Explicit command-line
-values override configured defaults; there is no negative CLI form to turn off
-a configured true boolean. For example:
+`.viztracerrc` in the working directory (or `--rcfile PATH`) supplies
+defaults: INI, a `[default]` section, option names without dashes, boolean
+values, whitespace-separated lists (so no paths with spaces). Command-line
+values override it, but a configured true boolean can't be turned off.
+Audit it before recording.
 
 ```ini
 [default]
 ignore_c_function = yes
-log_func_args = true
 include_files = pkg/ app.py
 tracer_entries = 2000000
 ```
 
-Audit config files before collecting: they can silently change what is recorded.
-`--plugins MODULE ...` loads installed plugins (quote a plugin plus its arguments
-as one shell argument); load only trusted plugins, since they run code. `--log_torch`
-requires PyTorch and adds supported torch profiler events. `--report_server`
-and `--report_endpoint HOST:PORT` support collection across tracer instances;
-`VIZTRACER_REPORT_SERVER_ENDPOINT` can supply the endpoint via environment.
-These specialized facilities need a suitable environment; consult the upstream
-documentation and validate their output before relying on it.
+`--plugins MODULE ...` loads trusted plugins (quote a plugin and its
+arguments as one argument); `--log_torch` adds torch profiler events;
+`--report_server`, `--report_endpoint HOST:PORT` (or
+`VIZTRACER_REPORT_SERVER_ENDPOINT`) collect across tracer instances. Validate
+these before relying on them.
 
-For an already running process, `--attach PID -t SECONDS` injects VizTracer;
-Linux, ptrace permission, gdb, and an importable VizTracer in the target are
-required. `--attach_installed PID` uses a tracer installed in the target and
-its signal handlers; do not use it without those handlers, since its signals can
-terminate the process. `--uninstall PID` removes an installed tracer. These
-alter a running process: use only with authorization. Prefer recording from
-start.
+`--attach PID -t SECONDS` injects VizTracer into a running process (Linux,
+ptrace permission, gdb, VizTracer importable in the target);
+`--attach_installed PID` needs a tracer with its signal handlers installed in
+the target (otherwise the signal can kill it); `--uninstall PID` removes it.
+These alter a live process: only with authorization; prefer recording from
+the start.

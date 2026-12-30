@@ -8,86 +8,53 @@ See ../NOTICE.md for the full list of changes.
 
 # Querying VizTracer traces
 
-`vizquery` runs the Perfetto trace processor, a SQL engine over the trace. It
-is a passthrough: `vizquery query|server|interactive|export` behave exactly
-like the trace processor, and `vizquery perfetto <command>` runs any other
-Perfetto command.
+`vizquery` is a passthrough to the Perfetto trace processor:
+`query|server|interactive|export` behave exactly like it, and
+`vizquery perfetto <command>` runs any other Perfetto command.
+`vizquery --version` works offline; the first call that needs the binary
+downloads it to `~/.local/share/perfetto/prebuilts` (network and `curl`;
+Linux x86_64 needs glibc 2.34+; musl and Windows ARM are unsupported). If the
+download fails, say so and stop.
 
-## Setup check
+## Output
 
-```sh
-vizquery --version              # viztracer and Perfetto versions, offline
-vizquery perfetto --version     # runs the real binary
-```
-
-The first call that needs the binary downloads a prebuilt trace processor to
-the Perfetto cache (`~/.local/share/perfetto/prebuilts`). That needs network
-access and `curl`. Linux x86_64 needs glibc 2.34 or newer. musl and Windows
-ARM are unsupported. If the download fails, say so and stop; do not work
-around it.
-
-If `vizquery` is missing, see [SKILL.md](../SKILL.md#setup).
-
-## Output modes
-
-| Flag | Output |
-| --- | --- |
-| `--format csv --no-agent` | CSV on stdout, no row cap. Use this for scripts and for anything you parse. |
-| `--format markdown` | Markdown tables. |
-| default, with `CLAUDECODE` or `AI_AGENT` set and stdout not a TTY | Agent mode: markdown tables capped at 1000 rows / 10 KB, 500 characters per cell, with a truncation footer. Errors come back as JSON. |
-| `--max-rows N`, `--max-bytes N` | Change the caps (`0` removes them). |
-
-Progress lines (`Trace loaded`, `Query executed`) go to **stderr**; results go
-to **stdout**. Read stdout only when you parse results. A failing statement
-exits non-zero and prints the error.
-
-Agent mode caps results. Add `LIMIT` and aggregate instead of dumping rows.
-Use `--max-rows 0 --max-bytes 0` only when you need every row.
+`--format csv --no-agent` prints CSV on stdout with no row cap: use it for
+anything you parse. Without it, when `CLAUDECODE` or `AI_AGENT` is set and
+stdout is not a TTY, agent mode caps results at 1000 rows / 10 KB and 500
+characters per cell (`--max-rows N`, `--max-bytes N`; `0` removes a cap) and
+returns errors as JSON. Progress lines go to stderr. A failing statement
+exits non-zero. Aggregate and `LIMIT` instead of dumping rows.
 
 ## One-off queries
 
 ```sh
 vizquery query --format csv --no-agent trace.json "SELECT COUNT(*) FROM slice"
-vizquery query --format csv --no-agent -f query.sql trace.json
 vizquery query --format csv --no-agent -f - trace.json <<'SQL'
 SELECT name, COUNT(*) AS calls FROM slice GROUP BY name ORDER BY calls DESC LIMIT 10;
 SQL
 ```
 
-Prefer `-f` (a file, or `-` for stdin) for anything longer than one line. A SQL
-text that starts with a `--` comment is read as an option when it is passed as
-an argument, which fails with `unrecognized option`. The SQL blocks in the
-references work through `-f -`.
-
-A file or string can hold several `;`-separated statements. CSV output prints
-each result set, separated by a blank line.
-
-Every call without a session re-parses the trace. A 1M-call trace takes about
-0.7 s to load and about 425 MB of memory each time, so use a warm session for
-more than one query.
+Use `-f` (a file, or `-` for stdin) for more than one line: SQL passed as an
+argument that starts with a `--` comment is read as an option. Several
+`;`-separated statements print one result set each, blank-line separated.
+Each call re-parses the trace (a 1M-call trace: about 0.7 s and 425 MB).
 
 ## Warm session (repeated queries)
 
 ```sh
 vizquery server unix --name vt-<short-id> --daemonize trace.json
 vizquery query --remote vt-<short-id> --format csv --no-agent -f query.sql
-vizquery query --remote vt-<short-id> --format csv --no-agent "SELECT COUNT(*) FROM slice"
 vizquery server kill vt-<short-id>        # always, when you are done
 ```
 
-- Use a unique name per trace. `server unix --name` fails if a session with
-  that name still runs, and queries then reach the **old** trace. Run
-  `vizquery server kill <name> 2>/dev/null` first if you reuse a name.
-- Session state persists: a `CREATE PERFETTO TABLE` or `INCLUDE PERFETTO
-  MODULE` done once is available to later calls.
-- Load-time flags (`--full-sort`, `--add-sql-package`) go on `server unix`,
-  not on `query --remote`.
-- Two traces at once: start two sessions with two names and pass the matching
-  name to each query. Start them in the background with `&` and `wait`.
-- Idle sessions are reaped after 30 minutes. Kill yours anyway.
-
-Use `vizquery perfetto ...` for any other trace processor command, for example
-`vizquery perfetto server --help`.
+- Use a unique name per trace: if a session with that name still runs, the
+  new one fails and queries reach the **old** trace (`vizquery server kill
+  <name> 2>/dev/null` first when reusing a name).
+- State persists: a `CREATE PERFETTO TABLE` or `INCLUDE PERFETTO MODULE` is
+  available to later calls. Load-time flags (`--full-sort`,
+  `--add-sql-package`) go on `server unix`.
+- Two traces: two names, started in the background with `&` and `wait`.
+  Idle sessions are reaped after 30 minutes.
 
 ## Discover the schema, don't guess
 
@@ -102,33 +69,24 @@ WHERE exposed = 1 AND regexp('slice|thread', summary, 'i')
 LIMIT 20;
 ```
 
-`__intrinsic_stdlib_objects` is an implementation detail: fine to use
-interactively, do not put it in committed scripts.
-
-Raw tables that matter for VizTracer traces: `slice` (every call, instant and
-open call), `thread` and `process`, `thread_track` and `track`, `args`,
-`instant`, `counter` and `counter_track`, `metadata` and `stats`. The
-standard library module `slices.with_context` adds thread and process names
-to each slice (`INCLUDE PERFETTO MODULE slices.with_context;` then
-`thread_slice`). Prefer raw tables with explicit joins; they behave the same
-across trace processor versions.
-
-Field meanings, names, and the `json_metadata.viztracer_*` keys are in
-[trace-model.md](trace-model.md).
+(`__intrinsic_stdlib_objects` is internal: fine interactively, not in saved
+scripts.) Tables that matter: `slice` (calls, instants, open calls), `thread`,
+`process`, `thread_track`, `track`, `args`, `instant`, `counter`,
+`counter_track`, `metadata`, `stats`. `INCLUDE PERFETTO MODULE
+slices.with_context;` adds `thread_slice` with thread and process names, but
+raw tables with explicit joins behave the same across versions. Field
+meanings are in [trace-model.md](trace-model.md).
 
 ## Rules of thumb
 
-- Join on `utid` and `upid`, not `tid` and `pid`. Async tasks have fake tids
-  (see the trace model).
-- `dur = -1` means the call was still open when the trace ended. `dur = 0` can be an
-  instant or a very fast call; use `category` (`'FEE'` for calls, `'INSTANT'`
-  for instants) to tell them apart. Exclude `dur < 0` from totals, or say how many rows you excluded.
-- Match names with `=` or `GLOB 'foo (*'`. Avoid `LIKE`: it is slow, and `_`
-  is a wildcard.
-- Make scripts re-runnable: `CREATE OR REPLACE PERFETTO TABLE|VIEW|FUNCTION`.
-  Materialize expensive intermediates with `CREATE PERFETTO TABLE`.
-- Slow query: `EXPLAIN QUERY PLAN`. `slice` is indexed on `ts` and `track_id`;
-  filters on other columns scan.
-- Per-row `CREATE PERFETTO FUNCTION` calls are expensive. Prefer plain SQL,
-  CTEs and correlated subqueries such as
+- Join on `utid` and `upid`, not `tid` and `pid` (async tasks have fake tids).
+- `dur = -1` is a call still open at the end; `dur = 0` can be an instant or
+  a fast call (`category` `'FEE'` vs `'INSTANT'`). Exclude `dur < 0` from
+  totals, or say how many rows you excluded.
+- Match names with `=` or `GLOB 'foo (*'`, not `LIKE` (slow; `_` is a
+  wildcard).
+- `CREATE OR REPLACE PERFETTO TABLE|VIEW|FUNCTION` keeps scripts re-runnable.
+  `slice` is indexed on `ts` and `track_id` only (`EXPLAIN QUERY PLAN`).
+  Per-row `CREATE PERFETTO FUNCTION` calls are slow; prefer CTEs and
+  correlated subqueries such as
   `NOT EXISTS (SELECT 1 FROM ancestor_slice(s.id) a WHERE a.name = s.name AND a.dur >= 0)`.

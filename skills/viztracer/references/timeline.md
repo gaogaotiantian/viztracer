@@ -1,12 +1,10 @@
 # Timeline questions in Perfetto SQL
 
-These queries run as written with `vizquery query --format csv --no-agent -f - trace.json`;
-pipe a block into stdin. Replace example names with the exact names found in
-the trace. `ts` and `dur` are nanoseconds, `id` identifies a slice within one
-trace, and `upid`/`utid` distinguish reused OS IDs. See
-[trace-model.md](trace-model.md) for event types and arguments. Start with
-[overview.sql](../scripts/overview.sql); incomplete buffers, open slices,
-filters, minimum duration, or import errors can invalidate conclusions.
+Run a block with `vizquery query --format csv --no-agent -f - trace.json`
+(stdin), with the names replaced by exact names from the trace. `ts`/`dur`
+are ns; `upid`/`utid` tell reused OS ids apart. Run
+[overview.sql](../scripts/overview.sql) first: overflow, open slices,
+filters, `--min_duration` or import errors can invalidate an answer.
 
 ## Did it happen? When?
 
@@ -15,15 +13,11 @@ SELECT COUNT(*) AS observed_calls, MIN(ts) AS first_ts, MAX(ts) AS last_ts
 FROM slice WHERE category = 'FEE' AND name GLOB 'target (*';
 ```
 
-`COUNT(*)` is zero on no matches, while first/last are NULL. Zero means no
-*recorded matching* call, not proof it was never called: check spelling,
-recording window, subprocess/thread coverage, sparse mode, filters, minimum
-duration and overflow. A call can begin before the capture and remain open.
-
-To inspect individual calls and compare values, enable argument and return
-logging before recording; they are repr strings, potentially sensitive and
-expensive. A missing return value can mean an exception, missing logging or
-an open call, not necessarily a Python `None` return.
+Zero means no *recorded* matching call: check the name, the window,
+threads and processes, filters, sparse mode, `--min_duration` and overflow.
+For each call's values, record with `--log_func_args`/`--log_func_retval`
+(repr strings, possibly secret). A missing return value is an exception, an
+open call or no logging, not `None`.
 
 ```sql
 SELECT s.id, s.ts, s.dur, s.name, p.name AS caller,
@@ -36,11 +30,9 @@ ORDER BY s.ts, s.id LIMIT 50;
 
 ## Which path led there?
 
-A `parent_id` is the nearest recorded parent, which can differ from the actual
-caller if frames were omitted. This prints each observed target call followed
-by its recorded ancestors in outer-to-inner order. The target itself is not an
-ancestor. `descendant_slice(id)` is the inverse and includes descendants at all
-depths, not just immediate children.
+`parent_id` is the nearest *recorded* parent, not necessarily the caller.
+Each target call with its recorded ancestors, outermost first; then
+`descendant_slice` (all depths) for the other direction:
 
 ```sql
 SELECT s.id AS call_id, s.ts, a.depth, a.name AS ancestor
@@ -58,9 +50,8 @@ ORDER BY d.ts, d.id LIMIT 50;
 
 ## What preceded an event?
 
-Thread-scoped instants can be nested under a recorded call. This lists each
-instant and its recorded enclosing stack, outermost first. Use
-[timeline_instants.sql](../scripts/timeline_instants.sql) to discover scopes.
+A thread-scoped instant nests under the recorded call it was logged in
+([timeline_instants.sql](../scripts/timeline_instants.sql) shows scopes):
 
 ```sql
 SELECT e.id AS event_id, e.ts, e.name AS event, a.depth, a.name AS enclosing
@@ -69,19 +60,12 @@ WHERE e.category = 'INSTANT' AND e.name = 'swallowed'
 ORDER BY e.ts, a.depth LIMIT 100;
 ```
 
-Do **not** blindly join a process-scoped exception or global print to a thread
-by timestamp: several threads can be executing enclosing calls. In the tested
-version exception events are process-scoped and print events global, so their
-thread and stack are not uniquely available from the instant. Narrow to a
-known process if present, compare candidate calls by interval and independent
-markers, and label the result ambiguous. Under async logging, instant events
-may stay on the OS thread while function slices move to task tracks; do not
-assume their parent is the logical task.
-
-For process/global instants, this instead lists **candidate** enclosing calls.
-The exception's process is constrained by its track dimension; a global print
-has no process constraint. Even the deepest candidate is not necessarily the
-emitting thread. Limit the event pattern and time window for large traces.
+Exception instants (`--log_exception`) are process-scoped and prints global:
+they name no thread, so don't join them to a thread by timestamp. This lists
+**candidate** enclosing calls (the exception's process from its track; any
+process for a print); even the deepest is not proven the emitter, so label
+the result ambiguous. Under `--log_async`, instants stay on the OS thread
+while slices move to task tracks.
 
 ```sql
 WITH events AS (
@@ -105,11 +89,9 @@ ORDER BY e.ts, s.depth DESC LIMIT 100;
 
 ## What was each thread doing at time T?
 
-This uses the first `acquired` thread instant as an example T. It returns the
-innermost recorded completed function on each track containing T; replace the
-anchor name or supply a trace-relative timestamp. A missing track has no
-recorded call at T, not necessarily an idle thread. An open call (`dur = -1`)
-is excluded. A thread may be blocked or descheduled within its slice.
+The innermost completed call on each track containing T (here the first
+`acquired` instant). No row means no recorded call, not idle; a thread can be
+blocked inside its slice.
 
 ```sql
 WITH anchor AS (
@@ -130,11 +112,9 @@ ORDER BY p.pid, th.utid LIMIT 100;
 
 ## Overlap or serialization?
 
-Compare intervals on different tracks in the same process. The query reports
-one row per intersecting pair and intersection length, not CPU time. Nested
-calls multiply rows; use a specific call/marker pair and do not sum the
-results without deduplicating intervals. Empty means no observed overlap for
-these names, not proof of global serialization.
+One row per intersecting pair on different tracks of a process, with the
+intersection length (wall time, not CPU). Nested calls multiply rows: don't
+sum them. Empty means no observed overlap for these names.
 
 ```sql
 SELECT a.id AS a_id, b.id AS b_id, a.ts AS a_ts, b.ts AS b_ts,
@@ -151,28 +131,21 @@ WHERE a.name GLOB '*holder (*' AND b.name GLOB '*contender (*'
 ORDER BY overlap_ns DESC LIMIT 50;
 ```
 
-Slices describe elapsed wall time, not which thread held the GIL or ran on a
-CPU. A long wait call or overlapping elapsed intervals alone does not establish
-lock ownership, concurrent CPU execution, a race, or a deadlock. Instrument
-lock ownership and handoffs with thread-scoped instants; compare them with the
-wait slice. A contended `with lock:` fires no call event, so its wait shows
-only as the caller's own time; an explicit `lock.acquire()` appears as a C
-slice. So a slow call that is all its own time, with no slow child, is
-usually waiting where the trace shows no call: a `with lock:`, the GIL held by
-another thread's C call, or garbage collection (record with `--log_gc`). Different Python versions and C implementations can
-show different names; inspect names rather than relying on a fixed list. Run
-[timeline_waits.sql](../scripts/timeline_waits.sql) for candidate calls and
-[timeline_gaps.sql](../scripts/timeline_gaps.sql) for unrecorded gaps. Waiting
-inside `Queue.get`, `Thread.join` or `Popen.wait` can contain nested C calls;
-do not add their inclusive durations together. Socket/select and native waits
-may appear only as a C call or not at all; kernel causes need OS-level tools.
+Overlap or a long wait doesn't prove lock ownership, parallel CPU, a race or
+a deadlock: log ownership and handoffs with thread-scoped instants. A
+contended `with lock:` fires no call event (its wait is the caller's own
+time); `lock.acquire()` shows as a C slice. A slow call that is all self time
+is usually waiting where no call is recorded: a `with lock:`, the GIL held by
+another thread's C call, or GC (`--log_gc`). Names differ across versions:
+inspect them. [timeline_waits.sql](../scripts/timeline_waits.sql) lists
+candidate waits, [timeline_gaps.sql](../scripts/timeline_gaps.sql) unrecorded
+gaps; nested waits (`Queue.get`, `Thread.join`, `Popen.wait`) must not be
+added up. Socket and native waits may show only as a C call or not at all.
 
 ## Across processes and asyncio
 
-For an automatically combined multiprocess capture, sort handoff markers by
-`ts` and include process identity. This example's marker names are from a
-parent/child pipeline; establish causality with the actual send/receive or
-other synchronization, not timestamp order alone.
+Handoff markers of a combined multiprocess trace, in `ts` order with process
+identity; causality comes from the send/receive itself, not order alone:
 
 ```sql
 SELECT s.ts, s.name, p.upid, p.pid, th.utid, th.name AS thread_name
@@ -183,17 +156,11 @@ WHERE s.category = 'INSTANT' AND s.name IN
 ORDER BY s.ts, s.id LIMIT 50;
 ```
 
-In the tested same-host spawn capture, send/receive ordering agrees across
-processes. For separately captured reports, check clock/base-time metadata and
-how they were combined. `--align_combine` shifts each trace to its explicit
-sync marker, or to its first event if no marker was set. Start alignment does
-not preserve real inter-run start offsets; independently chosen sync markers
-only establish order if they actually represent the same synchronized event.
-Different hosts' clocks need independent synchronization and uncertainty.
+Same-host children share the clock. Separately captured traces need their
+base time checked; `--align_combine` shifts each to its sync marker or first
+event, so it keeps no real offsets, and other hosts need clock sync.
 
-For asyncio, enable task logging and inspect task tracks for the synchronous
-call alongside other tasks' segments. For example a `time.sleep` in task
-`blocker` overlapping the interval between another task's start and resume
-supports loop blocking, but scheduled timers and missing events must be
-considered. Task tracks use synthetic tids and may be split at awaits; they
-are not independent OS threads. Confirm with instrumentation and a repeat run.
+For asyncio, record with `--log_async`: a synchronous call (a `time.sleep`)
+in one task overlapping another task's start-to-resume interval supports a
+blocked loop. Task tracks use synthetic tids, split at awaits, and are not OS
+threads; confirm with instrumentation and a repeat run.

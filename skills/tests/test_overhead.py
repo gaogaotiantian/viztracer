@@ -8,9 +8,11 @@ machine.
 import csv
 import io
 import re
+import subprocess
+import sys
 
 import pytest
-from support import REFERENCES, WORKLOADS, record
+from support import SCRIPTS, WORKLOADS, record
 
 
 def result_sets(stdout):
@@ -163,16 +165,35 @@ def test_min_duration_drops_calls_shorter_than_the_threshold(query, overhead_tra
     )
 
 
-def test_overhead_reference_estimate_counts_the_known_calls(query, overhead_traces):
-    """The calls-x-cost estimate in overhead.md runs and counts the real calls."""
-    text = (REFERENCES / "overhead.md").read_text(encoding="utf-8")
-    blocks = [
-        block
-        for block in re.findall(r"```sql\n(.*?)```", text, re.S)
-        if "est_overhead_ms" in block
-    ]
-    assert len(blocks) == 1, "overhead.md needs exactly one estimate block"
-    table = result_sets(query(trace=overhead_traces["tiny_default"], sql=blocks[0]))[0]
-    row = as_dicts(table)[0]
+def test_overhead_estimate_counts_the_known_calls(overhead_traces):
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "overhead.py"),
+            str(overhead_traces["tiny_default"]),
+            "110",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    _, summary, functions = result_sets(result.stdout)
+    row = as_dicts(summary)[0]
     assert int(row["recorded_calls"]) >= TINY_CALLS
     assert float(row["est_overhead_ms"]) > 0
+    assert any(row["name"].startswith("add (") for row in as_dicts(functions))
+
+
+def test_overhead_calibrates_recorded_call_cost(overhead_traces):
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "overhead.py"),
+            str(overhead_traces["tiny_default"]),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    cost = as_dicts(result_sets(result.stdout)[0])[0]
+    assert float(cost["ns_per_call"]) > 0

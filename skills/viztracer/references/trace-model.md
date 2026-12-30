@@ -1,7 +1,5 @@
 # VizTracer traces in Perfetto SQL
 
-Examples call `vizquery query`, the passthrough to the trace processor.
-
 ## Tables and units
 
 | VizTracer event | SQL representation |
@@ -30,38 +28,23 @@ Instant scopes: `g` lands on track type `legacy_chrome_global_instants`,
 `p` on `chrome_process_instant` (dimension arg `upid`), `t` on the thread's
 own `thread_execution` track. Filter by `track.type` when you join.
 
-Exception events (`--log_exception`) are process-scoped and print events
-(`--log_print`) are global, so neither names a thread or a call stack.
-Explicit thread-scoped instants have a `parent_id` and recorded ancestors;
-with `--log_async`, task slices sit on their own tracks while instants stay on
-the OS thread. `log_var` records numbers as counters (track `<name> value`) and
-other values as thread-scoped instants with `args.object`. `--log_func_exec`
-stores assignment steps on the function slice as `args.exec_steps[0]`, ...;
-`--log_audit` records audit events as instants. More in
-[timeline.md](timeline.md).
+Exception events (`--log_exception`) are process-scoped and prints global:
+neither names a thread or a stack ([timeline.md](timeline.md)). Thread-scoped
+instants have a `parent_id`. `log_var` records numbers as counters (track
+`<name> value`), other values as thread instants with `args.object`.
+`--log_func_exec` steps are `args.exec_steps[0]`, ... on the call's slice.
 
-`slice.ts` is a tracer-clock timestamp, not the Unix epoch, and not
-necessarily zero at the start. For an unshifted trace, adding
-`json_metadata.viztracer_base_time_ns` (below) gives an approximate
-wall-clock time in nanoseconds. `--align_combine` shifts each input trace to
-its sync marker, or to its first event, so cross-trace wall-clock order does
-not survive it.
+`slice.ts` is a tracer clock, not the epoch and not zero at the start; plus
+`json_metadata.viztracer_base_time_ns` it approximates wall-clock ns (not
+after `--align_combine`).
 
 ## Names
 
-Python functions are named `qualname (file:first_line)`:
-
-```
-outer.<locals>.inner (/app/probe.py:28)
-Example.method (/app/probe.py:35)
-<module> (/app/probe.py:1)
-generated (<string>:1)
-```
+Python functions are named `qualname (file:first_line)`: `outer.<locals>.inner (/app/probe.py:28)`, `<module> (/app/probe.py:1)`,
+`generated (<string>:1)`.
 
 C functions have no ` (file:line)` suffix: `builtins.len`, `str.rstrip`,
-`time.sleep`. This is a heuristic, not a type tag: names are stored
-verbatim, so a dynamically generated C name could contain anything. Split the
-Python form with:
+`time.sleep` (a heuristic: names are stored verbatim). Split the Python form:
 
 ```sql
 SELECT name,
@@ -73,8 +56,8 @@ GROUP BY name
 LIMIT 20;
 ```
 
-A regex miss means "unknown", never "proof of a C call". `<listcomp>` slices
-exist only on Python 3.11 and earlier; 3.12+ inlines comprehensions (PEP 709).
+A regex miss means unknown, not a C call. `<listcomp>` slices exist only on
+3.11 and earlier (3.12+ inlines comprehensions).
 
 ## Arguments and return values
 
@@ -89,96 +72,52 @@ FROM slice WHERE name GLOB 'fib (*'
 LIMIT 20;
 ```
 
-Instant and custom-event arguments use the same pattern,
-`EXTRACT_ARG(arg_set_id, 'args.<key>')`, but keep their JSON type: a number
-logged with `log_instant` comes back as a number. Only function arguments and
-return values are repr strings.
+Instant and custom-event arguments, `EXTRACT_ARG(arg_set_id, 'args.<key>')`,
+keep their JSON type; only function arguments and returns are reprs.
 
 ## Trace metadata, overflow and completeness
 
-```sql
-SELECT name, str_value, int_value FROM metadata
-WHERE name GLOB 'json_metadata.viztracer_*' AND name NOT GLOB '*file_info';
-```
+[overview.sql](../scripts/overview.sql) prints these metadata rows and the
+import errors in `stats`:
 
 - `json_metadata.viztracer_version` (str)
 - `json_metadata.viztracer_overflow` (int 0 or 1). **1** means the circular
   buffer (`--tracer_entries`, default 1,000,000) filled up and dropped the
-  oldest events. The enclosing slices of the newest events are truncated, and
-  the import shows **no error**. Check this before trusting any total.
+  oldest events: the enclosing slices of the newest events are truncated, and
+  the import shows **no error**.
 - `json_metadata.viztracer_base_time_ns` (int)
 - `json_metadata.viztracer_file_info` (str): the source text of every traced
-  file, often hundreds of KB. Never select it wholesale; the overview script
-  excludes it. To read it, see [below](#source-of-the-traced-files).
+  file, often hundreds of KB: never select it wholesale ([read it](#source-of-the-traced-files)).
 
 ### Source of the traced files
 
-The trace keeps each traced file as it was when recorded, under
-`$.files."<path>"` as `[source, line_count]`, so its code can be read on a
-machine that doesn't have it. List the files:
+Each traced file as recorded: list or print them with
+`python3 $SKILL/scripts/source.py trace.json [path-or-suffix [first-last]]`.
 
-```sql
-SELECT f.key AS file, json_extract(f.value, '$[1]') AS lines
-FROM metadata m, json_each(m.str_value, '$.files') f
-WHERE m.name = 'json_metadata.viztracer_file_info'
-ORDER BY f.key
-LIMIT 50;
-```
-
-Then write one file out, with the path exactly as listed, and read only the
-lines a query named. The CSV output doesn't escape `"` inside a value, so the
-source goes through `hex()`:
-
-```sh
-vizquery query --format csv --no-agent trace.json \
-  "SELECT hex(json_extract(str_value, '$.files.\"/path/to/app.py\"[0]')) FROM metadata
-   WHERE name = 'json_metadata.viztracer_file_info'" \
-  | python3 -c 'import sys; sys.stdout.write(bytes.fromhex(sys.stdin.read().split()[-1].strip("\"")).decode())' \
-  > "$WORK/app.py"
-sed -n '40,75p' "$WORK/app.py"
-```
-
-Completeness has three separate sources of loss: buffer overflow (above),
-`--min_duration` (short calls are dropped, their parents keep their time), and
-filters such as `--include_files`/`--exclude_files`. No stats error proves a
-trace is complete.
-
-Import diagnostics:
-
-```sql
-SELECT name, idx, severity, source, value FROM stats
-WHERE value > 0 AND severity != 'info';
-```
-
-Partially overlapping complete events (for example two `log_event` blocks
-that start and stop out of order) cannot nest on one thread. Perfetto moves
-them to a `thread_overlapping_slice` track and reports
-`slice_spill_overlapping_complete_event` (severity `error`). Nesting and self
-time on those tracks are ambiguous; say so in the report.
+Overflow, `--min_duration` and file filters each lose calls with no stats
+error. Partially overlapping events (two `log_event` blocks closed out of
+order) can't nest: Perfetto moves them to a `thread_overlapping_slice` track
+and reports `slice_spill_overlapping_complete_event`; their nesting and self
+time are ambiguous, so say so.
 
 ## Counters, instants, async tasks
 
 - `VizCounter(tracer, 'm')` with keys `a`, `b` gives counter tracks `m a` and `m b`.
-- `--log_gc` gives one `garbage collection` slice (`category = 'GC'`) per
-  collection, on the thread that ran it, nested in the call that triggered it.
-  Its time is part of that call's inclusive time, not its self time.
+- A `--log_gc` span is in its triggering call's inclusive time, not its self time.
 - `--log_var v` gives instants named `Variable Assign - v = <value>` (the value is in the name).
 - `--log_number v` gives a counter track currently named
-  `Variable Assign - v Variable Assign - v` (a doubled name; known oddity, read it as-is).
+  `Variable Assign - v Variable Assign - v` (doubled; read it as-is).
 - `--log_async`: each asyncio task gets its own thread track, named after the
-  task (`blocker`) or `Task-N`. Its `tid` is a fake id (`id(task) & 0xffffff`),
-  not an OS tid. A task that awaits shows up as several slice segments on its track.
+  task or `Task-N`, with a fake `tid` (`id(task) & 0xffffff`); a task that
+  awaits shows up as several slice segments.
 
 ## Multiprocessing
 
-Fork, spawn, forkserver and `subprocess` children are recorded and combined
-into one report, each as its own process (`upid`) with its own threads (on
-Linux the child's main thread tid equals its `pid`, on macOS it does not), and
-the parent's thread names are not inherited. Spawn and forkserver children
-are named `python -c` (the interpreter's bootstrap command, not a meaningful
-name); a script subprocess is named after its script.
-
-Join through `upid` for processes. Join through `utid` for threads.
+Fork, spawn, forkserver and `subprocess` children are combined into one
+report, each its own process (`upid`) and threads (on Linux the main thread's
+tid is the child's pid), without the parent's thread names. Spawn and
+forkserver children are named `python -c` (the bootstrap command), a script
+subprocess after its script.
 
 ```sql
 -- slices per process

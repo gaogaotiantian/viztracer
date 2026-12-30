@@ -2,9 +2,10 @@
 
 import csv
 import io
-import os
+import json
 import re
 import subprocess
+import sys
 
 import pytest
 from support import REFERENCES, SCRIPTS, VIZQUERY_FLAGS, WORKLOADS
@@ -167,25 +168,72 @@ def test_reference_sql_blocks_run(query, traces, sql, trace_name):
     query(trace=traces[trace_name], sql=sql)
 
 
-def test_source_recipe_writes_the_traced_file_back_exactly(vizquery, traces, tmp_path):
-    """The trace-model.md shell recipe restores a source file that has quotes."""
+def test_source_lists_and_restores_recorded_files(traces):
     source = WORKLOADS / "hotspot.py"
-    assert '"' in source.read_text(encoding="utf-8")
-    text = (REFERENCES / "trace-model.md").read_text(encoding="utf-8")
-    recipe = re.search(
-        r"### Source of the traced files.*?```sh\n(.*?)```", text, re.S
-    ).group(1)
-    recipe = recipe.replace("/path/to/app.py", str(source))
-    recipe = recipe.replace("trace.json", str(traces["hot"]))
-    env = dict(
-        os.environ,
-        WORK=str(tmp_path),
-        PATH=os.path.dirname(vizquery) + os.pathsep + os.environ["PATH"],
+    content = source.read_bytes()
+    assert b'"' in content
+    command = [sys.executable, str(SCRIPTS / "source.py"), str(traces["hot"])]
+    listing = subprocess.run(command, check=True, capture_output=True, text=True)
+    assert f"{len(content.splitlines())} {source}" in listing.stdout.splitlines()
+    restored = subprocess.run(
+        [*command, "workloads/hotspot.py"], check=True, capture_output=True
     )
-    subprocess.run(["sh", "-c", recipe], env=env, check=True, capture_output=True)
-    assert (tmp_path / "app.py").read_text(encoding="utf-8") == source.read_text(
-        encoding="utf-8"
+    assert restored.stdout == content
+    ranged = subprocess.run(
+        [*command, "workloads/hotspot.py", "1-3"], check=True, capture_output=True
     )
+    assert ranged.stdout == b"".join(
+        f"{number}\t".encode() + line
+        for number, line in enumerate(content.splitlines(keepends=True)[:3], 1)
+    )
+    one = subprocess.run(
+        [*command, "workloads/hotspot.py", "2"], check=True, capture_output=True
+    )
+    assert one.stdout == b"2\t" + content.splitlines(keepends=True)[1]
+    tail = subprocess.run(
+        [*command, "workloads/hotspot.py", "3-"], check=True, capture_output=True
+    )
+    assert tail.stdout.splitlines()[-1].startswith(
+        f"{len(content.splitlines())}\t".encode()
+    )
+    bad = subprocess.run(
+        [*command, "workloads/hotspot.py", "x-2"], capture_output=True, text=True
+    )
+    assert bad.returncode == 1 and "Usage" in bad.stderr
+    missing = subprocess.run(
+        [*command, "missing.py"], check=False, capture_output=True, text=True
+    )
+    assert missing.returncode == 2
+    assert str(source) in missing.stderr
+
+
+def test_source_ambiguous_suffix_and_quoted_path(traces, tmp_path):
+    source = WORKLOADS / "hotspot.py"
+    trace = json.loads(traces["hot"].read_text())
+    files = trace["metadata"]["viztracer_file_info"]["files"]
+    foreign = '/foreign/"quoted"/workloads/hotspot.py'
+    files[foreign] = files[str(source)]
+    path = tmp_path / "ambiguous.json"
+    path.write_text(json.dumps(trace))
+    command = [sys.executable, str(SCRIPTS / "source.py"), str(path)]
+    ambiguous = subprocess.run(
+        [*command, "workloads/hotspot.py"], check=False, capture_output=True, text=True
+    )
+    assert ambiguous.returncode == 2
+    assert str(source) in ambiguous.stderr and foreign in ambiguous.stderr
+    exact = subprocess.run([*command, foreign], check=True, capture_output=True)
+    assert exact.stdout == source.read_bytes()
+
+
+@pytest.mark.parametrize("script", ["source.py", "overhead.py"])
+def test_python_scripts_report_vizquery_failure(script, tmp_path):
+    command = [sys.executable, str(SCRIPTS / script), str(tmp_path / "missing.json")]
+    if script == "overhead.py":
+        command.append("110")
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert len(result.stderr.splitlines()) == 1
+    assert "vizquery failed:" in result.stderr
 
 
 def test_documented_vizquery_flags_are_real(vizquery):

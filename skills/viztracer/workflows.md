@@ -81,10 +81,10 @@ python -VV
   under `viztracer -o trace.json.gz -m pytest -- tests/test_x.py` and upload
   the trace as an artifact.
 - To send it back, `vizcloud upload trace.json.gz --share` prints a link
-  (after `vizcloud auth login`; it asks before sharing source, `-y` skips
-  that); here, `vizcloud download <link> -o trace.json.gz` needs no sign-in.
-  A link publishes the trace, so suggest it only when the user is fine with
-  that; `--scrub` drops the source you'd read and shortens paths, but logged
+  (after `vizcloud auth login`; sharing source asks first, or needs `-y`
+  without a terminal); here, `vizcloud download <link> -o trace.json.gz` needs
+  no sign-in. A link publishes the trace, so suggest it only when the user is
+  fine with that; `--scrub` drops the source and shortens paths, but logged
   values stay.
 - For speed, also ask for the untraced time (three runs). Tell them the trace
   holds their source and logged values; with `--log_func_args`, their
