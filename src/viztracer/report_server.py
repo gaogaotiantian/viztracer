@@ -93,7 +93,7 @@ class ReportServer:
             bufsize=0,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
             start_new_session=sys.platform != "win32",
         )
         assert proc.stdout is not None
@@ -334,8 +334,7 @@ class ReportServer:
 
     def save(self) -> None:
         if not self.fragments:
-            if self.verbose > 0:
-                safe_print("No reports collected, nothing to save.")
+            safe_print("No reports collected, nothing to save.", file=sys.stderr)
             return
         try:
             output_file = os.path.abspath(self.output_file)
@@ -351,14 +350,14 @@ class ReportServer:
                 same_line_print(
                     f"Dumping trace data, total entries: {writer.total_events}"
                 )
-                messages: list[tuple[str, dict[str, Any]]] = [
-                    ("total_entries", {"total_entries": writer.total_events})
-                ]
-                if {**(writer.metadata or {}), **writer.plugin_metadata}.get(
-                    "viztracer_overflow"
-                ):
-                    messages.append(("overflow", {}))
-                messages.append(("view_command", {"output_file": output_file}))
-                print_report_messages(messages, self.verbose)
+            messages: list[tuple[str, dict[str, Any]]] = [
+                ("total_entries", {"total_entries": writer.total_events})
+            ]
+            if {**(writer.metadata or {}), **writer.plugin_metadata}.get(
+                "viztracer_overflow"
+            ):
+                messages.append(("overflow", {}))
+            messages.append(("view_command", {"output_file": output_file}))
+            print_report_messages(messages, self.verbose)
         finally:
             self.fragments.clear()

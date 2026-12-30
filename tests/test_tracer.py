@@ -111,15 +111,15 @@ class TestTracer(BaseTmpl):
             path = os.path.join(tmpdir, "result.json")
             for entries, verbose, warns in (
                 (20, 1, True),
-                (20, 0, False),
+                (20, 0, True),
                 (1000, 1, False),
             ):
                 with self.subTest(entries=entries, verbose=verbose):
-                    stdout = io.StringIO()
-                    with contextlib.redirect_stdout(stdout):
+                    stderr = io.StringIO()
+                    with contextlib.redirect_stderr(stderr):
                         with VizTracer(entries, verbose=verbose, output_file=path):
                             fib(7)
-                    self.assertEqual("buffer is full" in stdout.getvalue(), warns)
+                    self.assertEqual("buffer is full" in stderr.getvalue(), warns)
 
     def test_missing_frozen_source(self):
         for name in ("<frozen invalid", "<frozen does_not_exist>", "<frozen sys>"):

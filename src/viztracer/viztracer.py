@@ -496,11 +496,14 @@ class VizTracer(Tracer):
             return
         self.report_server_process.terminate()
         self.report_server_process.wait()
-        if self.report_server_process.stdout is not None:
-            try:
-                self.report_server_process.stdout.close()
-            except OSError:
-                pass  # The traced program closed our end of the pipe
+        for pipe in (
+            self.report_server_process.stdout,
+            self.report_server_process.stderr,
+        ):
+            if pipe is not None:
+                # The traced program may have closed our end of the pipe
+                with contextlib.suppress(OSError):
+                    pipe.close()
         self.report_server_process = None
         self.report_endpoint = None
 
@@ -891,6 +894,13 @@ class VizTracer(Tracer):
                 except KeyboardInterrupt:  # pragma: no cover
                     self.report_server_process.kill()
                     self.report_server_process.wait()
+            # The server warns about lost data on stderr
+            if self.report_server_process.stderr is not None:
+                with contextlib.suppress(OSError):
+                    warning = self.report_server_process.stderr.read()
+                    safe_print(
+                        warning.decode(errors="replace"), end="", file=sys.stderr
+                    )
             self.clean_report_server_process()
 
         if error is not None:

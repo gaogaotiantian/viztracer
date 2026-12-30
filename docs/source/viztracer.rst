@@ -42,7 +42,7 @@ VizTracer
           - ``str``. Where :py:meth:`save` writes the trace. It has to end with ``.json`` or ``.gz``. On the command line: ``-o``.
         * - ``verbose``
           - ``1``
-          - ``int``. ``0`` to only print when it waits for child processes to finish. On the command line: ``--quiet``.
+          - ``int``. ``0`` to only print when it waits for child processes to finish or when trace data is lost. On the command line: ``--quiet``.
         * - ``max_stack_depth``
           - ``-1``
           - ``int``. Only record the calls up to this depth. ``-1`` for no limit.

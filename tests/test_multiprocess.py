@@ -841,7 +841,7 @@ class TestMultiprocessing(CmdlineTmpl):
             check_func=check_report,
             concurrency="multiprocessing",
         )
-        self.assertIn("buffer is full", result.stdout.decode())
+        self.assertIn("buffer is full", result.stderr.decode())
 
     def test_ignore_multiprocessing(self):
         def check_func(data):
