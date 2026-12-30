@@ -271,7 +271,7 @@ class TestSubprocess(CmdlineTmpl):
             from viztracer import VizTracer, get_tracer
 
             def child_work():
-                pass
+                child_var = 1
 
             if len(sys.argv) == 1:
                 init_kwargs = json.dumps(get_tracer().init_kwargs)
@@ -281,14 +281,17 @@ class TestSubprocess(CmdlineTmpl):
                 tracer.register_exit()
                 tracer.start()
                 child_work()
+                subprocess.run([sys.executable, "-c", "child_var = 2"], check=True)
         """)
 
         def check_func(data):
-            names = [entry["name"].split(" ")[0] for entry in data["traceEvents"]]
-            self.assertIn("child_work", names)
+            names = [entry["name"] for entry in data["traceEvents"]]
+            self.assertTrue(any(name.startswith("child_work") for name in names))
+            self.assertEqual(names.count("Variable Assign - child_var = 1"), 1)
+            self.assertEqual(names.count("Variable Assign - child_var = 2"), 1)
 
         self.template(
-            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            ["viztracer", "--log_var", "child_var", "--", "cmdline_test.py"],
             expected_output_file="result.json",
             script=script,
             check_func=check_func,

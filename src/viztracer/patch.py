@@ -234,10 +234,11 @@ def patch_multiprocessing(tracer: VizTracer, viz_args: list[str]) -> None:
                 if (tracer := tracer_ref()) is None:
                     prog = f"from multiprocessing.spawn import spawn_main; spawn_main({kwargs})"
                 else:
+                    viztracer_kwargs = {**tracer.init_kwargs, **tracer._early_options}
                     prog = textwrap.dedent(f"""
                         from multiprocessing.spawn import spawn_main;
                         from viztracer.patch import patch_spawned_process;
-                        patch_spawned_process({tracer.init_kwargs}, {viz_args});
+                        patch_spawned_process({viztracer_kwargs}, {viz_args});
                         spawn_main({kwargs})
                     """)
                 opts = multiprocessing.util._args_from_interpreter_flags()  # type: ignore
@@ -315,8 +316,8 @@ class SpawnProcess:
 def patch_spawned_process(
     viztracer_kwargs: dict[str, Any], cmdline_args: list[str]
 ) -> None:
-    # viztracer_kwargs is VizTracer.init_kwargs and cmdline_args is
-    # VizTracer.get_args() of the parent process
+    # viztracer_kwargs is VizTracer.init_kwargs with the early options and
+    # cmdline_args is VizTracer.get_args() of the parent process
     from multiprocessing import process, reduction  # type: ignore
     from multiprocessing.spawn import prepare
 
