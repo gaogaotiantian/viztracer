@@ -59,8 +59,8 @@ report now, and it does what they were for. Just delete them.
 \                               ``--log_multiprocess``
 ==============================  ================================
 
-``VizTracer`` raises ``TypeError`` for a removed argument. ``viztracer`` usually takes a removed option as the
-script to run, so the error is ``No such file as --dump_raw``. In ``.viztracerrc`` they are ignored.
+``VizTracer`` raises ``TypeError`` for a removed argument, and ``viztracer`` exits with an error that
+names the removed option. In ``.viztracerrc`` they are ignored.
 
 The cvf format
 ~~~~~~~~~~~~~~
@@ -132,8 +132,7 @@ exception, it starts again after saving.
 
 ``save()`` only takes a path now. In 1.x you could pass a file object like ``io.StringIO()``, in 2.0
 it raises ``ValueError``. It also doesn't print the number of entries and the ``vizviewer`` command
-for a single process anymore. Check ``metadata.viztracer_overflow`` in the trace to know if the buffer
-was full.
+for a single process anymore, only a warning when the buffer was full.
 
 ``fork_save()`` stops the tracer too, and the tracer stays stopped in the parent process.
 
