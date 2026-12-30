@@ -29,6 +29,7 @@ from viztracer.cloud import (
     UnsupportedTraceError,
     VizCloud,
     VizCloudError,
+    client,
     delete_token,
     load_token,
     save_token,
@@ -814,6 +815,56 @@ class TestDownload(CloudTestCase):
         self.assertEqual(json.loads(self.read(path)), make_report())
         self.assertEqual(os.listdir(self.tmp), ["a.json"])
 
+    def test_size_limit(self):
+        self.assertEqual(client.MAX_DOWNLOAD_BYTES, 512 * 1024 * 1024)
+        limit = 1024 * 1024
+        patcher = mock.patch.object(client, "MAX_DOWNLOAD_BYTES", limit)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        kept = self.write_report("kept.json")
+
+        def refused(name, **kwargs):
+            path = self.output(name)
+            with self.assertRaisesRegex(DownloadError, r"larger than 1\.0 MiB"):
+                self.cloud.download(self.trace_id, path, **kwargs)
+            self.assertEqual(os.listdir(self.tmp), ["kept.json"])
+
+        # A file as large as the limit is still a trace.
+        self.service.files[self.trace_id] = gzip.compress(bytes(limit))
+        path = self.cloud.download(self.trace_id, self.output("full.json"))
+        self.assertEqual(os.path.getsize(path), limit)
+        os.remove(path)
+        # One member that expands to far more than it takes to send.
+        bomb = gzip.compress(bytes(64 * limit))
+        self.assertLess(len(bomb), limit // 8)
+        self.service.files[self.trace_id] = bomb
+        refused("bomb.json")
+        refused(f"{self.trace_id}.json.gz", decompress=True)
+        refused("kept.json", overwrite=True)
+        self.assertEqual(json.loads(self.read(kept)), make_report())
+        # It is stored in less than the limit, so it is saved as it is.
+        path = self.cloud.download(self.trace_id, self.output("bomb.json.gz"))
+        self.assertEqual(self.read(path), bomb)
+        os.remove(path)
+        # A file object gets no more than the limit.
+        sink = io.BytesIO()
+        with self.assertRaises(DownloadError):
+            self.cloud.download(self.trace_id, sink, decompress=True)
+        self.assertEqual(sink.getvalue(), bytes(limit))
+        # Members that are each small enough count together.
+        member = gzip.compress(bytes(limit // 2))
+        self.service.files[self.trace_id] = member * 2
+        path = self.cloud.download(self.trace_id, self.output("two.json"))
+        self.assertEqual(os.path.getsize(path), limit)
+        os.remove(path)
+        self.service.files[self.trace_id] = member * 2 + gzip.compress(b"x")
+        refused("members.json")
+        self.service.files[self.trace_id] = member * 64
+        refused("members.json")
+        # The file as stored has the same limit.
+        self.service.files[self.trace_id] = gzip.compress(os.urandom(limit))
+        refused("stored.json.gz")
+
 
 class TestManage(CloudTestCase):
     def test_list(self):
@@ -1190,6 +1241,15 @@ class TestCommand(CloudTestCase):
         code, _, err = self.cli("download", "tr_0000000000000009")
         self.assertEqual(code, 1)
         self.assertIn("(request id: req_1)", err)
+        # A file that expands past the limit is refused and not kept.
+        self.service.files[trace_id] = gzip.compress(bytes(2 * 1024 * 1024))
+        with mock.patch.object(client, "MAX_DOWNLOAD_BYTES", 1024 * 1024):
+            code, out, err = self.cli(*download, path, "--force")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the trace is larger than 1.0 MiB", err)
+        with open(path, "rb") as f:
+            self.assertEqual(json.load(f), make_report())
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["a.json", "config"])
 
     def test_list(self):
         self.assertEqual(self.cli("list"), (0, "", "No traces found.\n"))

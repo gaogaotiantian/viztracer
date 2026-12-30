@@ -2,16 +2,16 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 import gzip
+import io
 import itertools
 import os
 import re
-import shutil
 import urllib.parse
 import zlib
 from collections.abc import Iterable, Iterator
 from typing import IO, Any, Literal
 
-from ..util import replace_file
+from ..util import format_size, replace_file
 from .auth import DEFAULT_URL, DeviceLogin, load_token, normalize_url
 from .errors import (
     AuthenticationError,
@@ -24,6 +24,10 @@ from .report import Report
 from .transport import ProgressCallback, Transport, expect_fields
 
 SORTS = ("created_desc", "created_asc", "size_desc")
+# The most a download writes, compressed or not. No trace is larger: this is
+# the ceiling of viztracer.dev for a decompressed trace. The service does not
+# decompress an upload to check, so a crafted file can expand without end.
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 
 
 class VizCloud:
@@ -171,6 +175,11 @@ class VizCloud:
 
         The file is gzip as stored. `decompress` writes JSON instead; by
         default that happens when the output path ends in ``.json``.
+
+        A share link can come from anyone, so at most 512 MiB is written,
+        which is more than any trace takes. Past that, `DownloadError` is
+        raised and no file is left; a file object has by then received the
+        first 512 MiB.
         """
         trace_id, url = self._find_download(target)
         if output is not None and not isinstance(output, (str, os.PathLike)):
@@ -232,12 +241,21 @@ class VizCloud:
         with self._transport.download(url, progress) as stream:
             if stream.peek(2)[:2] != b"\x1f\x8b":
                 raise DownloadError("The downloaded file is not a trace.")
-            if not decompress:
-                shutil.copyfileobj(stream, sink)
-                return
+            source: io.BufferedIOBase = stream
+            if decompress:
+                # Every member of the file is read, so each one counts.
+                source = gzip.GzipFile(fileobj=stream)
+            written = 0
             try:
-                with gzip.GzipFile(fileobj=stream) as f:
-                    shutil.copyfileobj(f, sink)
+                while chunk := source.read(64 * 1024):
+                    written += len(chunk)
+                    if written > MAX_DOWNLOAD_BYTES:
+                        raise DownloadError(
+                            "The download was stopped: the trace is larger than "
+                            f"{format_size(MAX_DOWNLOAD_BYTES)}, which is more "
+                            "than viztracer.dev accepts."
+                        )
+                    sink.write(chunk)
             except (gzip.BadGzipFile, EOFError, zlib.error):
                 raise DownloadError("The downloaded file is damaged.") from None
 
