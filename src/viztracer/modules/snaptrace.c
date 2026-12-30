@@ -922,6 +922,20 @@ cleanup_ignore:
     return 0;
 }
 
+// Set what the event needs to name the C function
+static inline void
+set_fee_cfunc(struct EventNode* node, PyCFunctionObject* cfunc)
+{
+    node->data.fee.ml_name = cfunc->m_ml->ml_name;
+    node->data.fee.m_module = Py_XNewRef(cfunc->m_module);
+    // The functions of a module have it as __self__, static methods have none
+    if (!cfunc->m_module && cfunc->m_self) {
+        node->data.fee.self_type = (PyTypeObject*)Py_NewRef(Py_TYPE(cfunc->m_self));
+    } else {
+        node->data.fee.self_type = NULL;
+    }
+}
+
 static int
 tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code, PyObject* arg)
 {
@@ -952,21 +966,7 @@ tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObjec
             node->data.fee.dur = dur;
             node->tid = info->tid;
             node->data.fee.type = PyTrace_C_RETURN;
-            node->data.fee.ml_name = cfunc->m_ml->ml_name;
-            if (cfunc->m_module) {
-                // The function belongs to a module
-                node->data.fee.m_module = Py_NewRef(cfunc->m_module);
-            } else {
-                // The function is a class method
-                node->data.fee.m_module = NULL;
-                if (cfunc->m_self) {
-                    // It's not a static method, has __self__
-                    node->data.fee.tp_name = cfunc->m_self->ob_type->tp_name;
-                } else {
-                    // It's a static method, does not have __self__
-                    node->data.fee.tp_name = NULL;
-                }
-            }
+            set_fee_cfunc(node, cfunc);
 
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
                 node->data.fee.asyncio_task = Py_XNewRef(info->curr_task);
@@ -1551,21 +1551,7 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
                 } else {
                     fee_node->data.fee.type = PyTrace_C_CALL;
                 }
-                fee_node->data.fee.ml_name = cfunc->m_ml->ml_name;
-                if (cfunc->m_module) {
-                    // The function belongs to a module
-                    fee_node->data.fee.m_module = Py_NewRef(cfunc->m_module);
-                } else {
-                    // The function is a class method
-                    fee_node->data.fee.m_module = NULL;
-                    if (cfunc->m_self) {
-                        // It's not a static method, has __self__
-                        fee_node->data.fee.tp_name = cfunc->m_self->ob_type->tp_name;
-                    } else {
-                        // It's a static method, does not have __self__
-                        fee_node->data.fee.tp_name = NULL;
-                    }
-                }
+                set_fee_cfunc(fee_node, cfunc);
             }
 
             // Clean up the node

@@ -493,8 +493,8 @@ write_fee_name(Writer* w, struct EventNode* node)
         if (node->data.fee.m_module) {
             w_str(w, node->data.fee.m_module);
             W_LIT(w, ".");
-        } else if (node->data.fee.tp_name) {
-            w_cstr(w, node->data.fee.tp_name);
+        } else if (node->data.fee.self_type) {
+            w_cstr(w, node->data.fee.self_type->tp_name);
             W_LIT(w, ".");
         }
         w_cstr(w, node->data.fee.ml_name);
