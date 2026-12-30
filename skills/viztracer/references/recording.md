@@ -27,8 +27,8 @@ events to understand behavior see [debugging](../workflows.md#debug).
 
 | Option | Effect and when to use |
 | --- | --- |
-| `--include_files PATH ...` | Record a call only if it and every traced caller are in the named files/directories, so include the entry script. Calls in worker threads, asyncio tasks, pytest tests and library callbacks are dropped, because their stacks start in other files. |
-| `--exclude_files PATH ...` | Drop the named files/directories and everything they call, including callbacks into your code. Cannot be combined with include. |
+| `--include_files PATH ...` | Record only the functions in the named files/directories, wherever they are called from: worker threads, asyncio tasks, pytest and library callbacks included. A C function goes with its caller. |
+| `--exclude_files PATH ...` | Skip the functions in the named files/directories; what they call is still recorded if its own file passes. Cannot be combined with include. |
 | `--max_stack_depth N` | Keep only the top N stack levels from tracing start; use to limit deep call trees. The entry module consumes a level. |
 | `--ignore_c_function` | Drop C/builtin calls (e.g. `builtins.len`); their time remains in the parent. |
 | `--ignore_frozen` | Drop frozen functions such as import machinery. |

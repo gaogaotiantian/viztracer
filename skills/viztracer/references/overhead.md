@@ -37,7 +37,7 @@ slower traced on 3.11, but 1.03x on 3.12.
 | Check | When |
 | --- | --- |
 | `max_stack_depth` | call |
-| `include_files` / `exclude_files` (filename prefix) | call, outside an ignored subtree |
+| `include_files` / `exclude_files` (filename prefix) | call |
 | `ignore_frozen`, `log_async` task lookup | call |
 | Push the stack node; `--log_func_args` reprs each argument | call, after the filters |
 | `min_duration` | return, after the call was pushed |
@@ -91,7 +91,7 @@ runs. So a trace can be tiny while the run is slow:
 - **C calls are not filtered by file.** `len()` in your loop stays in the trace
   with `--include_files` on your file (`overhead_c_calls.py` kept all 3M slices).
   Use `--ignore_c_function` to drop them.
-- **Time moves to the caller.** A filtered subtree leaves no slices, so its time
+- **Time moves to the caller.** A skipped function leaves no slice, so its time
   becomes self time of the nearest recorded caller. With `--include_files` on
   your code, your functions' self time includes the library they call. That
   changes the ranking; it is not overhead.
@@ -231,9 +231,9 @@ on the few functions that matter, or a smaller input.
 
 | Question | Options | Distortion to read for |
 | --- | --- | --- |
-| Which of my functions is slow? | `--include_files <script> <your package>`, single-threaded code only | Library time moves into your callers' self time; calls under threads, tasks, pytest or library callbacks vanish |
+| Which of my functions is slow? | `--include_files <your package>` | Library time moves into your callers' self time |
 | Is a C call (`json.dumps`, `re.match`) slow? | Default | `--ignore_c_function` moves C time into the caller |
-| How often is my function called? | Default, or `--include_files` if every caller is in the listed files | Counts are exact only for calls whose whole stack is included |
+| How often is my function called? | Default, or `--include_files` on its file | Calls through C (an `lru_cache` hit, a `partial`) leave no slice |
 | Where does the library spend time? | Default, `--exclude_files` for noisy parts | Hooks inflate the small calls; confirm with the plain run |
 | How much does a fix save? | Uninstrumented timing, same options and input | Trace diffs overstate gains that remove calls |
 

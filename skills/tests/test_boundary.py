@@ -2,6 +2,7 @@
 
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 from support import REPO, SKILL_DIR, SKILLS, VIZQUERY_FLAGS
@@ -53,10 +54,13 @@ def test_skill_text_never_imports_or_reaches_into_viztracer():
 
 
 def test_documented_flags_exist(viztracer):
-    """Every --flag the skill documents is a real viztracer or vizquery flag."""
-    help_text = subprocess.run(
-        [viztracer, "--help"], capture_output=True, text=True, check=True
-    ).stdout
+    """Every --flag the skill documents is a real viztracer, vizcloud or vizquery flag."""
+    vizcloud = str(Path(viztracer).with_name("vizcloud"))
+    help_text = ""
+    for cmd in ([viztracer], [vizcloud, "upload"], [vizcloud, "download"]):
+        help_text += subprocess.run(
+            [*cmd, "--help"], capture_output=True, text=True, check=True
+        ).stdout
     known = set(re.findall(r"--[a-zA-Z][\w-]*", help_text)) | VIZQUERY_FLAGS
     documented = set()
     for path in SKILL_TEXT:
