@@ -3,7 +3,6 @@
 
 import asyncio
 import contextlib
-import copy
 import gzip
 import io
 import json
@@ -41,6 +40,45 @@ class TestTracer(BaseTmpl):
             with self.assertWarns(RuntimeWarning):
                 tracer.save()
 
+    def test_parse_is_read_only(self):
+        def f():
+            tracer.add_func_args("arg", 1)
+            logged.append(tracer.get_func_args())
+
+        raw = {"ph": "X", "name": "raw", "ts": 1, "dur": 1}
+        logged = [raw]
+        tracer = VizTracer(verbose=0, log_func_retval=True)
+        tracer.set_sync_marker()
+        for _ in range(2):
+            tracer.start()
+            tracer.add_raw(raw)
+            f()
+            tracer.stop()
+            tracer.parse()
+        # The logged dicts don't change, and the events of both runs are there
+        self.assertEqual(
+            logged,
+            [{"ph": "X", "name": "raw", "ts": 1, "dur": 1}, {"arg": 1}, {"arg": 1}],
+        )
+        events = tracer.data["traceEvents"]
+        self.assertEqual([e["name"] for e in events].count("raw"), 2)
+        self.assertEqual(
+            tracer.data["metadata"]["viztracer_sync_marker"], tracer.get_sync_marker()
+        )
+        args = [e.get("args") for e in events]
+        self.assertEqual(args.count({"arg": 1, "return_value": "None"}), 2)
+
+        # save() doesn't use tracer.data, and empties the buffer
+        tracer.data = {}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "result.json")
+            tracer.save(path)
+            with open(path) as f:
+                self.assertEqual(json.load(f)["traceEvents"], events)
+            tracer.save(path)
+            with open(path) as f:
+                self.assertEventNumber(json.load(f), 0)
+
     def test_dump_escaping(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = os.path.join(tmpdir, "result.json")
@@ -66,45 +104,28 @@ class TestTracer(BaseTmpl):
 
     def test_saved_report_metadata(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            for parsed in (False, True):
-                for file_info in (False, True):
-                    with self.subTest(parsed=parsed, file_info=file_info):
-                        tracer = VizTracer(tracer_entries=20, verbose=0)
-                        tracer.start()
-                        fib(7)
-                        tracer.set_sync_marker()
-                        tracer.stop()
-                        if parsed:
-                            tracer.parse()
-                            tracer.data["metadata"]["custom"] = {"label": "é\ud800"}
-                            if file_info:
-                                tracer.data["metadata"]["viztracer_file_info"] = {
-                                    "files": {"old.py": ["old\n", 1]},
-                                    "functions": {"old (old.py:1)": ["old.py", 1]},
-                                }
-                            original_metadata = copy.deepcopy(tracer.data["metadata"])
-                        suffix = ".json.gz" if parsed else ".json"
-                        path = os.path.join(tmpdir, "report" + suffix)
-                        tracer.save(path, file_info=file_info)
-                        opener = gzip.open if parsed else open
-                        with opener(path, "rt", encoding="utf-8") as f:
-                            metadata = json.load(f)["metadata"]
-                        self.assertEqual(metadata["viztracer_version"], __version__)
-                        self.assertTrue(metadata["viztracer_overflow"])
-                        self.assertEqual(
-                            metadata["viztracer_sync_marker"], tracer.get_sync_marker()
-                        )
-                        self.assertIn("viztracer_base_time_ns", metadata)
-                        if parsed:
-                            self.assertEqual(tracer.data["metadata"], original_metadata)
-                            self.assertEqual(metadata["custom"], {"label": "é\ud800"})
-                        if file_info:
-                            files = metadata["viztracer_file_info"]["files"]
-                            self.assertIn(fib.__code__.co_filename, files)
-                            if parsed:
-                                self.assertEqual(files["old.py"], ["old\n", 1])
-                        else:
-                            self.assertNotIn("viztracer_file_info", metadata)
+            for file_info in (False, True):
+                with self.subTest(file_info=file_info):
+                    tracer = VizTracer(tracer_entries=20, verbose=0)
+                    tracer.start()
+                    fib(7)
+                    tracer.set_sync_marker()
+                    tracer.stop()
+                    path = os.path.join(tmpdir, "report.json")
+                    tracer.save(path, file_info=file_info)
+                    with open(path, encoding="utf-8") as f:
+                        metadata = json.load(f)["metadata"]
+                    self.assertEqual(metadata["viztracer_version"], __version__)
+                    self.assertTrue(metadata["viztracer_overflow"])
+                    self.assertEqual(
+                        metadata["viztracer_sync_marker"], tracer.get_sync_marker()
+                    )
+                    self.assertIn("viztracer_base_time_ns", metadata)
+                    if file_info:
+                        files = metadata["viztracer_file_info"]["files"]
+                        self.assertIn(fib.__code__.co_filename, files)
+                    else:
+                        self.assertNotIn("viztracer_file_info", metadata)
 
     def test_overflow_warning(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -214,6 +235,7 @@ class TestCTracer(BaseTmpl):
         tracer.stop()
         entries1 = tracer.parse()
 
+        tracer.clear()
         tracer.start()
         fib(5)
         tracer.stop()
@@ -374,6 +396,7 @@ class TestTracerFilter(BaseTmpl):
         tracer.parse()
         self.assertEventNumber(tracer.data, 1)
 
+        tracer.clear()
         tracer.ignore_c_function = True
         tracer.start()
         lst = []
@@ -401,6 +424,7 @@ class TestTracerFeature(BaseTmpl):
         events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
         self.assertFalse("args" in events[0])
 
+        tracer.clear()
         tracer.log_func_retval = True
         tracer.start()
         fib(5)
@@ -524,6 +548,7 @@ class TestTracerFeature(BaseTmpl):
         self.assertEqual(span["tid"], collect["tid"])
         self.assertLess(collect["ts"], span["ts"])
         self.assertLess(span["ts"] + span["dur"], collect["ts"] + collect["dur"])
+        tracer.clear()
         tracer.log_gc = False
         tracer.start()
         gc.collect()

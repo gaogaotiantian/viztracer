@@ -80,7 +80,8 @@ to call ``tracer.terminate()``.
 Actions
 -------
 
-The only action is ``handle_data``, to add data to the trace when it's saved:
+The only action is ``handle_data``, to add data to the trace when it's saved. Return it for ``pre-save``,
+it's ignored for the other events:
 
 .. code-block:: python
 
