@@ -519,6 +519,7 @@ class TestForkSave(BaseTmpl):
                 processes[i] = t.fork_save(
                     output_file=os.path.join(tmpdir, str(i) + ".json")
                 )
+                t.clear()
 
             expected = {
                 5: 15,
@@ -535,6 +536,10 @@ class TestForkSave(BaseTmpl):
                 with open(path) as f:
                     data = json.load(f)
                 self.assertEventNumber(data, expected[i])
+                self.assertEqual(
+                    data["traceEvents"][0]["args"]["name"],
+                    multiprocessing.current_process().name,
+                )
                 if pid is None:
                     pid = data["traceEvents"][0]["pid"]
                 else:

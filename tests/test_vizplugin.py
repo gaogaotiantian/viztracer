@@ -37,7 +37,8 @@ class MyPlugin(VizPluginBase):
             )
             data["metadata"]["plugin_key"] = "plugin-value"
 
-        if m_type == "event" and payload["when"] == "pre-save":
+        if m_type == "event":
+            # Only pre-save calls the handler
             return {
                 "action": "handle_data",
                 "handler": f,
