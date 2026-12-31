@@ -16,6 +16,17 @@ from viztracer.patch import get_startup_config
 
 from .cmdline_tmpl import CmdlineTmpl
 
+# The patches don't recognize the commands of os.system()
+PRELUDE = """
+import os, shlex, subprocess, sys
+def system(*args):
+    args = [sys.executable, *args]
+    if sys.platform == "win32":
+        # cmd.exe removes the first and the last quote
+        return os.system(f'"{subprocess.list2cmdline(args)}"')
+    return os.system(shlex.join(args))
+"""
+
 CHILD = """
 def child_func():
     child_var = 1
@@ -42,7 +53,7 @@ class TestStartup(CmdlineTmpl):
             with open(child, "w") as f:
                 f.write(CHILD)
             output_path = os.path.join(tmpdir, "result.json")
-            script = f"child = {child!r}\n" + textwrap.dedent(script)
+            script = f"{PRELUDE}child = {child!r}\n" + textwrap.dedent(script)
             self.template(
                 ["viztracer", *args, "-o", output_path, "cmdline_test.py"],
                 expected_output_file=output_path,
@@ -85,7 +96,7 @@ class TestStartup(CmdlineTmpl):
 
     def test_unrecognized(self):
         cases = {
-            "system": 'os.system(f\'"{sys.executable}" "{child}"\')',
+            "system": "system(child)",
             "spawn": "os.spawnv(os.P_WAIT, sys.executable, [sys.executable, child])",
         }
         if sys.platform != "win32":
@@ -101,10 +112,7 @@ class TestStartup(CmdlineTmpl):
                 "os.waitpid(os.posix_spawn(sys.executable, [sys.executable, child],"
                 " os.environ), 0)"
             )
-            cases["module"] = (
-                "os.chdir(os.path.dirname(child));"
-                "os.system(f'{sys.executable} -Bmchild')"
-            )
+            cases["module"] = "os.chdir(os.path.dirname(child));system('-Bmchild')"
         for name, code in cases.items():
             with self.subTest(name=name):
                 data = self.trace(f"import ctypes, os, subprocess, sys\n{code}\n")
@@ -146,7 +154,7 @@ class TestStartup(CmdlineTmpl):
         # compiles without builtins.compile().
         for code in (
             "subprocess.run([sys.executable, '-c', 'import child'])",
-            'os.system(f\'"{sys.executable}" -c "import child"\')',
+            "system('-c', 'import child')",
         ):
             with self.subTest(code=code):
                 data = self.trace(
@@ -192,7 +200,7 @@ class TestStartup(CmdlineTmpl):
                         pass
                     if __name__ == "__main__":
                         if len(sys.argv) == 1:
-                            os.system(f"{{sys.executable}} {{__file__}} child")
+                            system(__file__, "child")
                         else:
                             ctx = multiprocessing.get_context({method!r})
                             p = ctx.Process(target=grandchild_func)
@@ -226,10 +234,9 @@ class TestStartup(CmdlineTmpl):
 
     def test_helper_names_in_code(self):
         # It's not the resource tracker or the fork server of multiprocessing
-        code = "def child_func(): 'resource_tracker forkserver'\nchild_func()"
-        data = self.trace(f"""
-            import os, sys
-            os.spawnv(os.P_WAIT, sys.executable, [sys.executable, "-c", {code!r}])
+        data = self.trace("""
+            os.chdir(os.path.dirname(child))
+            system("-c", "import child; 'resource_tracker forkserver'")
         """)
         self.assertEqual(list(self.count(data, "child_func").values()), [1])
 
@@ -336,7 +343,7 @@ class TestStartup(CmdlineTmpl):
         data = self.trace("""
             import os, sys
             os.chdir(os.path.dirname(child))
-            os.system(f'"{sys.executable}" -m viztracer --quiet -o child.json child.py')
+            system("-m", "viztracer", "--quiet", "-o", "child.json", "child.py")
             assert os.path.exists("child.json")
         """)
         self.assertEqual(self.count(data, "child_func"), {})
@@ -355,7 +362,7 @@ class TestStartup(CmdlineTmpl):
                 )
             data = self.trace(f"""
                 import os, sys
-                assert os.system(f'"{{sys.executable}}" "{sub}"') == 0
+                assert system({sub!r}) == 0
             """)
         self.assertTracedOnce(data)
 
@@ -365,7 +372,7 @@ class TestStartup(CmdlineTmpl):
             """
             import os, sys
             assert "VIZTRACER_CHILD_KWARGS" not in os.environ
-            os.system(f'"{sys.executable}" "{child}"')
+            system(child)
             """,
             args=["--ignore_multiprocess"],
         )
@@ -376,14 +383,14 @@ class TestStartup(CmdlineTmpl):
             assert "VIZTRACER_CHILD_KWARGS" in os.environ
             get_tracer().stop()
             assert "VIZTRACER_CHILD_KWARGS" not in os.environ
-            os.system(f'"{sys.executable}" "{child}"')
+            system(child)
         """)
         self.assertEqual(self.count(data, "child_func"), {})
 
         # The file with the key of the report server is not read with -I
         data = self.trace("""
             import os, sys
-            os.system(f'"{sys.executable}" -I "{child}"')
+            system("-I", child)
         """)
         self.assertEqual(self.count(data, "child_func"), {})
 
