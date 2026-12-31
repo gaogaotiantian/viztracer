@@ -297,6 +297,50 @@ class TestFlush(CmdlineTmpl):
             [names(events) for events, _ in chunks], [["event"], ["viztracer flush"]]
         )
 
+    def test_interrupted_flush(self):
+        # A signal handler can raise, flush or save before the events that
+        # flush() took are in a chunk
+        dump_metadata = VizTracer._dump_metadata
+
+        def flush_with_handler(tracer, handler):
+            handlers = [handler]
+
+            def interrupted(self):
+                if handlers:
+                    handlers.pop()()
+                return dump_metadata(self)
+
+            with unittest.mock.patch.object(VizTracer, "_dump_metadata", interrupted):
+                tracer.flush()
+
+        def interrupt():
+            raise KeyboardInterrupt
+
+        for name in ("raise", "flush", "save"):
+            with (
+                self.subTest(handler=name),
+                self.tracer(log_sparse=True) as (tracer, server),
+            ):
+                tracer.add_instant("event")
+                if name == "raise":
+                    with self.assertRaises(KeyboardInterrupt):
+                        flush_with_handler(tracer, interrupt)
+                elif name == "flush":
+                    flush_with_handler(tracer, tracer.flush)
+                else:
+                    # Like at exit, it doesn't start the tracer again
+                    def save():
+                        tracer.stop()
+                        tracer.save()
+
+                    flush_with_handler(tracer, save)
+                if name != "save":
+                    tracer.stop()
+                    tracer.save()
+                chunks = server.read_chunks(server.conn)
+                recorded = [n for events, _ in chunks for n in names(events)]
+                self.assertEqual(recorded.count("event"), 1)
+
     def test_stalled_server(self):
         self.assertGreater(FLUSH_TIMEOUT, 5)
         stderr = io.StringIO()

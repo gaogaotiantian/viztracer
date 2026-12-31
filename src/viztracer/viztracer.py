@@ -237,13 +237,10 @@ class VizTracer(Tracer):
                 self.report_endpoint = endpoint
 
         self._flush_lock = threading.RLock()
-        self._reset_stream()
         # The connection broke during a flush(), so there is nothing to save
         self._stream_lost = False
-        # The thread that takes events from the buffer in flush(). They are
-        # neither in the buffer nor in _unsent then
-        self._flush_taking_thread: int | None = None
         self._sigterm_deferred = False
+        self._reset_stream()
 
         self._exiting = False
         self._sigterm_received = False
@@ -518,6 +515,12 @@ class VizTracer(Tracer):
         # The state of flush() for a new connection. A process forked without
         # our hooks inherits the connection, but it must not send to it
         self._connection_pid = os.getpid()
+        # The thread that takes events from the buffer in flush(). The code this
+        # runs can't control the tracer
+        self._flush_taking_thread: int | None = None
+        # The events that flush() took from the buffer, and what
+        # _dump_and_swap() returned for them, until they are in _unsent
+        self._taken: tuple[io.BytesIO, list[DumpResult | None]] | None = None
         # The chunk that is being sent, and the sizes of what was sent of it
         self._unsent = memoryview(b"")
         self._sent_sizes: list[int] = []
@@ -851,6 +854,8 @@ class VizTracer(Tracer):
         """
         if self.stream_interval <= 0:
             raise RuntimeError("flush() only works with stream_interval above 0")
+        if self._flush_taking_thread == threading.get_ident():
+            raise RuntimeError("flush() can't be called from code run by the tracer")
         # If another thread is flushing, wait until its chunk is sent: the
         # caller may be about to kill the process
         lock = self._flush_lock  # A forked child gets another one
@@ -862,6 +867,8 @@ class VizTracer(Tracer):
                 # Not tracing, or not our connection
                 return
             # The previous flush() may have been interrupted
+            self._send_unsent(sock, FLUSH_TIMEOUT)
+            self._pack_chunk()
             self._send_unsent(sock, FLUSH_TIMEOUT)
             start = self.getts()
             total_events = self._take_chunk()
@@ -900,7 +907,7 @@ class VizTracer(Tracer):
         # A signal handler can run after any call. map() and extend() are C
         # code, so it can't come between taking the events and keeping them
         results: list[DumpResult | None] = []
-        total_events = 0
+        self._taken = (file, results)
         self._flush_taking_thread = threading.get_ident()
         try:
             results.extend(
@@ -912,35 +919,49 @@ class VizTracer(Tracer):
                 )
             )
         finally:
-            if results and (result := results[0]) is not None:
-                total_events = result["total_entries"]
-                # The server needs every function once
-                sent = self._sent_functions
-                functions: Functions = {
-                    name: location
-                    for name, location in result["functions"].items()
-                    if name not in sent or (location is not None and sent[name] is None)
-                }
-                sent.update(functions)
-                trailer: Trailer = {
-                    "metadata": {
-                        "viztracer_overflow": result["overflow"],
-                        **self._dump_metadata(),
-                    },
-                    "functions": functions,
-                    "total_events": result["event_count"],
-                    "pid": self._get_pid(),
-                }
-                if self.report_server_process is not None:
-                    trailer["output_file"] = self._default_output_file()
-                file.write(b"\0" + json.dumps(trailer).encode("utf-8") + b"\0")
-                self._sent_sizes = []
-                self._unsent = file.getbuffer()
             self._flush_taking_thread = None
             if self._sigterm_deferred:
                 self._sigterm_deferred = False
                 self._sigterm_handler(signal.SIGTERM, sys._getframe())
-        return total_events
+        self._pack_chunk()
+        return results[0]["total_entries"] if results[0] is not None else 0
+
+    def _pack_chunk(self) -> None:
+        # Make a chunk of the events in _taken. If a signal handler interrupts
+        # this and calls flush() or save(), that packs and sends the chunk
+        taken = self._taken
+        if taken is None:
+            return
+        file, results = taken
+        if not results or (result := results[0]) is None:
+            self._taken = None
+            return
+        # The server needs every function once
+        sent = self._sent_functions
+        functions: Functions = {
+            name: location
+            for name, location in result["functions"].items()
+            if name not in sent or (location is not None and sent[name] is None)
+        }
+        trailer: Trailer = {
+            "metadata": {
+                "viztracer_overflow": result["overflow"],
+                **self._dump_metadata(),
+            },
+            "functions": functions,
+            "total_events": result["event_count"],
+            "pid": self._get_pid(),
+        }
+        if self.report_server_process is not None:
+            trailer["output_file"] = self._default_output_file()
+        data = b"\0".join((file.getbuffer(), json.dumps(trailer).encode("utf-8"), b""))
+        unsent, sizes = memoryview(data), list[int]()
+        # No calls from here, so no signal handler until it's all set
+        if self._taken is taken:
+            self._unsent = unsent
+            self._sent_sizes = sizes
+            self._taken = None
+            sent.update(functions)
 
     def _send_unsent(self, sock: socket.socket, timeout: float | None) -> None:
         # timeout is for the server to accept any data, not for all of it
@@ -1085,6 +1106,8 @@ class VizTracer(Tracer):
         # Send the last chunk, which has no pid and no NUL at the end
         if self.report_socket is not None:
             self._send_unsent(self.report_socket, None)
+            self._pack_chunk()
+            self._send_unsent(self.report_socket, None)
         writer = EventWriter(cast(BinaryIO, file))
         self._write_events(writer)
         trailer: Trailer = {
@@ -1154,8 +1177,8 @@ class VizTracer(Tracer):
         # finish, exit_routine() terminates the process by SIGTERM after it
         self._sigterm_received = True
         if self._flush_taking_thread == threading.get_ident():
-            # Saving now would lose the events flush() is taking, it calls this
-            # again after that
+            # The code that flush() runs then can't stop the tracer. flush() calls
+            # this again after that
             self._sigterm_deferred = True
             return
         exit_funcs = (self.exit_routine, multiprocessing.util._exit_function)  # type: ignore[attr-defined]
