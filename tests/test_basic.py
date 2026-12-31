@@ -177,7 +177,6 @@ class TestVizTracerBasic(BaseTmpl):
         fib(5)
         tracer.stop()
         tracer.parse()
-        tracer.clear()
         with tempfile.TemporaryDirectory() as tmpdir:
             for file_path in [
                 ["result2.json"],
@@ -538,12 +537,8 @@ class TestForkSave(BaseTmpl):
                     data = json.load(f)
                 self.assertEventNumber(data, expected[i])
                 self.assertEqual(
-                    [
-                        e["args"]["name"]
-                        for e in data["traceEvents"]
-                        if e["name"] == "process_name"
-                    ],
-                    [multiprocessing.current_process().name],
+                    data["traceEvents"][0]["args"]["name"],
+                    multiprocessing.current_process().name,
                 )
                 if pid is None:
                     pid = data["traceEvents"][0]["pid"]

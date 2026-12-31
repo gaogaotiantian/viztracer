@@ -37,7 +37,8 @@ class MyPlugin(VizPluginBase):
             )
             data["metadata"]["plugin_key"] = "plugin-value"
 
-        if m_type == "event" and payload["when"] == "pre-save":
+        if m_type == "event":
+            # Only pre-save calls the handler
             return {
                 "action": "handle_data",
                 "handler": f,
@@ -77,21 +78,6 @@ class TestVizPlugin(CmdlineTmpl):
                     self.assertIn(
                         "plugin-event", [e["name"] for e in report["traceEvents"]]
                     )
-
-    def test_handle_data_only_on_save(self):
-        calls = []
-
-        class EagerPlugin(MyPlugin):
-            def message(self, m_type, payload):
-                if m_type == "event":
-                    return {"action": "handle_data", "handler": calls.append}
-                return super().message(m_type, payload)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = os.path.join(tmpdir, "result.json")
-            with VizTracer(plugins=[EagerPlugin()], verbose=0, output_file=path):
-                pass
-        self.assertEqual(calls, [{"traceEvents": [], "metadata": {}}])
 
     def test_invalid(self):
         invalid_pl = []

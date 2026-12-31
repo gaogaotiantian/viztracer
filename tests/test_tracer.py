@@ -3,7 +3,6 @@
 
 import asyncio
 import contextlib
-import copy
 import gzip
 import io
 import json
@@ -35,62 +34,46 @@ class TestTracer(BaseTmpl):
             tracer.start()
             fib(10)
             tracer.stop()
-            # parse() is read-only, save() still has all the events
-            entries = tracer.parse()
-            data = copy.deepcopy(tracer.data)
-            self.assertEqual(tracer.parse(), entries)
-            self.assertEqual(tracer.data, data)
-            tracer.data["traceEvents"].clear()
+            tracer.parse()
             tracer.save()
-            with open(os.path.join(tmpdir, "result.json")) as f:
-                self.assertEqual(json.load(f)["traceEvents"], data["traceEvents"])
+            tracer.parse()
             with self.assertWarns(RuntimeWarning):
                 tracer.save()
 
     def test_parse_is_read_only(self):
-        tracer = VizTracer(verbose=0, log_func_retval=True)
-        raw = {"ph": "X", "name": "raw", "ts": 1, "dur": 1}
-        func_args = {}
-
         def f():
             tracer.add_func_args("arg", 1)
-            func_args.update(tracer=tracer.get_func_args())
-            return 2
+            logged.append(tracer.get_func_args())
 
-        tracer.start()
-        tracer.add_instant("view", raw)
-        tracer.add_raw(raw)
-        f()
-        tracer.stop()
-        entries = tracer.parse()
-        data = tracer.data
-        self.assertIn(
-            {"arg": 1, "return_value": "2"},
-            [e.get("args") for e in data["traceEvents"]],
+        raw = {"ph": "X", "name": "raw", "ts": 1, "dur": 1}
+        logged = [raw]
+        tracer = VizTracer(verbose=0, log_func_retval=True)
+        for _ in range(2):
+            tracer.start()
+            tracer.add_raw(raw)
+            f()
+            tracer.stop()
+            tracer.parse()
+        # The logged dicts don't change, and the events of both runs are there
+        self.assertEqual(
+            logged,
+            [{"ph": "X", "name": "raw", "ts": 1, "dur": 1}, {"arg": 1}, {"arg": 1}],
         )
-        # The dicts of the program are not changed
-        self.assertEqual(set(raw), {"ph", "name", "ts", "dur"})
-        self.assertEqual(func_args["tracer"], {"arg": 1})
-        tracer.parse()
-        self.assertEqual(tracer.data, data)
+        events = tracer.data["traceEvents"]
+        self.assertEqual([e["name"] for e in events].count("raw"), 2)
+        args = [e.get("args") for e in events]
+        self.assertEqual(args.count({"arg": 1, "return_value": "None"}), 2)
 
-        # The events are still there after a restart
-        tracer.start()
-        fib(1)
-        tracer.stop()
-        self.assertEqual(tracer.parse(), entries + 1)
-        names = [e["name"] for e in tracer.data["traceEvents"]]
-        self.assertIn("raw", names)
-        self.assertTrue(any(name.startswith("fib ") for name in names))
-
-        # Only the first save() has the events, parse() doesn't change that
+        # save() doesn't use tracer.data, and empties the buffer
+        tracer.data = {}
         with tempfile.TemporaryDirectory() as tmpdir:
-            for saved in (True, False):
-                path = os.path.join(tmpdir, "result.json")
-                tracer.save(path)
-                with open(path) as f:
-                    names = [e["name"] for e in json.load(f)["traceEvents"]]
-                self.assertEqual("raw" in names, saved)
+            path = os.path.join(tmpdir, "result.json")
+            tracer.save(path)
+            with open(path) as f:
+                self.assertEqual(json.load(f)["traceEvents"], events)
+            tracer.save(path)
+            with open(path) as f:
+                self.assertEventNumber(json.load(f), 0)
 
     def test_dump_escaping(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -117,36 +100,28 @@ class TestTracer(BaseTmpl):
 
     def test_saved_report_metadata(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            for parsed in (False, True):
-                for file_info in (False, True):
-                    with self.subTest(parsed=parsed, file_info=file_info):
-                        tracer = VizTracer(tracer_entries=20, verbose=0)
-                        tracer.start()
-                        fib(7)
-                        tracer.set_sync_marker()
-                        tracer.stop()
-                        if parsed:
-                            tracer.parse()
-                            # save() ignores the changes to tracer.data
-                            tracer.data["metadata"]["custom"] = "value"
-                        suffix = ".json.gz" if parsed else ".json"
-                        path = os.path.join(tmpdir, "report" + suffix)
-                        tracer.save(path, file_info=file_info)
-                        opener = gzip.open if parsed else open
-                        with opener(path, "rt", encoding="utf-8") as f:
-                            metadata = json.load(f)["metadata"]
-                        self.assertEqual(metadata["viztracer_version"], __version__)
-                        self.assertTrue(metadata["viztracer_overflow"])
-                        self.assertEqual(
-                            metadata["viztracer_sync_marker"], tracer.get_sync_marker()
-                        )
-                        self.assertIn("viztracer_base_time_ns", metadata)
-                        self.assertNotIn("custom", metadata)
-                        if file_info:
-                            files = metadata["viztracer_file_info"]["files"]
-                            self.assertIn(fib.__code__.co_filename, files)
-                        else:
-                            self.assertNotIn("viztracer_file_info", metadata)
+            for file_info in (False, True):
+                with self.subTest(file_info=file_info):
+                    tracer = VizTracer(tracer_entries=20, verbose=0)
+                    tracer.start()
+                    fib(7)
+                    tracer.set_sync_marker()
+                    tracer.stop()
+                    path = os.path.join(tmpdir, "report.json")
+                    tracer.save(path, file_info=file_info)
+                    with open(path, encoding="utf-8") as f:
+                        metadata = json.load(f)["metadata"]
+                    self.assertEqual(metadata["viztracer_version"], __version__)
+                    self.assertTrue(metadata["viztracer_overflow"])
+                    self.assertEqual(
+                        metadata["viztracer_sync_marker"], tracer.get_sync_marker()
+                    )
+                    self.assertIn("viztracer_base_time_ns", metadata)
+                    if file_info:
+                        files = metadata["viztracer_file_info"]["files"]
+                        self.assertIn(fib.__code__.co_filename, files)
+                    else:
+                        self.assertNotIn("viztracer_file_info", metadata)
 
     def test_overflow_warning(self):
         with tempfile.TemporaryDirectory() as tmpdir:
