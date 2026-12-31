@@ -115,8 +115,7 @@ class TestAsyncTaskLifetime(BaseTmpl):
                     tracer.stop()
                     if parse:
                         tracer.parse()
-                    else:
-                        tracer.clear()
+                    tracer.clear()
                     gc.collect()
                     self.assertIsNone(ref())
 

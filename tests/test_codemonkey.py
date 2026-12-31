@@ -123,6 +123,32 @@ class TestInstrumentation(CmdlineTmpl):
         """
         self.check_instrument(["--log_var", "x"], script)
 
+    def test_assign_targets(self):
+        script = """
+            class A:
+                pass
+
+            d = {}
+
+            def get():
+                return d
+
+            def f():
+                a = [A()]
+                get()["k"], a[-1].x, [*b], () = 1, 2, "b", []
+                assert (d, a[0].x, b) == ({"k": 1}, 2, ["b"])
+
+            f()
+        """
+        for args, logged in (
+            (["--log_var", ".*"], "b = ['b']"),
+            (["--log_number", ".*"], "b = ['b']"),
+            (["--log_attr", ".*"], "a[...].x = 2"),
+            (["--log_func_exec", ".*"], "b = ['b']"),
+        ):
+            with self.subTest(args=args):
+                self.check_instrument(args, script, [logged])
+
     def test_docstring(self):
         script = """
             def f(x):

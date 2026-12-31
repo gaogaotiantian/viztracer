@@ -53,8 +53,11 @@ class Tracer:
         ...
 
     def clear(self) -> None: ...
-    def dump(self, f: BinaryIO, pid: int, process_name: str) -> DumpResult:
-        """write the buffer to f as comma-separated JSON events, no brackets"""
+    def dump(
+        self, f: BinaryIO, pid: int, process_name: str, consume: bool = True
+    ) -> DumpResult:
+        """write the buffer to f as comma-separated JSON events, no brackets.
+        The buffer is emptied unless consume is False"""
         ...
 
     def setignorestackcounter(self, value: int, /) -> int:

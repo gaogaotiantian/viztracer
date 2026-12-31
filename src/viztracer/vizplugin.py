@@ -3,14 +3,10 @@
 
 
 import sys
-import weakref
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import Any, Sequence
 
 from . import __version__
 from .util import color_print, compare_version
-
-if TYPE_CHECKING:
-    from .viztracer import VizTracer  # pragma: no cover
 
 
 class VizPluginError(Exception):
@@ -55,10 +51,7 @@ class VizPluginBase:
 
 
 class VizPluginManager:
-    def __init__(
-        self, tracer: "VizTracer", plugins: Sequence[VizPluginBase | str] | None
-    ):
-        self._tracer_ref = weakref.ref(tracer)
+    def __init__(self, plugins: Sequence[VizPluginBase | str] | None):
         self._plugins: list[VizPluginBase] = []
         if plugins:
             for plugin in plugins:
@@ -114,7 +107,11 @@ class VizPluginManager:
             sys.exit(1)
 
     def _send_message(
-        self, plugin: VizPluginBase, m_type: str, payload: dict[str, Any]
+        self,
+        plugin: VizPluginBase,
+        m_type: str,
+        payload: dict[str, Any],
+        data: dict[str, Any] | None = None,
     ) -> None:
         # this is the only interface to communicate with vizplugin
         # in the future we may need to do version compatibility
@@ -125,15 +122,16 @@ class VizPluginManager:
         if m_type == "command":
             self.assert_success(plugin, payload, ret)
         else:
-            self.resolve(support_version, ret)
+            self.resolve(support_version, ret, data)
 
     @property
     def has_plugin(self) -> bool:
         return len(self._plugins) > 0
 
-    def event(self, when: str) -> None:
+    def event(self, when: str, data: dict[str, Any] | None = None) -> None:
+        # data is what the handle_data action can add to, only for pre-save
         for plugin in self._plugins:
-            self._send_message(plugin, "event", {"when": when})
+            self._send_message(plugin, "event", {"when": when}, data)
 
     def command(self, cmd: dict[str, Any]) -> None:
         for plugin in self._plugins:
@@ -151,10 +149,10 @@ class VizPluginManager:
         if not ret or "success" not in ret or not ret["success"]:
             raise VizPluginError(f"{plugin} failed to process {cmd}")
 
-    def resolve(self, version: str, ret: dict[str, Any] | None) -> None:
+    def resolve(
+        self, version: str, ret: dict[str, Any] | None, data: dict[str, Any] | None
+    ) -> None:
         if not ret or "action" not in ret:
             return
-        tracer = self._tracer_ref()
-        if tracer is not None:
-            if ret["action"] == "handle_data":
-                ret["handler"](tracer.data)
+        if ret["action"] == "handle_data" and data is not None:
+            ret["handler"](data)

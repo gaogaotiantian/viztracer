@@ -72,6 +72,7 @@ class TestReportServer(CmdlineTmpl):
             [
                 "viztracer",
                 "--report_server",
+                "--quiet",
                 "-o",
                 "result.json",
             ]
@@ -80,12 +81,12 @@ class TestReportServer(CmdlineTmpl):
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
             text=True,
         )
 
-        out, _ = p.communicate("\n")
-        self.assertIn("No reports collected, nothing to save.", out)
+        _, err = p.communicate("\n")
+        self.assertIn("No reports collected, nothing to save.", err)
 
     @unittest.skipIf(sys.platform == "win32", "Requires POSIX process groups")
     def test_process_group_signals(self):

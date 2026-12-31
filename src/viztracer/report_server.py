@@ -88,14 +88,17 @@ class ReportServer:
         if verbose == 0:
             args.append("--quiet")
 
+        # Read after the server exits. Unlike a pipe, a file can't fill up and block it
+        stderr = tempfile.TemporaryFile(buffering=0)
         proc = subprocess.Popen(
             args,
             bufsize=0,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=stderr,
             start_new_session=sys.platform != "win32",
         )
+        proc.stderr = stderr
         assert proc.stdout is not None
         try:
             line = proc.stdout.readline().strip()
@@ -334,8 +337,7 @@ class ReportServer:
 
     def save(self) -> None:
         if not self.fragments:
-            if self.verbose > 0:
-                safe_print("No reports collected, nothing to save.")
+            safe_print("No reports collected, nothing to save.", file=sys.stderr)
             return
         try:
             output_file = os.path.abspath(self.output_file)
@@ -351,14 +353,14 @@ class ReportServer:
                 same_line_print(
                     f"Dumping trace data, total entries: {writer.total_events}"
                 )
-                messages: list[tuple[str, dict[str, Any]]] = [
-                    ("total_entries", {"total_entries": writer.total_events})
-                ]
-                if {**(writer.metadata or {}), **writer.plugin_metadata}.get(
-                    "viztracer_overflow"
-                ):
-                    messages.append(("overflow", {}))
-                messages.append(("view_command", {"output_file": output_file}))
-                print_report_messages(messages, self.verbose)
+            messages: list[tuple[str, dict[str, Any]]] = [
+                ("total_entries", {"total_entries": writer.total_events})
+            ]
+            if {**(writer.metadata or {}), **writer.plugin_metadata}.get(
+                "viztracer_overflow"
+            ):
+                messages.append(("overflow", {}))
+            messages.append(("view_command", {"output_file": output_file}))
+            print_report_messages(messages, self.verbose)
         finally:
             self.fragments.clear()

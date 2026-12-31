@@ -841,7 +841,7 @@ class TestMultiprocessing(CmdlineTmpl):
             check_func=check_report,
             concurrency="multiprocessing",
         )
-        self.assertIn("buffer is full", result.stdout.decode())
+        self.assertIn("buffer is full", result.stderr.decode())
 
     def test_ignore_multiprocessing(self):
         def check_func(data):
@@ -1113,6 +1113,28 @@ class TestMultiprocessing(CmdlineTmpl):
             fork(False)
             t.join()
             assert blocked == {True: True, False: False}, blocked
+        """)
+
+        self.template(
+            ["viztracer", "-o", "result.json", "cmdline_test.py"],
+            expected_output_file="result.json",
+            script=script,
+        )
+
+    @unittest.skipIf("win32" in sys.platform, "Does not support Windows")
+    def test_os_fork_no_resource_warning(self):
+        # A warning in the child can deadlock if another thread was issuing one
+        script = textwrap.dedent("""
+            import os
+            import warnings
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                pid = os.fork()
+            if pid == 0:
+                os._exit(len(caught))
+            _, status = os.waitpid(pid, 0)
+            assert status == 0
         """)
 
         self.template(
