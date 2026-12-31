@@ -1,8 +1,11 @@
 import platform
+import shutil
 import sys
+import tempfile
+from pathlib import Path
 
 import setuptools
-from setuptools.command.build_py import build_py
+from setuptools.command.editable_wheel import editable_wheel
 
 # Determine which attach binary to take into package
 package_data = {
@@ -45,26 +48,32 @@ elif sys.platform in ("linux", "linux2"):
         )
 
 
-class BuildPy(build_py):
-    # Install the startup files next to the package, Python only reads them in
-    # site-packages
-    startup_files = ["viztracer.pth", "viztracer.start"]
+# Python reads these when it starts. They have to be in site-packages, not in the
+# package.
+STARTUP_FILES = ["viztracer.pth", "viztracer.start"]
+package_data["viztracer"].extend(f"../{name}" for name in STARTUP_FILES)
 
+
+class EditableWheel(editable_wheel):
     def run(self):
-        super().run()
-        if not self.editable_mode:
-            for name in self.startup_files:
-                self.copy_file(f"src/{name}", f"{self.build_lib}/{name}")
+        # An editable wheel only has the path of src, add the startup files.
+        # Build the wheel again to list them in RECORD, or uv doesn't uninstall
+        # them and Python prints an error whenever it starts.
+        from wheel.wheelfile import WheelFile  # setuptools vendors it
 
-    def get_outputs(self, include_bytecode=1):
-        outputs = super().get_outputs(include_bytecode)
-        if not self.editable_mode:
-            outputs.extend(f"{self.build_lib}/{name}" for name in self.startup_files)
-        return outputs
+        super().run()
+        for path in Path(self.dist_dir).glob("viztracer-*editable*.whl"):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                with WheelFile(path) as wheel:
+                    wheel.extractall(tmpdir)
+                for name in STARTUP_FILES:
+                    shutil.copy(f"src/{name}", tmpdir)
+                with WheelFile(path, "w") as wheel:
+                    wheel.write_files(tmpdir)
 
 
 setuptools.setup(
-    cmdclass={"build_py": BuildPy},
+    cmdclass={"editable_wheel": EditableWheel},
     py_modules=["_viztracer_startup"],
     packages=setuptools.find_namespace_packages("src"),
     package_dir={"": "src"},
