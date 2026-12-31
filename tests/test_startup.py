@@ -277,17 +277,15 @@ class TestStartup(CmdlineTmpl):
         """)
         self.assertEqual(list(self.count(data, "child_func").values()), [1])
 
-    def test_missing_plugin(self):
-        # The program still runs, without tracing
+    def run_failing_tracer(self, *prefix, **kwargs):
+        # The hook connects, then it can't create the tracer. The program still
+        # runs, without tracing. Returns its stderr.
         with socket.create_server(("127.0.0.1", 0)) as server:
-            kwargs = {
-                "report_endpoint": f"127.0.0.1:{server.getsockname()[1]}",
-                "plugins": ["no_such_plugin"],
-            }
+            kwargs["report_endpoint"] = f"127.0.0.1:{server.getsockname()[1]}"
             env = {**os.environ, "VIZTRACER_CHILD_KWARGS": json.dumps(kwargs)}
             code = "from viztracer import get_tracer; print(get_tracer())"
             proc = subprocess.Popen(
-                [sys.executable, "-c", code],
+                [*prefix, sys.executable, "-c", code],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -300,7 +298,18 @@ class TestStartup(CmdlineTmpl):
                 stdout, stderr = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(stdout.strip(), "None")
+        return stderr
+
+    def test_missing_plugin(self):
+        stderr = self.run_failing_tracer(plugins=["no_such_plugin"])
         self.assertIn("no_such_plugin", stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "Can't delete the working directory")
+    def test_deleted_cwd(self):
+        tmpdir = tempfile.mkdtemp()
+        command = 'cd "$0"; rmdir "$0"; exec "$@"'
+        stderr = self.run_failing_tracer("sh", "-c", command, tmpdir)
+        self.assertNotIn("Traceback", stderr)
 
     def test_silent_server(self):
         # Something else listens on the port and never answers

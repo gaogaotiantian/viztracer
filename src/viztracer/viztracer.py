@@ -287,6 +287,9 @@ class VizTracer(Tracer):
         if monkey.source_processor is None and not monkey.ast_transformers:
             return
 
+        # Before changing the interpreter, it could fail
+        self._pycache_dir = tempfile.mkdtemp(prefix="viztracer_pycache_")
+
         # Instrument every module compiled from now on, the program and the
         # modules it imports
         builtins.compile = monkey.compile  # type: ignore
@@ -295,7 +298,6 @@ class VizTracer(Tracer):
         # instrumented. py_compile and compileall ignore dont_write_bytecode,
         # but they write to the empty pycache_prefix, which nothing reads.
         sys.dont_write_bytecode = True
-        self._pycache_dir = tempfile.mkdtemp(prefix="viztracer_pycache_")
         self._pycache_pid = os.getpid()
         sys.pycache_prefix = self._pycache_dir
         atexit.register(self._remove_pycache_dir)
