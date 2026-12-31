@@ -443,7 +443,8 @@ class TestFlush(CmdlineTmpl):
             tracer.add_instant("large", "x" * (30 << 20))
             flush = threading.Thread(target=tracer.flush)
             flush.start()
-            time.sleep(0.3)  # It waits for us to read
+            while not tracer._flushing:
+                time.sleep(0.01)
 
             def save():
                 tracer.stop()
@@ -455,6 +456,7 @@ class TestFlush(CmdlineTmpl):
             flush.join()
             thread.join()
         self.assertEqual(names(chunks[0][0]), ["large"])
+        self.assertIn("pid", chunks[0][1])
         self.assertNotIn("pid", chunks[-1][1])
 
     def test_small_buffer(self):

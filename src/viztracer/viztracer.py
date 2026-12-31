@@ -1125,6 +1125,9 @@ class VizTracer(Tracer):
             if True in acquired:
                 try:
                     self._close_report_socket()
+                    # It can have events if sending failed. An interrupted
+                    # flush() adds to this list, so keep it
+                    self._taken.clear()
                     self._stream_lost = False
                 finally:
                     lock.release()
