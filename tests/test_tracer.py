@@ -35,9 +35,15 @@ class TestTracer(BaseTmpl):
             tracer.start()
             fib(10)
             tracer.stop()
-            tracer.parse()
+            # parse() is read-only, save() still has all the events
+            entries = tracer.parse()
+            data = copy.deepcopy(tracer.data)
+            self.assertEqual(tracer.parse(), entries)
+            self.assertEqual(tracer.data, data)
+            tracer.data["traceEvents"].clear()
             tracer.save()
-            tracer.parse()
+            with open(os.path.join(tmpdir, "result.json")) as f:
+                self.assertEqual(json.load(f)["traceEvents"], data["traceEvents"])
             with self.assertWarns(RuntimeWarning):
                 tracer.save()
 
@@ -76,13 +82,8 @@ class TestTracer(BaseTmpl):
                         tracer.stop()
                         if parsed:
                             tracer.parse()
-                            tracer.data["metadata"]["custom"] = {"label": "é\ud800"}
-                            if file_info:
-                                tracer.data["metadata"]["viztracer_file_info"] = {
-                                    "files": {"old.py": ["old\n", 1]},
-                                    "functions": {"old (old.py:1)": ["old.py", 1]},
-                                }
-                            original_metadata = copy.deepcopy(tracer.data["metadata"])
+                            # save() ignores the changes to tracer.data
+                            tracer.data["metadata"]["custom"] = "value"
                         suffix = ".json.gz" if parsed else ".json"
                         path = os.path.join(tmpdir, "report" + suffix)
                         tracer.save(path, file_info=file_info)
@@ -95,14 +96,10 @@ class TestTracer(BaseTmpl):
                             metadata["viztracer_sync_marker"], tracer.get_sync_marker()
                         )
                         self.assertIn("viztracer_base_time_ns", metadata)
-                        if parsed:
-                            self.assertEqual(tracer.data["metadata"], original_metadata)
-                            self.assertEqual(metadata["custom"], {"label": "é\ud800"})
+                        self.assertNotIn("custom", metadata)
                         if file_info:
                             files = metadata["viztracer_file_info"]["files"]
                             self.assertIn(fib.__code__.co_filename, files)
-                            if parsed:
-                                self.assertEqual(files["old.py"], ["old\n", 1])
                         else:
                             self.assertNotIn("viztracer_file_info", metadata)
 
@@ -214,6 +211,7 @@ class TestCTracer(BaseTmpl):
         tracer.stop()
         entries1 = tracer.parse()
 
+        tracer.clear()
         tracer.start()
         fib(5)
         tracer.stop()
@@ -374,6 +372,7 @@ class TestTracerFilter(BaseTmpl):
         tracer.parse()
         self.assertEventNumber(tracer.data, 1)
 
+        tracer.clear()
         tracer.ignore_c_function = True
         tracer.start()
         lst = []
@@ -401,6 +400,7 @@ class TestTracerFeature(BaseTmpl):
         events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
         self.assertFalse("args" in events[0])
 
+        tracer.clear()
         tracer.log_func_retval = True
         tracer.start()
         fib(5)
@@ -524,6 +524,7 @@ class TestTracerFeature(BaseTmpl):
         self.assertEqual(span["tid"], collect["tid"])
         self.assertLess(collect["ts"], span["ts"])
         self.assertLess(span["ts"] + span["dur"], collect["ts"] + collect["dur"])
+        tracer.clear()
         tracer.log_gc = False
         tracer.start()
         gc.collect()

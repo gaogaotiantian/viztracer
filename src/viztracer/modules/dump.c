@@ -569,8 +569,8 @@ write_event(Dump* d, struct EventNode* node)
         write_fee_name(w, node);
         W_LIT(w, "\"");
         if (node->data.fee.args) {
-            // The args dict belongs to the tracer node and is cleared with
-            // it right after, so the return value can be merged in
+            // The args dict belongs to the tracer node, so the return value can
+            // be merged in. Doing it again in another dump() changes nothing
             if (node->data.fee.retval) {
                 PyDict_SetItemString(node->data.fee.args, "return_value", node->data.fee.retval);
             }
@@ -654,11 +654,12 @@ write_meta(Writer* w, unsigned long pid, unsigned long tid, const char* kind, Py
 // surrounding "traceEvents" array and the report header/footer. The events
 // are written in order: the process metadata, the thread names, then the
 // events and the async task names.
+// The buffer is emptied, unless consume is false.
 PyObject*
 tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
 {
     PyObject* file = NULL;
-    static char* kwlist[] = {"f", "pid", "process_name", NULL};
+    static char* kwlist[] = {"f", "pid", "process_name", "consume", NULL};
     // SNAPTRACE_THREAD_PROTECT_START/END delimit a C scope, everything used
     // after or inside them is declared here
     Dump d = {0};
@@ -674,8 +675,9 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     unsigned long metadata_count = 2;
     uint8_t overflowed = 0;
     int log_async = 0;
+    int consume = 1;
 
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "OlO", kwlist, &file, &pid, &process_name)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "OlO|p", kwlist, &file, &pid, &process_name, &consume)) {
         return NULL;
     }
     if (check_stopped(self) < 0) {
@@ -730,17 +732,21 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
         if (!d.w.failed) {
             write_event(&d, curr);
         }
-        // dump() consumes the buffer whether it succeeds or not: the events
-        // that were already written are gone, so the unwritten ones can't be
-        // kept
-        clear_node(curr);
+        // A consuming dump() empties the buffer whether it succeeds or not: the
+        // events that were already written are gone, so the unwritten ones
+        // can't be kept
+        if (consume) {
+            clear_node(curr);
+        }
         curr = curr + 1;
         if (curr == self->buffer + self->buffer_size) {
             curr = self->buffer;
         }
         counter += 1;
     }
-    self->buffer_tail_idx = self->buffer_head_idx;
+    if (consume) {
+        self->buffer_tail_idx = self->buffer_head_idx;
+    }
 
     // The async tasks get their thread names last
     if (d.task_dict != NULL) {

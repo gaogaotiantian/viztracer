@@ -177,6 +177,7 @@ class TestVizTracerBasic(BaseTmpl):
         fib(5)
         tracer.stop()
         tracer.parse()
+        tracer.clear()
         with tempfile.TemporaryDirectory() as tmpdir:
             for file_path in [
                 ["result2.json"],
@@ -519,6 +520,7 @@ class TestForkSave(BaseTmpl):
                 processes[i] = t.fork_save(
                     output_file=os.path.join(tmpdir, str(i) + ".json")
                 )
+                t.clear()
 
             expected = {
                 5: 15,

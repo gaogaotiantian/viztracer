@@ -213,7 +213,6 @@ class VizTracer(Tracer):
         # start() was called without a matching stop(), the tracer itself is
         # only enabled outside of log_sparse
         self._started = False
-        self.parsed = False
         self.tracer_entries = tracer_entries
         self.data: dict[str, Any] = {}
         self.total_entries = 0
@@ -257,7 +256,7 @@ class VizTracer(Tracer):
 
         # load in plugins
         self.plugins = plugins
-        self._plugin_manager = VizPluginManager(self, plugins)
+        self._plugin_manager = VizPluginManager(plugins)
 
         if log_torch:
             # To generate an import error if torch is not installed
@@ -611,7 +610,6 @@ class VizTracer(Tracer):
             self._claim()
             self._started = True
             try:
-                self.parsed = False
                 if self.log_torch:
                     from torch.profiler import profile, supported_activities  # type: ignore
 
@@ -692,32 +690,32 @@ class VizTracer(Tracer):
         super().clear()
 
     @_control
-    def dump(self, f: BinaryIO, pid: int, process_name: str) -> "DumpResult":
-        return super().dump(f, pid, process_name)
+    def dump(
+        self, f: BinaryIO, pid: int, process_name: str, consume: bool = True
+    ) -> "DumpResult":
+        return super().dump(f, pid, process_name, consume)
 
     @_control
     def parse(self) -> int:
-        # parse() is also performance sensitive. We could have a lot of entries
-        # in buffer, so try not to add any overhead when parsing
-        # We parse the buffer into Chrome Trace Event Format
+        # Soft deprecated, use save() and read the report instead. This only
+        # sets self.data to a copy of the buffer in Chrome Trace Event Format.
+        # Nothing else uses self.data, and the events stay in the buffer.
         self.stop()
-        if not self.parsed:
-            buf = io.BytesIO()
-            result = self.dump(buf, self._get_pid(), self._get_process_name())
-            self.data = {
-                "traceEvents": json.loads(b"[" + buf.getvalue() + b"]"),
-                "metadata": {
-                    "viztracer_version": __version__,
-                    "viztracer_overflow": result["overflow"],
-                },
-            }
-            sync_marker = self.get_sync_marker()
-            if sync_marker is not None:
-                self.data["metadata"]["viztracer_sync_marker"] = sync_marker
-
-            self.total_entries = result["total_entries"]
-            self.parsed = True
-
+        buf = io.BytesIO()
+        result = self.dump(
+            buf, self._get_pid(), self._get_process_name(), consume=False
+        )
+        self.data = {
+            "traceEvents": json.loads(b"[" + buf.getvalue() + b"]"),
+            "metadata": {
+                "viztracer_version": __version__,
+                "viztracer_overflow": result["overflow"],
+            },
+        }
+        sync_marker = self.get_sync_marker()
+        if sync_marker is not None:
+            self.data["metadata"]["viztracer_sync_marker"] = sync_marker
+        self.total_entries = result["total_entries"]
         return self.total_entries
 
     def run(self, command: str, output_file: str | None = None) -> None:
@@ -752,15 +750,6 @@ class VizTracer(Tracer):
         if (writer.metadata or {}).get("viztracer_overflow"):
             print_report_messages([("overflow", {})], verbose)
 
-    def _plugin_data(self) -> dict[str, Any]:
-        previous = self.data
-        self.data = {"traceEvents": [], "metadata": {}}
-        try:
-            self._plugin_manager.event("pre-save")
-            return self.data
-        finally:
-            self.data = previous
-
     def _read_torch_trace(self) -> list[dict[str, Any]]:
         import tempfile
 
@@ -777,22 +766,18 @@ class VizTracer(Tracer):
         if self.log_torch and self.torch_profile is not None:
             writer.add_events(self._read_torch_trace(), {})
 
-        if self.parsed:
-            metadata: dict[str, Any] = dict(self.data["metadata"])
-            metadata["viztracer_base_time_ns"] = self.get_base_time()
-            writer.add_events(self.data["traceEvents"], metadata)
-        else:
-            metadata = {}
-            sync_marker = self.get_sync_marker()
-            if sync_marker is not None:
-                metadata["viztracer_sync_marker"] = sync_marker
-            metadata["viztracer_base_time_ns"] = self.get_base_time()
-            result = writer.add_dump(
-                self, self._get_pid(), self._get_process_name(), metadata
-            )
-            self.total_entries = result["total_entries"]
+        metadata: dict[str, Any] = {}
+        sync_marker = self.get_sync_marker()
+        if sync_marker is not None:
+            metadata["viztracer_sync_marker"] = sync_marker
+        metadata["viztracer_base_time_ns"] = self.get_base_time()
+        result = writer.add_dump(
+            self, self._get_pid(), self._get_process_name(), metadata
+        )
+        self.total_entries = result["total_entries"]
         if self._plugin_manager.has_plugin:
-            plugin_data = self._plugin_data()
+            plugin_data: dict[str, Any] = {"traceEvents": [], "metadata": {}}
+            self._plugin_manager.event("pre-save", plugin_data)
             writer.add_events(plugin_data["traceEvents"], {})
             writer.plugin_metadata.update(plugin_data["metadata"])
 
