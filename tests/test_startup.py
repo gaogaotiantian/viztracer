@@ -117,8 +117,6 @@ class TestStartup(CmdlineTmpl):
             with self.subTest(name=name):
                 data = self.trace(f"import ctypes, os, subprocess, sys\n{code}\n")
                 self.assertEqual(list(self.count(data, "child_func").values()), [1])
-                # Not the events of Python's startup
-                self.assertEqual(self.count(data, "addusersitepackages"), {})
                 if name != "spawn":  # It forks a traced process on POSIX
                     self.assertTracedOnce(data)
 

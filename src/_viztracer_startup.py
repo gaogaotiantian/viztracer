@@ -9,10 +9,6 @@ import builtins
 import os
 import sys
 
-TYPE_CHECKING = False
-if TYPE_CHECKING:
-    from viztracer import VizTracer
-
 # The init_kwargs of the running tracer in json, for its child processes.
 # Set by install_all_hooks().
 ENV_NAME = "VIZTRACER_CHILD_KWARGS"
@@ -120,26 +116,3 @@ def _trace(config: str, process_name: str | None) -> None:
     tracer.report_socket, tracer.report_socket_file = connection
     tracer.register_exit()
     tracer.start()
-    _clear_before_main(tracer)
-
-
-def _clear_before_main(tracer: "VizTracer") -> None:
-    # Python is still starting. Drop these events when it runs the program.
-    # A program that embeds Python may not have such an event, it keeps them.
-    done = False
-
-    def audit_hook(event: str, args: tuple[object, ...]) -> None:
-        # Audit hooks can't be removed
-        nonlocal done
-        if not done and event.startswith("cpython.run_"):
-            done = True
-            if tracer._started:
-                tracer._stop()
-                tracer.clear()
-                tracer.reset_stack()
-                if tracer.log_sparse:
-                    tracer._start_sparse()
-                else:
-                    tracer._start()
-
-    sys.addaudithook(audit_hook)
