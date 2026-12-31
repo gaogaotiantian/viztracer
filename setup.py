@@ -65,6 +65,8 @@ class EditableWheel(editable_wheel):
         for path in Path(self.dist_dir).glob("viztracer-*editable*.whl"):
             with tempfile.TemporaryDirectory() as tmpdir:
                 with WheelFile(path) as wheel:
+                    if STARTUP_FILES[0] in wheel.namelist():
+                        continue  # From an earlier build
                     wheel.extractall(tmpdir)
                 for name in STARTUP_FILES:
                     shutil.copy(f"src/{name}", tmpdir)

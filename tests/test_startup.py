@@ -325,11 +325,18 @@ class TestStartup(CmdlineTmpl):
         self.assertEqual((result.returncode, result.stderr), (0, ""))
 
     def test_config(self):
-        def config(**kwargs):
+        def config(report_endpoint="127.0.0.1:1", plugins=None, **kwargs):
             tracer = VizTracer(
-                report_endpoint="127.0.0.1:1", register_global=False, **kwargs
+                report_endpoint=report_endpoint, register_global=False, **kwargs
             )
+            tracer.plugins = plugins  # Without importing them
             return get_startup_config(tracer)
+
+        self.assertIsNone(config(report_endpoint=None))
+        self.assertEqual(json.loads(config(plugins=("a", "b")))["plugins"], ["a", "b"])
+        self.assertNotIn("plugins", json.loads(config(plugins=[object()])))
+        # Not possible in json
+        self.assertIsNone(config(log_audit=[object()]))
 
         self.assertEqual(
             json.loads(config(log_audit=collections.UserList(["open"])))["log_audit"],
