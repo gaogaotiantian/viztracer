@@ -5,10 +5,7 @@ import ast
 import copy
 import importlib.util
 import re
-from functools import reduce
 from typing import Any, Callable, Literal
-
-from .util import color_print
 
 InstType = Literal[
     "log_var",
@@ -137,17 +134,9 @@ class AstTransformer(ast.NodeTransformer):
             return [node.id]
         elif isinstance(node, (ast.Attribute, ast.Subscript, ast.Starred)):
             return self.get_assign_targets(node.value)
-        elif isinstance(node, ast.Tuple) or isinstance(node, ast.List):
-            return reduce(
-                lambda a, b: a + b, [self.get_assign_targets(elt) for elt in node.elts]
-            )
-        color_print(
-            "WARNING",
-            "Unexpected node type {} for ast.Assign. \
-            Please report to the author github.com/gaogaotiantian/viztracer".format(
-                type(node)
-            ),
-        )
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            return [name for elt in node.elts for name in self.get_assign_targets(elt)]
+        # No variable to log, e.g. f()["a"] = 1
         return []
 
     def get_assign_targets_with_attr(self, node: ast.AST) -> list[ast.Attribute]:
@@ -156,20 +145,12 @@ class AstTransformer(ast.NodeTransformer):
         """
         if isinstance(node, ast.Attribute):
             return [node]
-        elif isinstance(node, (ast.Name, ast.Subscript, ast.Starred)):
-            return []
         elif isinstance(node, (ast.Tuple, ast.List)):
-            return reduce(
-                lambda a, b: a + b,
-                [self.get_assign_targets_with_attr(elt) for elt in node.elts],
-            )
-        color_print(
-            "WARNING",
-            "Unexpected node type {} for ast.Assign. \
-            Please report to the author github.com/gaogaotiantian/viztracer".format(
-                type(node)
-            ),
-        )
+            return [
+                attr
+                for elt in node.elts
+                for attr in self.get_assign_targets_with_attr(elt)
+            ]
         return []
 
     def get_assign_log_nodes(self, target: ast.expr) -> list[ast.stmt]:
@@ -326,14 +307,7 @@ class AstTransformer(ast.NodeTransformer):
                 return f"{lower}:{upper}"
             else:
                 return f"{lower}:"
-        color_print(
-            "WARNING",
-            "Unexpected node type {} for ast.Assign. \
-            Please report to the author github.com/gaogaotiantian/viztracer".format(
-                type(node)
-            ),
-        )
-        return ""
+        return "..."
 
 
 class SourceProcessor:
