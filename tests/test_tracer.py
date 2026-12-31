@@ -48,6 +48,7 @@ class TestTracer(BaseTmpl):
         raw = {"ph": "X", "name": "raw", "ts": 1, "dur": 1}
         logged = [raw]
         tracer = VizTracer(verbose=0, log_func_retval=True)
+        tracer.set_sync_marker()
         for _ in range(2):
             tracer.start()
             tracer.add_raw(raw)
@@ -61,6 +62,9 @@ class TestTracer(BaseTmpl):
         )
         events = tracer.data["traceEvents"]
         self.assertEqual([e["name"] for e in events].count("raw"), 2)
+        self.assertEqual(
+            tracer.data["metadata"]["viztracer_sync_marker"], tracer.get_sync_marker()
+        )
         args = [e.get("args") for e in events]
         self.assertEqual(args.count({"arg": 1, "return_value": "None"}), 2)
 
