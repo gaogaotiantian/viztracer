@@ -100,7 +100,10 @@ def combine_reports(
     messages: list[tuple[str, dict[str, Any]]] = []
     if invalid:
         messages.append(("invalid_json", {"paths": invalid}))
-    if (writer.metadata or {}).get("viztracer_overflow"):
+    metadata = writer.metadata or {}
+    if metadata.get("viztracer_overflow"):
         messages.append(("overflow", {}))
+    if pids := metadata.get("viztracer_truncated_pids"):
+        messages.append(("truncated", {"pids": pids}))
     messages.append(("view_command", {"output_file": output}))
     print_report_messages(messages, verbose)

@@ -97,6 +97,14 @@ def print_report_messages(
                 "    Or, you can try the filter options to filter out some data you don't need\n",
                 file=sys.stderr,
             )
+        elif msg_type == "truncated":
+            pids = ", ".join(str(pid) for pid in msg_args["pids"])
+            color_print(
+                "WARNING",
+                "\nSome processes were killed or still running before they sent their "
+                f"whole trace, you lost their latest data.\n    Process ids: {pids}\n",
+                file=sys.stderr,
+            )
         elif msg_type == "invalid_json":
             paths = "".join(f"    {path}\n" for path in msg_args["paths"])
             color_print(

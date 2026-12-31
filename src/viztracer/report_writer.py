@@ -5,7 +5,6 @@ import gzip
 import importlib
 import json
 import re
-import shutil
 import tokenize
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, BinaryIO, Mapping, NotRequired, TypedDict, cast
@@ -25,10 +24,10 @@ Event = dict[str, Any]
 Functions = dict[str, list[Any] | None]
 
 
-class Fragment(TypedDict):
+class Trailer(TypedDict):
     """
-    The trailer of the events a traced process sends to the report server,
-    see VizTracer.save() and ReportServer
+    What follows the events in a chunk that a traced process sends to the
+    report server, see VizTracer.save() and ReportServer._read_chunks()
     """
 
     metadata: dict[str, Any]
@@ -37,9 +36,11 @@ class Fragment(TypedDict):
     plugin_metadata: NotRequired[dict[str, Any]]
     # Only from the process that started the report server
     output_file: NotRequired[str]
+    # The process that sent it, only in a chunk that isn't the last one
+    pid: NotRequired[int]
 
 
-class FragmentWriter:
+class EventWriter:
     """Write comma-separated events and collect their metadata."""
 
     def __init__(self, file: BinaryIO) -> None:
@@ -86,6 +87,11 @@ class FragmentWriter:
         else:  # Other metadata, including the sync marker, stays from the first.
             if metadata.get("viztracer_overflow", False):
                 self.metadata["viztracer_overflow"] = True
+            if truncated := metadata.get("viztracer_truncated_pids"):
+                self.metadata["viztracer_truncated_pids"] = [
+                    *self.metadata.get("viztracer_truncated_pids", []),
+                    *truncated,
+                ]
             if metadata.get("viztracer_base_time_ns") is not None:
                 self.metadata["viztracer_base_time_ns"] = metadata[
                     "viztracer_base_time_ns"
@@ -117,27 +123,32 @@ class FragmentWriter:
         self.total_events += len(events)
         self._add_metadata(metadata, functions)
 
-    def add_trace(self, source: BinaryIO, size: int, metadata: dict[str, Any]) -> None:
+    def add_trace(
+        self,
+        source: BinaryIO,
+        size: int,
+        metadata: dict[str, Any],
+        functions: Mapping[str, list[Any] | None] = {},
+    ) -> None:
         if size:
             self._separator()
             while size:
-                chunk = source.read(min(size, 1024 * 1024))
-                if not chunk:  # pragma: no cover
+                block = source.read(min(size, 1024 * 1024))
+                if not block:  # pragma: no cover
                     raise EOFError("Trace file was truncated while combining")
-                self.file.write(chunk)
-                size -= len(chunk)
-        self._add_metadata(metadata, {})
+                self.file.write(block)
+                size -= len(block)
+        self._add_metadata(metadata, functions)
 
-    def add_file(self, source: BinaryIO, fragment: Fragment) -> None:
-        self._separator()
-        shutil.copyfileobj(source, self.file, length=1024 * 1024)
-        self.total_events += fragment["total_events"]
-        self._add_metadata(fragment["metadata"], fragment["functions"])
-        self.plugin_metadata.update(fragment.get("plugin_metadata", {}))
+    def add_chunk(self, source: BinaryIO, size: int, trailer: Trailer) -> None:
+        # source is at the events of the chunk, size is their size
+        self.add_trace(source, size, trailer["metadata"], trailer["functions"])
+        self.total_events += trailer["total_events"]
+        self.plugin_metadata.update(trailer.get("plugin_metadata", {}))
 
 
-class ReportWriter(FragmentWriter):
-    """Stream trace fragments into a JSON or gzip report."""
+class ReportWriter(EventWriter):
+    """Stream events into a JSON or gzip report."""
 
     def __init__(self, path: str, file_info: bool = True) -> None:
         file = gzip.open(path, "wb") if path.endswith(".gz") else open(path, "wb")

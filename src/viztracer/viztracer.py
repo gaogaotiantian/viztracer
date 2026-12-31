@@ -48,7 +48,7 @@ from .patch import (
     unpatch_multiprocessing_pool,
 )
 from .report_server import ReportServer
-from .report_writer import Fragment, FragmentWriter, ReportWriter
+from .report_writer import EventWriter, ReportWriter, Trailer
 from .util import (
     check_report_name,
     frame_stack_has_func,
@@ -751,7 +751,7 @@ class VizTracer(Tracer):
         output_file = os.path.abspath(output_file)
         os.makedirs(os.path.dirname(output_file), exist_ok=True)
         with ReportWriter(output_file, file_info=file_info) as writer:
-            self._write_fragment(writer)
+            self._write_events(writer)
         if (writer.metadata or {}).get("viztracer_overflow"):
             print_report_messages([("overflow", {})], verbose)
 
@@ -765,9 +765,9 @@ class VizTracer(Tracer):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "torch.json")
             self.torch_profile.export_chrome_trace(path)
-            return FragmentWriter.load_torch(path, self.torch_base_times)
+            return EventWriter.load_torch(path, self.torch_base_times)
 
-    def _write_fragment(self, writer: FragmentWriter) -> None:
+    def _write_events(self, writer: EventWriter) -> None:
         if self.log_torch and self.torch_profile is not None:
             writer.add_events(self._read_torch_trace(), {})
 
@@ -834,9 +834,9 @@ class VizTracer(Tracer):
 
         error = None
         try:
-            writer = FragmentWriter(cast(BinaryIO, self.report_socket_file))
-            self._write_fragment(writer)
-            trailer: Fragment = {
+            writer = EventWriter(cast(BinaryIO, self.report_socket_file))
+            self._write_events(writer)
+            trailer: Trailer = {
                 "metadata": writer.metadata or {},
                 "functions": writer.functions,
                 "total_events": writer.total_events,
