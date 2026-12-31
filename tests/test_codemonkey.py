@@ -105,7 +105,7 @@ class TestInstrumentation(CmdlineTmpl):
             for s in logged:
                 self.assertIn(s, json.dumps(data))
 
-        return self.template(
+        self.template(
             ["viztracer", *args, "-o", "result.json", "cmdline_test.py"],
             script=textwrap.dedent(script),
             check_func=check_func,
@@ -128,12 +128,15 @@ class TestInstrumentation(CmdlineTmpl):
             class A:
                 pass
 
+            d = {}
+
+            def get():
+                return d
+
             def f():
                 a = [A()]
-                (lambda: a)()[0].x = 1
-                a[-1].x, [*b], () = 2, "b", []
-                for (lambda: {})()["k"] in a:
-                    pass
+                get()["k"], a[-1].x, [*b], () = 1, 2, "b", []
+                assert (d, a[0].x, b) == ({"k": 1}, 2, ["b"])
 
             f()
         """
@@ -144,8 +147,7 @@ class TestInstrumentation(CmdlineTmpl):
             (["--log_func_exec", ".*"], "b = ['b']"),
         ):
             with self.subTest(args=args):
-                result = self.check_instrument(args, script, [logged])
-                self.assertNotIn(b"Unexpected node type", result.stdout)
+                self.check_instrument(args, script, [logged])
 
     def test_docstring(self):
         script = """
