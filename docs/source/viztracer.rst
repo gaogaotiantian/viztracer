@@ -9,7 +9,7 @@ VizTracer
 
     Return the global tracer, or ``None`` if there isn't one. See :doc:`global_tracer`.
 
-.. py:class:: VizTracer(tracer_entries=1000000, *, verbose=1, max_stack_depth=-1, include_files=None, exclude_files=None, ignore_c_function=False, ignore_frozen=False, log_func_retval=False, log_func_args=False, log_func_repr=None, log_func_with_objprint=False, log_print=False, log_gc=False, log_sparse=False, log_only=False, log_async=False, log_torch=False, log_audit=None, ignore_multiprocess=True, pid_suffix=False, file_info=True, register_global=True, report_endpoint=None, min_duration=0, process_name=None, output_file="result.json", plugins=None)
+.. py:class:: VizTracer(tracer_entries=1000000, *, verbose=1, max_stack_depth=-1, include_files=None, exclude_files=None, ignore_c_function=False, ignore_frozen=False, log_func_retval=False, log_func_args=False, log_func_repr=None, log_func_with_objprint=False, log_print=False, log_gc=False, log_sparse=False, log_only=False, log_async=False, log_torch=False, log_audit=None, ignore_multiprocess=True, pid_suffix=False, file_info=True, register_global=True, report_endpoint=None, min_duration=0, stream_interval=0, process_name=None, output_file="result.json", plugins=None)
 
     Only ``tracer_entries`` can be passed by position, the others are keyword-only.
 
@@ -105,6 +105,10 @@ VizTracer
           - ``None``
           - ``str``. The ``host:port`` of a report server to send the trace to instead of writing a file, see :ref:`report_server`.
             Default: the environment variable ``VIZTRACER_REPORT_SERVER_ENDPOINT``.
+        * - ``stream_interval``
+          - ``0``
+          - ``float``. Above ``0``, the process can send its trace to the report server while it runs, see :py:meth:`flush`.
+            ``0`` to only send it when it's saved. For now, only :py:meth:`flush` sends it, not the interval.
         * - ``process_name``
           - ``None``
           - ``str``. The name of the process in the trace. Not on the command line.
@@ -183,6 +187,20 @@ VizTracer
 
         Let ``viztracer --attach_installed`` start and stop this tracer from outside the process, with ``SIGUSR1`` and ``SIGUSR2``.
         Linux only. See :doc:`remote_attach`.
+
+    .. py:method:: flush()
+
+        Send the events recorded so far to the report server without stopping the tracer. They are in the report
+        even if the process is killed or exits with ``os._exit()`` later. Calls that are still running are only
+        recorded when they return. Does nothing if the tracer is stopped.
+
+        Needs a ``stream_interval`` above ``0`` and a report server, so either ``ignore_multiprocess=False`` or a
+        ``report_endpoint``. Raises ``RuntimeError`` if ``stream_interval`` is ``0``.
+
+        The other threads keep running and are still traced. The trace shows how long it took as ``viztracer flush``.
+        If the report server doesn't take the data for 30 seconds, the process continues without tracing.
+
+        :py:meth:`fork_save` doesn't have the events that were sent.
 
     .. py:method:: enable_thread_tracing()
 

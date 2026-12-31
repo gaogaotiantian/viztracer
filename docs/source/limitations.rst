@@ -6,7 +6,8 @@ Limitations
 
 * **One tracer at a time.** Only one ``VizTracer`` can trace at a time in a process.
 
-* **os._exit().** A process that exits with ``os._exit()`` can't save its trace. Use ``sys.exit()`` instead.
+* **os._exit().** A process that exits with ``os._exit()`` can't save its trace. Use ``sys.exit()`` instead,
+  or call :py:meth:`VizTracer.flush` right before it.
   See `this issue <https://github.com/gaogaotiantian/viztracer/issues/340>`_ for details.
 
 * **Code that inspects __main__.** The ``viztracer`` command runs your script in its own ``__main__`` module.

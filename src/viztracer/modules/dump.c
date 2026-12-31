@@ -390,6 +390,7 @@ typedef struct {
     PyObject* functions;   // name -> [filename, lineno], or None for raw events
     PyObject* code_dict;  // code objects already in functions
     PyObject* task_dict;  // asyncio task -> name, NULL unless LOG_ASYNC
+    unsigned long metadata_count;  // process and thread name events written
     // Direct-mapped cache of the code objects already in functions, so the
     // hot path is a pointer compare instead of a dict lookup
     PyCodeObject* code_cache[1024];
@@ -656,6 +657,127 @@ write_meta(Writer* w, unsigned long pid, unsigned long tid, const char* kind, Py
     W_LIT(w, "\"}}");
 }
 
+// Start a dump to a binary writable object. Return -1 on error
+static int
+dump_begin(Dump* d, TracerObject* self, PyObject* file, long pid, PyObject* process_name)
+{
+    int log_async = CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC);
+
+    if (!PyUnicode_Check(process_name)) {
+        PyErr_SetString(PyExc_TypeError, "process_name must be a string");
+        return -1;
+    }
+    d->pid = (unsigned long)pid;
+    d->w.write = PyObject_GetAttrString(file, "write");
+    if (d->w.write == NULL) {
+        return -1;
+    }
+    d->functions = PyDict_New();
+    d->code_dict = PyDict_New();
+    if (log_async) {
+        d->task_dict = PyDict_New();
+    }
+    if (d->functions == NULL || d->code_dict == NULL || (log_async && d->task_dict == NULL)) {
+        Py_XDECREF(d->functions);
+        Py_XDECREF(d->code_dict);
+        Py_XDECREF(d->task_dict);
+        Py_DECREF(d->w.write);
+        return -1;
+    }
+    return 0;
+}
+
+// The process_name event opens the array, so it has no separator.
+static void
+write_process_meta(Dump* d, PyObject* process_name)
+{
+    write_meta(&d->w, d->pid, d->pid, "process_name", process_name);
+
+    W_LIT(&d->w, ",{\"ph\":\"M\",\"pid\":");
+    w_int(&d->w, (long long)d->pid);
+    W_LIT(&d->w, ",\"tid\":");
+    w_int(&d->w, (long long)d->pid);
+    W_LIT(&d->w, ",\"name\":\"process_sort_index\",\"args\":{\"sort_index\":");
+    w_int(&d->w, (long long)d->pid);
+    W_LIT(&d->w, "}}");
+    d->metadata_count += 2;
+}
+
+static void
+write_thread_name(Dump* d, unsigned long tid, PyObject* name)
+{
+    W_LIT(&d->w, ",");
+    write_meta(&d->w, d->pid, tid, "thread_name", name);
+    d->metadata_count += 1;
+}
+
+// Write the events in buffer from head_idx to tail_idx and return how many
+// there are. Consuming empties them whether the dump succeeds or not: the
+// events that were already written are gone, so the unwritten ones can't be
+// kept
+static unsigned long
+write_events(Dump* d, struct EventNode* buffer, long buffer_size, long head_idx, long tail_idx, int consume)
+{
+    struct EventNode* curr = buffer + head_idx;
+    unsigned long counter = 0;
+
+    while (curr != buffer + tail_idx) {
+        if (!d->w.failed) {
+            write_event(d, curr);
+        }
+        if (consume) {
+            clear_node(curr);
+        }
+        curr = curr + 1;
+        if (curr == buffer + buffer_size) {
+            curr = buffer;
+        }
+        counter += 1;
+    }
+    return counter;
+}
+
+// The async tasks get their thread names last
+static void
+write_task_names(Dump* d)
+{
+    PyObject* key = NULL;
+    PyObject* value = NULL;
+    Py_ssize_t pos = 0;
+
+    if (d->task_dict != NULL) {
+        while (!d->w.failed && PyDict_Next(d->task_dict, &pos, &key, &value)) {
+            write_thread_name(d, (unsigned long)(((uintptr_t)key) & 0xffffff), value);
+        }
+    }
+}
+
+// Return what dump() returns
+static PyObject*
+dump_end(Dump* d, int overflowed, unsigned long counter)
+{
+    PyObject* result = NULL;
+
+    Py_XDECREF(d->task_dict);
+    Py_XDECREF(d->code_dict);
+    Py_XDECREF(d->w.write);
+    if (!d->w.failed) {
+        result = Py_BuildValue("{s:O,s:k,s:k,s:O}",
+                "overflow", overflowed ? Py_True : Py_False,
+                "total_entries", counter,
+                "event_count", counter + d->metadata_count,
+                "functions", d->functions);
+    }
+    Py_XDECREF(d->functions);
+    return result;
+}
+
+static int
+is_buffer_full(long buffer_size, long head_idx, long tail_idx)
+{
+    return ((tail_idx + 1) % buffer_size) == head_idx;
+}
+
 // dump() writes the elements of the trace event array, comma-separated, to
 // any binary writable object, and returns a dict with the report metadata:
 //   {"overflow": bool, "total_entries": int, "event_count": int,
@@ -673,18 +795,11 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     // SNAPTRACE_THREAD_PROTECT_START/END delimit a C scope, everything used
     // after or inside them is declared here
     Dump d = {0};
-    PyObject* result = NULL;
     long pid = 0;
     PyObject* process_name = NULL;
-    struct EventNode* curr = NULL;
     struct MetadataNode* metadata_node = NULL;
-    PyObject* key = NULL;
-    PyObject* value = NULL;
-    Py_ssize_t pos = 0;
     unsigned long counter = 0;
-    unsigned long metadata_count = 2;
-    uint8_t overflowed = 0;
-    int log_async = 0;
+    int overflowed = 0;
     int consume = 1;
 
     if (!PyArg_ParseTupleAndKeywords(args, kw, "OlO|p", kwlist, &file, &pid, &process_name, &consume)) {
@@ -693,98 +808,91 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     if (check_stopped(self) < 0) {
         return NULL;
     }
-    if (!PyUnicode_Check(process_name)) {
-        PyErr_SetString(PyExc_TypeError, "process_name must be a string");
-        return NULL;
-    }
-    log_async = CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC);
-    d.pid = (unsigned long)pid;
-    d.w.write = PyObject_GetAttrString(file, "write");
-    if (d.w.write == NULL) {
-        return NULL;
-    }
-    d.functions = PyDict_New();
-    d.code_dict = PyDict_New();
-    if (log_async) {
-        d.task_dict = PyDict_New();
-    }
-    if (d.functions == NULL || d.code_dict == NULL || (log_async && d.task_dict == NULL)) {
-        Py_XDECREF(d.functions);
-        Py_XDECREF(d.code_dict);
-        Py_XDECREF(d.task_dict);
-        Py_DECREF(d.w.write);
+    if (dump_begin(&d, self, file, pid, process_name) < 0) {
         return NULL;
     }
 
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-    curr = self->buffer + self->buffer_head_idx;
-    overflowed = ((self->buffer_tail_idx + 1) % self->buffer_size) == self->buffer_head_idx;
-
-    // Metadata. The process_name event opens
-    // the array, so it has no separator.
-    write_meta(&d.w, d.pid, d.pid, "process_name", process_name);
-
-    W_LIT(&d.w, ",{\"ph\":\"M\",\"pid\":");
-    w_int(&d.w, (long long)d.pid);
-    W_LIT(&d.w, ",\"tid\":");
-    w_int(&d.w, (long long)d.pid);
-    W_LIT(&d.w, ",\"name\":\"process_sort_index\",\"args\":{\"sort_index\":");
-    w_int(&d.w, (long long)d.pid);
-    W_LIT(&d.w, "}}");
-
+    overflowed = is_buffer_full(self->buffer_size, self->buffer_head_idx, self->buffer_tail_idx);
+    write_process_meta(&d, process_name);
     for (metadata_node = self->metadata_head; metadata_node; metadata_node = metadata_node->next) {
-        metadata_count++;
-        W_LIT(&d.w, ",");
-        write_meta(&d.w, d.pid, metadata_node->tid, "thread_name", metadata_node->name);
+        write_thread_name(&d, metadata_node->tid, metadata_node->name);
     }
-
-    while (curr != self->buffer + self->buffer_tail_idx) {
-        if (!d.w.failed) {
-            write_event(&d, curr);
-        }
-        // A consuming dump() empties the buffer whether it succeeds or not: the
-        // events that were already written are gone, so the unwritten ones
-        // can't be kept
-        if (consume) {
-            clear_node(curr);
-        }
-        curr = curr + 1;
-        if (curr == self->buffer + self->buffer_size) {
-            curr = self->buffer;
-        }
-        counter += 1;
-    }
+    counter = write_events(&d, self->buffer, self->buffer_size,
+            self->buffer_head_idx, self->buffer_tail_idx, consume);
     if (consume) {
         self->buffer_tail_idx = self->buffer_head_idx;
     }
-
-    // The async tasks get their thread names last
-    if (d.task_dict != NULL) {
-        while (PyDict_Next(d.task_dict, &pos, &key, &value)) {
-            if (d.w.failed) {
-                break;
-            }
-            metadata_count++;
-            W_LIT(&d.w, ",");
-            write_meta(&d.w, d.pid, (unsigned long)(((uintptr_t)key) & 0xffffff), "thread_name", value);
-        }
-    }
-
+    write_task_names(&d);
     w_flush(&d.w);
     SNAPTRACE_THREAD_PROTECT_END();
 
-    Py_XDECREF(d.task_dict);
-    Py_XDECREF(d.code_dict);
-    Py_XDECREF(d.w.write);
-    if (d.w.failed) {
-        Py_XDECREF(d.functions);
+    return dump_end(&d, overflowed, counter);
+}
+
+// Like dump(), but while tracing in streaming mode: the writers get an empty
+// buffer, then this dumps the previous one without blocking them. Returns None
+// without writing anything if the tracer is not collecting or there are no
+// events.
+PyObject*
+tracer_dump_and_swap(TracerObject* self, PyObject* args)
+{
+    PyObject* file = NULL;
+    Dump d = {0};
+    long pid = 0;
+    PyObject* process_name = NULL;
+    struct ThreadInfo* info = NULL;
+    RetiredBuffer retired = {0};
+    PyObject* result = NULL;
+
+    if (!PyArg_ParseTuple(args, "OlO", &file, &pid, &process_name)) {
         return NULL;
     }
-    result = Py_BuildValue("{s:O,s:k,s:k,s:O}",
-            "overflow", overflowed ? Py_True : Py_False,
-            "total_entries", counter,
-            "event_count", counter + metadata_count,
-            "functions", d.functions);
-    Py_XDECREF(d.functions);
+    if (check_control(self) < 0) {
+        return NULL;
+    }
+    if (!CHECK_FLAG(self->check_flags, SNAPTRACE_STREAMING)) {
+        PyErr_SetString(PyExc_RuntimeError, "VizTracer is not in streaming mode");
+        return NULL;
+    }
+
+    // As a writer, the Python code this runs, like __del__(), isn't traced and
+    // can't control the tracer
+    int entered = enter_writer(self, &info);
+    if (entered < 0) {
+        return NULL;
+    }
+    if (!entered) {
+        Py_RETURN_NONE;
+    }
+    if (dump_begin(&d, self, file, pid, process_name) < 0) {
+        exit_writer(info);
+        return NULL;
+    }
+    if (swap_buffer(self, &retired) < 0) {
+        d.w.failed = 1;
+        dump_end(&d, 0, 0);
+        exit_writer(info);
+        return NULL;
+    }
+
+    if (retired.head_idx == retired.tail_idx) {
+        d.w.failed = 1;
+        dump_end(&d, 0, 0);
+        result = Py_NewRef(Py_None);
+    } else {
+        write_process_meta(&d, process_name);
+        for (Py_ssize_t i = 0; i < PyList_GET_SIZE(retired.thread_names); i++) {
+            PyObject* item = PyList_GET_ITEM(retired.thread_names, i);
+            write_thread_name(&d, PyLong_AsUnsignedLong(PyTuple_GET_ITEM(item, 0)), PyTuple_GET_ITEM(item, 1));
+        }
+        unsigned long counter = write_events(&d, retired.nodes, self->buffer_size,
+                retired.head_idx, retired.tail_idx, 1);
+        write_task_names(&d);
+        w_flush(&d.w);
+        result = dump_end(&d, is_buffer_full(self->buffer_size, retired.head_idx, retired.tail_idx), counter);
+    }
+    return_buffer(self, &retired);
+    exit_writer(info);
     return result;
 }

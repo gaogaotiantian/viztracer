@@ -10,5 +10,6 @@
 
 // Everything Tracer.dump() needs; snaptrace.c only registers it
 PyObject* tracer_dump(TracerObject* self, PyObject* args, PyObject* kw);
+PyObject* tracer_dump_and_swap(TracerObject* self, PyObject* args);
 
 #endif
