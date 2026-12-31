@@ -64,7 +64,7 @@ def color_print(
     if color_support:
         safe_print(bcolors.__getattribute__(color) + s + bcolors.ENDC, **kwargs)
     else:  # pragma: no cover
-        safe_print(s)
+        safe_print(s, **kwargs)
 
 
 _same_line_print_end = ""
@@ -86,45 +86,36 @@ def print_report_messages(
     # messages are (type, args) with the types handled below
     if verbose > 0:
         same_line_print("")
-        for msg_type, msg_args in messages:
-            if msg_type == "overflow":
-                safe_print("")
-                color_print(
-                    "WARNING",
-                    (
-                        "Circular buffer is full, you lost some early data, "
-                        "but you still have the most recent data."
-                    ),
-                )
-                color_print(
-                    "WARNING",
-                    '    If you need more buffer, use "viztracer --tracer_entries <entry_number>"',
-                )
-                color_print(
-                    "WARNING",
-                    "    Or, you can try the filter options to filter out some data you don't need",
-                )
-                color_print("WARNING", "    use --quiet to shut me up")
-                safe_print("")
-            elif msg_type == "total_entries":
-                safe_print(f"Total Entries: {msg_args['total_entries']}")
-            elif msg_type == "view_command":
-                report_abspath = os.path.abspath(msg_args["output_file"])
-                safe_print("Use the following command to open the report:")
-                if " " in report_abspath:
-                    color_print("OKGREEN", f'vizviewer "{report_abspath}"')
-                else:
-                    color_print("OKGREEN", f"vizviewer {report_abspath}")
-            elif msg_type == "invalid_json":
-                safe_print("")
-                color_print(
-                    "WARNING",
-                    "Found and ignored invalid json file, you may lost some process data.",
-                )
-                color_print("WARNING", "Invalid json file:")
-                for msg in msg_args["paths"]:
-                    color_print("WARNING", f"    {msg}")
-                safe_print("")
+    for msg_type, msg_args in messages:
+        # Always warn about lost data, even with --quiet
+        if msg_type == "overflow":
+            color_print(
+                "WARNING",
+                "\nCircular buffer is full, you lost some early data, "
+                "but you still have the most recent data.\n"
+                '    If you need more buffer, use "viztracer --tracer_entries <entry_number>"\n'
+                "    Or, you can try the filter options to filter out some data you don't need\n",
+                file=sys.stderr,
+            )
+        elif msg_type == "invalid_json":
+            paths = "".join(f"    {path}\n" for path in msg_args["paths"])
+            color_print(
+                "WARNING",
+                "\nFound and ignored invalid json file, you may lost some process data.\n"
+                f"Invalid json file:\n{paths}",
+                file=sys.stderr,
+            )
+        elif verbose <= 0:
+            continue
+        elif msg_type == "total_entries":
+            safe_print(f"Total Entries: {msg_args['total_entries']}")
+        elif msg_type == "view_command":
+            report_abspath = os.path.abspath(msg_args["output_file"])
+            safe_print("Use the following command to open the report:")
+            if " " in report_abspath:
+                color_print("OKGREEN", f'vizviewer "{report_abspath}"')
+            else:
+                color_print("OKGREEN", f"vizviewer {report_abspath}")
 
 
 def check_report_name(output_file: Any) -> None:

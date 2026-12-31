@@ -509,8 +509,7 @@ class TestCommandLineBasic(CmdlineTmpl):
                 args += [str(bad), str(first), str(old)]
                 result = subprocess.run(args, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("Invalid json file", result.stdout)
-                self.assertIn("Circular buffer is full", result.stdout)
+                self.assertIn("vizviewer", result.stdout)
                 report = json.loads(out.read_text())
                 events = report["traceEvents"]
                 self.assertEqual([e["name"] for e in events], [name, "legacy\udcff"])
@@ -521,6 +520,15 @@ class TestCommandLineBasic(CmdlineTmpl):
                 result = subprocess.run(args, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "")
+                self.assertIn(f"Invalid json file:\n    {bad}\n", result.stderr)
+                self.assertIn("Circular buffer is full", result.stderr)
+
+    def test_quiet_overflow(self):
+        result = self.template(
+            ["viztracer", "--quiet", "--tracer_entries", "10", "cmdline_test.py"],
+            expected_stderr="Circular buffer is full",
+        )
+        self.assertEqual(result.stdout, b"")
 
     def test_combine_footer_search(self):
         with tempfile.TemporaryDirectory() as tmp:

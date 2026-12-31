@@ -56,7 +56,7 @@ Most options are also arguments of :py:class:`VizTracer` with the same name.
     * - ``--open``
       - Open the trace with ``vizviewer`` after saving.
     * - ``--quiet``
-      - Only print when it waits for child processes to finish.
+      - Only print when it waits for child processes to finish or when trace data is lost.
 
 **What to record**
 
