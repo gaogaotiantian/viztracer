@@ -369,6 +369,51 @@ class TestStartup(CmdlineTmpl):
         self.assertEqual(self.count(data, "child_func"), {})
         self.assertEqual(list(self.reports(data).values()), [1])
 
+    def test_tracer_in_child(self):
+        # The child creates a tracer with its own report. Ours has the events
+        # before that.
+        for ignore_multiprocess in (True, False):
+            own = textwrap.dedent(f"""
+                from viztracer import VizTracer
+                def before(): pass
+                def during(): pass
+                if __name__ == "__main__":
+                    before()
+                    with VizTracer(output_file="own.json", verbose=0,
+                                   ignore_multiprocess={ignore_multiprocess}):
+                        during()
+            """)
+            with self.subTest(ignore_multiprocess=ignore_multiprocess):
+                data = self.trace(f"""
+                    import json, os
+                    os.chdir(os.path.dirname(child))
+                    with open("own.py", "w") as f:
+                        f.write({own!r})
+                    assert system("own.py") == 0
+                    with open("own.json") as f:
+                        events = json.load(f)["traceEvents"]
+                    names = [event["name"].split(" ")[0] for event in events]
+                    assert names.count("during") == 1 and "before" not in names, names
+                """)
+                self.assertTracedOnce(data, name="before")
+                self.assertEqual(self.count(data, "during"), {})
+
+    def test_tracer_in_instrumented_child(self):
+        # The instrumented code still works after the child's own tracers are gone
+        self.trace(
+            """
+            import os
+            os.chdir(os.path.dirname(child))
+            with open("own.py", "w") as f:
+                f.write("import child; from viztracer import VizTracer\\n")
+                for _ in range(2):
+                    f.write("with VizTracer(output_file='own.json', verbose=0): pass\\n")
+                    f.write("child.child_func()\\n")
+            assert system("own.py") == 0
+            """,
+            args=["--log_var", "child_var"],
+        )
+
     @unittest.skipIf(sys.version_info < (3, 14), "Needs InterpreterPoolExecutor")
     def test_subinterpreter(self):
         # Python also runs the hook when a subinterpreter starts

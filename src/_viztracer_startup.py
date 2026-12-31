@@ -114,6 +114,7 @@ def _trace(config: str, process_name: str | None) -> None:
         builtins.__dict__.pop("__viz_tracer__", None)
         connection[1].close()
         return
+    tracer._from_startup_hook = True
     tracer.report_socket, tracer.report_socket_file = connection
     tracer.register_exit()
     tracer.start()

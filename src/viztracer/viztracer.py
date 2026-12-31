@@ -87,6 +87,9 @@ class VizTracer(Tracer):
 
     _log_state = threading.local()
 
+    # The tracer whose options instrumented the program
+    _instrumenting_tracer: "VizTracer | None" = None
+
     @staticmethod
     def _no_reentry(
         method: Callable[Concatenate["VizTracer", _P], None],
@@ -234,6 +237,8 @@ class VizTracer(Tracer):
         # process writes is lost, a traced child keeps its exit code.
         self.exit_save_failed = False
         self._exit_finalizer: multiprocessing.util.Finalize | None = None
+        # _viztracer_startup created this tracer, the program doesn't know it
+        self._from_startup_hook = False
         if register_global:
             self.register_global()
 
@@ -293,6 +298,7 @@ class VizTracer(Tracer):
         # Instrument every module compiled from now on, the program and the
         # modules it imports
         builtins.compile = monkey.compile  # type: ignore
+        VizTracer._instrumenting_tracer = self
         # Bypass the bytecode cache. A later run without viztracer would fail
         # on cached instrumented bytecode, and cached modules wouldn't be
         # instrumented. py_compile and compileall ignore dont_write_bytecode,
@@ -452,7 +458,12 @@ class VizTracer(Tracer):
         finally:
             self.terminate()
             if get_tracer() is self:
-                builtins.__dict__.pop("__viz_tracer__", None)
+                if (tracer := VizTracer._instrumenting_tracer) is not None:
+                    # We replaced it, but the instrumented code still uses the
+                    # name. The tracer is stopped, it ignores the calls.
+                    tracer.register_global()
+                else:
+                    builtins.__dict__.pop("__viz_tracer__", None)
 
     @staticmethod
     def _open_report_connection(
@@ -592,7 +603,8 @@ class VizTracer(Tracer):
 
     def _take_over(self) -> None:
         # Replace the tracer of a traced child process if both report to the
-        # same server
+        # same server, or if it's from the startup hook. The program would work
+        # without the hook, for example with a tracer that has its own report.
         active = HookManager().tracer
         if (
             active is None
@@ -600,11 +612,13 @@ class VizTracer(Tracer):
             or active._exit_finalizer is None  # Not a traced child process
             or active.report_server_process is not None
             or active.report_endpoint is None
-            or active.report_endpoint != self.report_endpoint
         ):
             return
-        # Connect first, the server may exit when it has no connections
-        self.connect_report_server()
+        if active.report_endpoint == self.report_endpoint:
+            # Connect first, the server may exit when it has no connections
+            self.connect_report_server()
+        elif not active._from_startup_hook:
+            return
         active.stop(stop_option="flush_as_finish")
         # If the server died, start() runs the program without tracing
         with contextlib.suppress(RuntimeError):
