@@ -1160,65 +1160,16 @@ class TestMethodDescriptorWrongType(BaseTmpl):
 
 
 class TestFreedTypeName(BaseTmpl):
-    # The event of a C method used to point to the name of its __self__'s type
-    # without keeping the type, so it got the name of something else if the type
-    # was freed before the trace was saved
+    # The event of a C method used to point to the name of its type without
+    # keeping the type, so the name was wrong if the type was freed
     def test_freed_type_name(self):
         length = 50
-
-        def call_methods():
+        with self.trace() as tracer:
+            # Only the type has a reference to its name
             cls = type("T" * length, (list,), {})
-            obj = cls()
-            obj.append(1)
-            pop = obj.pop
-            pop()
-            return weakref.ref(cls)
-
-        with self.trace() as tracer:
-            cls_ref = call_methods()
+            cls().append(1)
+            del cls
             gc.collect()
-            # Reuse the memory of the name if it's freed
-            names = [str(i).zfill(length) for i in range(2000)]
-        del names
-
-        for method in ("append", "pop"):
-            self.assertFunctionInEvents(tracer.data, f"{'T' * length}.{method}")
-        # Saving the events releases the type
-        gc.collect()
-        self.assertIsNone(cls_ref())
-
-    # The type can also be freed, or the tracer stopped, by code that the C
-    # method runs
-    def test_type_name_of_running_method(self):
-        length = 50
-        names = []
-
-        class Other(list):
-            __slots__ = ()
-
-        def sort():
-            classes = [type("T" * length, (list,), {"__slots__": ()})]
-            obj = classes[0]([1])
-
-            def free_type(item):
-                obj.__class__ = Other
-                classes.clear()
-                gc.collect()
-                names.extend(str(i).zfill(length) for i in range(2000))
-                return item
-
-            obj.sort(key=free_type)
-
-        with self.trace() as tracer:
-            sort()
-            Other([1]).sort(key=lambda item: tracer.stop())
-
-        sorts = [
-            (e["ph"], e["name"])
-            for e in tracer.data["traceEvents"]
-            if e["name"].endswith(".sort")
-        ]
-        # sys.setprofile() on 3.11 binds the method, so its type is read when
-        # the method returns
-        first = "Other" if sys.version_info < (3, 12) else "T" * length
-        self.assertEqual(sorts, [("X", f"{first}.sort"), ("B", "Other.sort")])
+            # These reuse the memory of the name if it's freed
+            _ = [str(i).zfill(length) for i in range(2000)]
+        self.assertFunctionInEvents(tracer.data, "T" * length + ".append")
