@@ -103,9 +103,9 @@ current call.
   out.xz` makes an xz file the trace processor can't query (`--decompress`
   converts back).
 - `--tracer_entries N` (default 1,000,000) is a circular buffer; memory grows
-  with the events written. On overflow the oldest entries are lost. Check
-  `json_metadata.viztracer_overflow`, especially with `--quiet`, which hides
-  the warning. About 150 bytes of JSON per call: 2M calls is 300 MB and loads
+  with the events written. On overflow the oldest entries are lost, with a
+  warning even under `--quiet`; `json_metadata.viztracer_overflow` records it
+  in the trace. About 150 bytes of JSON per call: 2M calls is 300 MB and loads
   in seconds, 10M is too large to query comfortably; past 2-3M, narrow the
   trace instead.
 - The CLI traces and merges child processes; `--ignore_multiprocess` stops it.
