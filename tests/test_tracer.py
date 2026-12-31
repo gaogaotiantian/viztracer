@@ -75,9 +75,9 @@ class TestTracer(BaseTmpl):
             tracer.save(path)
             with open(path) as f:
                 self.assertEqual(json.load(f)["traceEvents"], events)
+            path = os.path.join(tmpdir, "empty.json")
             tracer.save(path)
-            with open(path) as f:
-                self.assertEventNumber(json.load(f), 0)
+            self.assertFalse(os.path.exists(path))
 
     def test_dump_escaping(self):
         with tempfile.TemporaryDirectory() as tmpdir:

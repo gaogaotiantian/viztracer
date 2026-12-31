@@ -130,8 +130,8 @@ exception, it starts again after saving.
 * ``parse()`` doesn't change what's saved. ``save()`` ignores the changes you make to ``tracer.data``.
   The events also stay in the buffer, call ``clear()`` after ``parse()`` if you don't want them in the
   next trace.
-* A second ``save()`` of a stopped tracer wrote the same events again in 1.x. In 2.0 it writes a trace
-  without them. If you need the same trace in two files, copy the file.
+* A second ``save()`` of a stopped tracer wrote the same events again in 1.x. In 2.0 it prints a
+  warning and doesn't write the file. If you need the same trace in two files, copy the file.
 
 ``save()`` only takes a path now. In 1.x you could pass a file object like ``io.StringIO()``, in 2.0
 it raises ``ValueError``. It also doesn't print the number of entries and the ``vizviewer`` command
