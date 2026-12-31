@@ -12,13 +12,19 @@ import socket
 import subprocess
 import sys
 import tempfile
-from typing import Any, BinaryIO, TextIO, cast
+from typing import Any, BinaryIO, NamedTuple, TextIO, cast
 
-from .report_writer import Fragment, ReportWriter
+from .report_writer import ReportWriter, Trailer
 from .util import print_report_messages, safe_print, same_line_print
 
-# (offset of the events in the spool, their size, trailer)
-Chunk = tuple[int, int, Fragment]
+
+class Chunk(NamedTuple):
+    """A chunk in a spool, see ReportServer._read_chunks()"""
+
+    # Of the events in the spool
+    offset: int
+    size: int
+    trailer: Trailer
 
 
 class ReportServer:
@@ -33,7 +39,7 @@ class ReportServer:
         # Finished reports are (spool path, chunks). The spools live in
         # _spool_dir and are closed, so the server only holds file
         # descriptors for the processes that are still sending.
-        self.fragments: list[tuple[str, list[Chunk]]] = []
+        self.reports: list[tuple[str, list[Chunk]]] = []
         self._spool_dir: str | None = None
         self.output_file = output_file
         self.verbose = verbose
@@ -253,7 +259,7 @@ class ReportServer:
                         sel.register(
                             conn,
                             selectors.EVENT_READ,
-                            {"file": None, "path": None, "separators": []},
+                            {"file": None, "path": None, "nul_offsets": []},
                         )
                         # One-line ack so the tracer knows the server accepted
                         conn.sendall(b"\n")
@@ -294,7 +300,7 @@ class ReportServer:
                             position = spool.tell()
                             offset = data.find(b"\0")
                             while offset >= 0:
-                                state["separators"].append(position + offset)
+                                state["nul_offsets"].append(position + offset)
                                 offset = data.find(b"\0", offset + 1)
                             spool.write(data)
                             continue
@@ -316,7 +322,7 @@ class ReportServer:
             sel.close()
 
     @staticmethod
-    def _read_trailer(spool: BinaryIO, start: int, end: int | None) -> Fragment | None:
+    def _read_trailer(spool: BinaryIO, start: int, end: int | None) -> Trailer | None:
         # The trailer at [start, end) of the spool, end is None if no NUL ends
         # it. Returns None if it's incomplete or not from a tracer.
         spool.seek(start)
@@ -330,28 +336,28 @@ class ReportServer:
             required.add("pid")
         if not isinstance(trailer, dict) or not required <= trailer.keys():
             return None
-        return cast(Fragment, trailer)
+        return cast(Trailer, trailer)
 
     @classmethod
-    def _read_chunks(cls, spool: BinaryIO, separators: list[int]) -> list[Chunk]:
-        # The complete chunks a process sent. separators are the offsets of the
-        # NULs, which JSON escapes:
+    def _read_chunks(cls, spool: BinaryIO, nul_offsets: list[int]) -> list[Chunk]:
+        # The complete chunks a process sent. nul_offsets are the offsets of the
+        # NULs in the spool. JSON escapes NUL, so they only separate the parts:
         #
         #   events \0 trailer \0 events \0 trailer \0 ... events \0 trailer
         #
         # Only the last chunk, see VizTracer.save(), has no NUL after its trailer
         # and no pid in it.
         chunks: list[Chunk] = []
-        start = 0
-        for i in range(0, len(separators), 2):
-            events_end = separators[i]
-            trailer_end = separators[i + 1] if i + 1 < len(separators) else None
+        offset = 0
+        for i in range(0, len(nul_offsets), 2):
+            events_end = nul_offsets[i]
+            trailer_end = nul_offsets[i + 1] if i + 1 < len(nul_offsets) else None
             trailer = cls._read_trailer(spool, events_end + 1, trailer_end)
             if trailer is None:
                 break
-            chunks.append((start, events_end - start, trailer))
+            chunks.append(Chunk(offset, events_end - offset, trailer))
             if trailer_end is not None:
-                start = trailer_end + 1
+                offset = trailer_end + 1
         return chunks
 
     def _finish_connection(self, state: dict[str, Any]) -> None:
@@ -361,23 +367,23 @@ class ReportServer:
             return
         # Ctrl+C can interrupt this, collect() then calls it again. So only
         # change the state after reading the chunks.
-        chunks = self._read_chunks(spool, state["separators"])
+        chunks = self._read_chunks(spool, state["nul_offsets"])
         state["file"] = None
         spool.close()
         if not chunks:
             return
-        for _, _, trailer in chunks:
+        for chunk in chunks:
             # Without a key, anyone could choose the file we overwrite
-            if self._key and "output_file" in trailer:
-                self.output_file = trailer.pop("output_file")
-        last = chunks[-1][2]
-        if "pid" in last:
+            if self._key and "output_file" in chunk.trailer:
+                self.output_file = chunk.trailer.pop("output_file")
+        trailer = chunks[-1].trailer
+        if "pid" in trailer:
             # The process was killed, or we stopped waiting for it
-            last["metadata"]["viztracer_truncated_pids"] = [last["pid"]]
-        self.fragments.append((state["path"], chunks))
+            trailer["metadata"]["viztracer_truncated_pids"] = [trailer["pid"]]
+        self.reports.append((state["path"], chunks))
 
     def save(self) -> None:
-        if not self.fragments:
+        if not self.reports:
             safe_print("No reports collected, nothing to save.", file=sys.stderr)
             return
         try:
@@ -386,11 +392,11 @@ class ReportServer:
             if self.verbose > 0:
                 same_line_print("Combining trace data")
             with ReportWriter(output_file) as writer:
-                for path, chunks in self.fragments:
+                for path, chunks in self.reports:
                     with open(path, "rb") as spool:
-                        for offset, size, trailer in chunks:
-                            spool.seek(offset)
-                            writer.add_fragment(spool, size, trailer)
+                        for chunk in chunks:
+                            spool.seek(chunk.offset)
+                            writer.add_chunk(spool, chunk.size, chunk.trailer)
                     os.remove(path)
             if self.verbose > 0:
                 same_line_print(
@@ -407,4 +413,4 @@ class ReportServer:
             messages.append(("view_command", {"output_file": output_file}))
             print_report_messages(messages, self.verbose)
         finally:
-            self.fragments.clear()
+            self.reports.clear()

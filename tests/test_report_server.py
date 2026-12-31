@@ -548,7 +548,7 @@ class TestReportServerChunks(CmdlineTmpl):
 
     @staticmethod
     def chunk(name, last=False, **trailer):
-        # Two events, so the separators between and in the chunks are needed
+        # Two events, so the commas between and in the chunks are needed
         events = [
             {"name": f"{name} (a.py:{i})", "ph": "X", "ts": i, "dur": 1}
             for i in range(2)
@@ -641,12 +641,12 @@ class TestReportServerChunks(CmdlineTmpl):
 
     def test_killed_process(self):
         partial = self.chunk("partial", pid=42)
-        separator = partial.index(b"\0")
+        nul_offset = partial.index(b"\0")
         for name, data in {
             "nothing": b"",
-            "events": partial[: separator // 2],
-            "separator": partial[: separator + 1],
-            "trailer": partial[: separator + 10],
+            "events": partial[: nul_offset // 2],
+            "NUL": partial[: nul_offset + 1],
+            "trailer": partial[: nul_offset + 10],
         }.items():
             with self.subTest(partial=name):
                 with self.server() as (endpoint, _, finish):
@@ -707,8 +707,8 @@ class TestReportServerChunks(CmdlineTmpl):
             data = self.chunk("a", pid=1) + self.chunk("b", last=True)
             spool = open(path, "w+b")
             spool.write(data)
-            separators = [i for i, byte in enumerate(data) if byte == 0]
-            state = {"file": spool, "path": path, "separators": separators}
+            nul_offsets = [i for i, byte in enumerate(data) if byte == 0]
+            state = {"file": spool, "path": path, "nul_offsets": nul_offsets}
             with unittest.mock.patch(
                 "viztracer.report_server.json.loads", side_effect=KeyboardInterrupt
             ):

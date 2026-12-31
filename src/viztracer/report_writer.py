@@ -24,10 +24,10 @@ Event = dict[str, Any]
 Functions = dict[str, list[Any] | None]
 
 
-class Fragment(TypedDict):
+class Trailer(TypedDict):
     """
-    The trailer of the events a traced process sends to the report server,
-    see VizTracer.save() and ReportServer._read_chunks()
+    What follows the events in a chunk that a traced process sends to the
+    report server, see VizTracer.save() and ReportServer._read_chunks()
     """
 
     metadata: dict[str, Any]
@@ -40,7 +40,7 @@ class Fragment(TypedDict):
     pid: NotRequired[int]
 
 
-class FragmentWriter:
+class EventWriter:
     """Write comma-separated events and collect their metadata."""
 
     def __init__(self, file: BinaryIO) -> None:
@@ -133,21 +133,22 @@ class FragmentWriter:
         if size:
             self._separator()
             while size:
-                chunk = source.read(min(size, 1024 * 1024))
-                if not chunk:  # pragma: no cover
+                block = source.read(min(size, 1024 * 1024))
+                if not block:  # pragma: no cover
                     raise EOFError("Trace file was truncated while combining")
-                self.file.write(chunk)
-                size -= len(chunk)
+                self.file.write(block)
+                size -= len(block)
         self._add_metadata(metadata, functions)
 
-    def add_fragment(self, source: BinaryIO, size: int, fragment: Fragment) -> None:
-        self.add_trace(source, size, fragment["metadata"], fragment["functions"])
-        self.total_events += fragment["total_events"]
-        self.plugin_metadata.update(fragment.get("plugin_metadata", {}))
+    def add_chunk(self, source: BinaryIO, size: int, trailer: Trailer) -> None:
+        # source is at the events of the chunk, size is their size
+        self.add_trace(source, size, trailer["metadata"], trailer["functions"])
+        self.total_events += trailer["total_events"]
+        self.plugin_metadata.update(trailer.get("plugin_metadata", {}))
 
 
-class ReportWriter(FragmentWriter):
-    """Stream trace fragments into a JSON or gzip report."""
+class ReportWriter(EventWriter):
+    """Stream events into a JSON or gzip report."""
 
     def __init__(self, path: str, file_info: bool = True) -> None:
         file = gzip.open(path, "wb") if path.endswith(".gz") else open(path, "wb")
