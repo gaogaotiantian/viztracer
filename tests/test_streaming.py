@@ -214,11 +214,17 @@ class TestFlush(CmdlineTmpl):
             if event["name"] == "thread_name"
         }
         self.assertLessEqual({f"worker {i}" for i in range(4)}, thread_names)
-        # The threads that exited are not in every later chunk
-        self.assertNotIn(
-            "worker 0",
-            [e["args"]["name"] for e in chunks[-1][0] if e["name"] == "thread_name"],
-        )
+        if sys.platform != "win32":
+            # The threads that exited are not in every later chunk. On Windows
+            # the tracer doesn't know that they exited
+            self.assertNotIn(
+                "worker 0",
+                [
+                    e["args"]["name"]
+                    for e in chunks[-1][0]
+                    if e["name"] == "thread_name"
+                ],
+            )
 
     def test_concurrent_flush(self):
         with self.tracer(log_sparse=True) as (tracer, server):

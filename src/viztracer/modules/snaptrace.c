@@ -2040,7 +2040,8 @@ swap_buffer(TracerObject* self, RetiredBuffer* retired)
     }
 
     // Nothing here runs Python code, so the buffer has all the events of the
-    // threads that exited. Their names are not needed after this dump
+    // threads that exited. Their names are not needed after this dump. Windows
+    // doesn't tell us when a thread exits, so there every dump has all names
     struct MetadataNode* exited = NULL;
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
     retired->nodes = self->buffer;
