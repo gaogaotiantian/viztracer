@@ -12,12 +12,22 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, BinaryIO, NamedTuple, TextIO, cast
 
 from .report_writer import ReportWriter, Trailer
 from .util import print_report_messages, safe_print, same_line_print
 
 REPORT_KEY_SIZE = 32
+
+# The first byte of a report from a process that the startup hook traces. The
+# hook can't know whether the process waits for the main process to exit, for
+# example a resource tracker, so the main process must not wait for it forever.
+STARTUP_HOOK_MARK = b"\x01"
+# How long the main process waits if only such processes are left
+DETACH_TIMEOUT = 5
+# Tells the main process to stop waiting
+DETACH_LINE = b"Report server detached"
 
 
 class Chunk(NamedTuple):
@@ -50,6 +60,8 @@ class ReportServer:
         )
         self._finish = False
         self._parent_pid: int | None = None
+        # The tracer that started us saves because its process exits
+        self._parent_exiting = False
         # Only for the server of a tracer, see _create_key()
         self._key = b""
         self._key_file: str | None = None
@@ -208,6 +220,8 @@ class ReportServer:
         main_conn = None
         main_reported = False
         unfinished_children = 0
+        detached = False
+        detach_time: float | None = None
 
         def hold_sigint(hold: bool) -> None:
             # The tracer that started us sends SIGINT to stop waiting for its
@@ -233,9 +247,33 @@ class ReportServer:
                                 f"Waiting for {unfinished_children} connections to send reports. "
                                 "Ctrl+C to ignore and dump now."
                             )
+                    timeout = None
+                    if (
+                        self._parent_pid is not None
+                        and not detached
+                        and all(
+                            key.data["startup_hook"]
+                            for key in sel.get_map().values()
+                            if key.data is not None
+                        )
+                    ):
+                        if detach_time is None:
+                            detach_time = time.monotonic() + DETACH_TIMEOUT
+                        timeout = max(0, detach_time - time.monotonic())
+                    else:
+                        detach_time = None
                     hold_sigint(False)
-                    events = sel.select()
+                    events = sel.select(timeout)
                     hold_sigint(True)
+                    if timeout == 0 and not events:
+                        if not self._detach():
+                            safe_print(
+                                f"Stopped waiting for {unfinished_children} child "
+                                "processes, they are not in the report.",
+                                file=sys.stderr,
+                            )
+                            break
+                        detached = True
                 elif main_conn is None and self._parent_pid is not None:
                     if os.getppid() != self._parent_pid:
                         # The tracer that started this server died before it
@@ -261,7 +299,12 @@ class ReportServer:
                         sel.register(
                             conn,
                             selectors.EVENT_READ,
-                            {"file": None, "path": None, "nul_offsets": []},
+                            {
+                                "file": None,
+                                "path": None,
+                                "nul_offsets": [],
+                                "startup_hook": False,
+                            },
                         )
                         # One-line ack so the tracer knows the server accepted
                         conn.sendall(b"\n")
@@ -286,6 +329,11 @@ class ReportServer:
                             data = b""
                         if data:
                             if state["file"] is None:
+                                if data.startswith(STARTUP_HOOK_MARK):
+                                    state["startup_hook"] = True
+                                    data = data[len(STARTUP_HOOK_MARK) :]
+                                    if not data:
+                                        continue
                                 if self._spool_dir is None:
                                     directory = os.path.dirname(
                                         os.path.abspath(self.output_file)
@@ -322,6 +370,24 @@ class ReportServer:
             if self.verbose > 0 or unfinished_children:
                 same_line_print("")
             sel.close()
+
+    def _detach(self) -> bool:
+        # Let the main process exit, we save the report when the others have
+        # reported. Returns False if it needs the report now, for example in
+        # an explicit VizTracer.save().
+        if not self._parent_exiting:
+            return False
+        try:
+            print(DETACH_LINE.decode(), flush=True)
+        except OSError:
+            # The traced program closed the pipe, the tracer waits for our exit
+            return False
+        finally:
+            # Nobody reads our output after this
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        return True
 
     @staticmethod
     def _read_trailer(spool: BinaryIO, start: int, end: int | None) -> Trailer | None:
@@ -378,6 +444,7 @@ class ReportServer:
             # Without a key, anyone could choose the file we overwrite
             if self._key and "output_file" in chunk.trailer:
                 self.output_file = chunk.trailer.pop("output_file")
+                self._parent_exiting = chunk.trailer.pop("exiting", False)
         trailer = chunks[-1].trailer
         if "pid" in trailer:
             # The process was killed, or we stopped waiting for it

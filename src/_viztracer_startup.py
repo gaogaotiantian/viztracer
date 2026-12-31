@@ -100,6 +100,7 @@ def _trace(config: str, process_name: str | None) -> None:
             # Another program could listen on the port by now
             kwargs["report_endpoint"],
             timeout=10,
+            from_startup_hook=True,
         )
     except (OSError, ValueError):
         return

@@ -104,6 +104,10 @@ Use a `Report Server`_ or `generic multi process support`_ for them.
 In a process that only the hook traces, the options that change the source code, like ``--log_var``, work for the
 modules it imports but not for its main script.
 
+Some of these processes only exit after the main process does. When only processes traced by the hook are left, the main
+process waits for them for 5 seconds. Then it exits, and the report is saved in the background when they have exited.
+If the report is saved while the program is still running, for example with ``tracer.save()``, they are left out of it instead.
+
 multiprocessing and concurrent.futures
 --------------------------------------
 

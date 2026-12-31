@@ -9,12 +9,14 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 from viztracer import VizTracer
 from viztracer.patch import get_startup_config
 
 from .cmdline_tmpl import CmdlineTmpl
+from .util import cmd_with_coverage
 
 # The patches don't recognize the commands of os.system()
 PRELUDE = """
@@ -368,6 +370,78 @@ class TestStartup(CmdlineTmpl):
         """)
         self.assertEqual(self.count(data, "child_func"), {})
         self.assertEqual(list(self.reports(data).values()), [1])
+
+    def run_waiting_child(self, tmpdir, template, *cmd):
+        # The child doesn't exit before the main process. PREPARE in the
+        # template starts it.
+        child = os.path.join(tmpdir, "child.py")
+        with open(child, "w") as f:
+            f.write(
+                "import sys\nprint('ready', flush=True)\nsys.stdin.read()\n" + CHILD
+            )
+        shell = ["cmd", "/c"] if sys.platform == "win32" else ["env"]
+        prepare = (
+            f"p = subprocess.Popen({[*shell, sys.executable, child]!r},"
+            " stdin=subprocess.PIPE, stdout=subprocess.PIPE); p.stdout.readline()"
+        )
+        main = os.path.join(tmpdir, "main.py")
+        with open(main, "w") as f:
+            f.write("import subprocess\n" + template.replace("PREPARE", prepare))
+        result = subprocess.run(
+            cmd_with_coverage([*cmd, main]),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=tmpdir,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        return result
+
+    def test_child_waits_for_main(self):
+        # The main process exits first, or both would wait forever
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = self.run_waiting_child(tmpdir, "PREPARE\n", "viztracer", "--quiet")
+            self.assertIn("still running", result.stdout)
+
+            # The report server still saves everything
+            deadline = time.monotonic() + 60
+            while True:
+                try:
+                    with open(os.path.join(tmpdir, "result.json")) as f:
+                        data = json.load(f)
+                    break
+                except (OSError, ValueError):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.1)
+            self.assertTracedOnce(data)
+
+    def test_child_waits_for_save(self):
+        # The program goes on after save(), the report can't wait for its exit
+        with tempfile.TemporaryDirectory() as tmpdir:
+            template = textwrap.dedent("""
+                import json
+                from viztracer import VizTracer
+                with VizTracer(ignore_multiprocess=False, verbose=0):
+                    PREPARE
+                with open("result.json") as f:
+                    json.load(f)
+            """)
+            result = self.run_waiting_child(tmpdir, template, sys.executable)
+            self.assertIn("Stopped waiting for 1", result.stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "Closing the pipe is different")
+    def test_child_waits_and_pipe_closed(self):
+        # The report server can't tell the main process to exit first
+        with tempfile.TemporaryDirectory() as tmpdir:
+            template = textwrap.dedent("""
+                import os
+                from viztracer import get_tracer
+                PREPARE
+                os.close(get_tracer().report_server_process.stdout.fileno())
+            """)
+            self.run_waiting_child(tmpdir, template, "viztracer", "--quiet")
+            with open(os.path.join(tmpdir, "result.json")) as f:
+                self.assertEqual(len(self.reports(json.load(f))), 1)
 
     def test_tracer_in_child(self):
         # The child creates a tracer with its own report. Ours has the events

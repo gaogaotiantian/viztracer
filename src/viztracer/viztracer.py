@@ -47,7 +47,12 @@ from .patch import (
     uninstall_all_hooks,
     unpatch_multiprocessing_pool,
 )
-from .report_server import REPORT_KEY_SIZE, ReportServer
+from .report_server import (
+    DETACH_LINE,
+    REPORT_KEY_SIZE,
+    STARTUP_HOOK_MARK,
+    ReportServer,
+)
 from .report_writer import EventWriter, ReportWriter, Trailer
 from .util import (
     check_report_name,
@@ -236,6 +241,8 @@ class VizTracer(Tracer):
         # exit_routine() can't raise. It tells the CLI that the report this
         # process writes is lost, a traced child keeps its exit code.
         self.exit_save_failed = False
+        # The report server saves the report after this process exits
+        self.save_detached = False
         self._exit_finalizer: multiprocessing.util.Finalize | None = None
         # _viztracer_startup created this tracer, the program doesn't know it
         self._from_startup_hook = False
@@ -467,7 +474,9 @@ class VizTracer(Tracer):
 
     @staticmethod
     def _open_report_connection(
-        report_endpoint: str, timeout: float | None = None
+        report_endpoint: str,
+        timeout: float | None = None,
+        from_startup_hook: bool = False,
     ) -> tuple[socket.socket, io.BufferedRWPair]:
         # See ReportServer.endpoint
         addr, port, *key_file = report_endpoint.split(":")
@@ -486,6 +495,9 @@ class VizTracer(Tracer):
                     raise ConnectionResetError(
                         "the report server closed the connection"
                     )
+                if from_startup_hook:
+                    socket_file.write(STARTUP_HOOK_MARK)
+                    socket_file.flush()
                 sock.settimeout(None)
             except BaseException:
                 socket_file.close()
@@ -502,7 +514,7 @@ class VizTracer(Tracer):
                 pass
         try:
             self.report_socket, self.report_socket_file = self._open_report_connection(
-                self.report_endpoint
+                self.report_endpoint, from_startup_hook=self._from_startup_hook
             )
         except (OSError, ValueError) as e:
             # Tracing should never prevent the program from running. The report
@@ -520,6 +532,7 @@ class VizTracer(Tracer):
     def clean_report_server_process(self) -> None:
         if self.report_server_process is None:
             return
+        # Both do nothing if it has a returncode
         self.report_server_process.terminate()
         self.report_server_process.wait()
         for file in (
@@ -874,6 +887,7 @@ class VizTracer(Tracer):
                 trailer["plugin_metadata"] = writer.plugin_metadata
             if self.report_server_process is not None:
                 trailer["output_file"] = output_file
+                trailer["exiting"] = self._exiting
             self.report_socket_file.write(b"\0")  # JSON escapes NUL.
             self.report_socket_file.write(json.dumps(trailer).encode("utf-8"))
             self.report_socket_file.flush()
@@ -894,17 +908,30 @@ class VizTracer(Tracer):
             self.report_socket = None
             self.report_socket_file = None
 
+        self.save_detached = False
         if self.report_server_process is not None:
             try:
                 try:
                     if self.report_server_process.stdout is not None:
                         while line := self.report_server_process.stdout.readline():
+                            if line.strip() == DETACH_LINE:
+                                self.save_detached = True
+                                break
                             if line.startswith(b"\r"):
                                 line = line.strip(b"\n")
                             safe_print(line.decode(), end="", flush=True)
                 except OSError:
                     pass  # The traced program closed the pipe, wait for the server
-                if (returncode := self.report_server_process.wait()) != 0:
+                if self.save_detached:
+                    # Even with --quiet, the report isn't there yet
+                    same_line_print("")
+                    safe_print(
+                        "Some child processes are still running. The report will be "
+                        f"saved to {os.path.abspath(output_file)} when they exit."
+                    )
+                    # Don't terminate it in clean_report_server_process()
+                    self.report_server_process.returncode = 0
+                elif (returncode := self.report_server_process.wait()) != 0:
                     error = f"The report server exited with code {returncode}"
             except KeyboardInterrupt:
                 self.report_server_process.send_signal(signal.SIGINT)
