@@ -481,7 +481,8 @@ record_function(Dump* d, PyCodeObject* code)
 static void
 write_fee_name(Writer* w, struct EventNode* node)
 {
-    if (node->data.fee.type == PyTrace_CALL || node->data.fee.type == PyTrace_RETURN) {
+    NodeType type = get_node_type(node);
+    if (type == PY_CALL_NODE || type == PY_RETURN_NODE) {
         PyCodeObject* code = node->data.fee.code;
         w_str(w, code->co_qualname);
         W_LIT(w, " (");
@@ -490,11 +491,13 @@ write_fee_name(Writer* w, struct EventNode* node)
         w_int(w, code->co_firstlineno);
         W_LIT(w, ")");
     } else {
-        if (node->data.fee.m_module) {
-            w_str(w, node->data.fee.m_module);
-            W_LIT(w, ".");
-        } else if (node->data.fee.self_type) {
-            w_cstr(w, node->data.fee.self_type->tp_name);
+        PyObject* owner = node->data.fee.owner;
+        if (owner) {
+            if (PyType_Check(owner)) {
+                w_cstr(w, ((PyTypeObject*)owner)->tp_name);
+            } else {
+                w_str(w, owner);
+            }
             W_LIT(w, ".");
         }
         w_cstr(w, node->data.fee.ml_name);
@@ -508,14 +511,15 @@ write_event(Dump* d, struct EventNode* node)
 {
     Writer* w = &d->w;
     unsigned long tid = node->tid;
+    NodeType type = get_node_type(node);
 
     // Async tasks get their own fake thread id, made up from the task object
-    if (d->task_dict != NULL && node->ntype == FEE_NODE && node->data.fee.asyncio_task != NULL) {
+    if (d->task_dict != NULL && type <= C_RETURN_NODE && node->data.fee.asyncio_task != NULL) {
         tid = (unsigned long)(((uintptr_t)node->data.fee.asyncio_task) & 0xffffff);
         add_task_name(d, node->data.fee.asyncio_task);
     }
 
-    if (node->ntype == RAW_NODE) {
+    if (type == RAW_NODE) {
         W_LIT(w, ",");
         // The raw dict carries its own fields, including "ts". The pid and
         // tid are set on a copy, the dict could be the caller's.
@@ -556,12 +560,15 @@ write_event(Dump* d, struct EventNode* node)
     W_LIT(w, ",\"tid\":");
     w_int(w, (long long)tid);
     W_LIT(w, ",\"ts\":");
-    w_us(w, system_ts_to_ns(node->ts));
+    w_us(w, system_ts_to_ns(get_node_ts(node)));
     W_LIT(w, ",");
 
-    switch (node->ntype) {
-    case FEE_NODE:
-        if (node->data.fee.type == PyTrace_CALL || node->data.fee.type == PyTrace_C_CALL) {
+    switch (type) {
+    case PY_CALL_NODE:
+    case PY_RETURN_NODE:
+    case C_CALL_NODE:
+    case C_RETURN_NODE:
+        if (type == PY_CALL_NODE || type == C_CALL_NODE) {
             W_LIT(w, "\"ph\":\"B\",\"cat\":\"FEE\",\"name\":\"");
         } else {
             W_LIT(w, "\"ph\":\"X\",\"cat\":\"FEE\",\"dur\":");
@@ -570,28 +577,36 @@ write_event(Dump* d, struct EventNode* node)
         }
         write_fee_name(w, node);
         W_LIT(w, "\"");
-        if (node->data.fee.args) {
+        if ((type == PY_CALL_NODE || type == PY_RETURN_NODE) && node->data.fee.args) {
+            PyObject* func_args = node->data.fee.args;
+            PyObject* retval = NULL;
+            if (PyTuple_Check(func_args)) {
+                retval = PyTuple_GET_ITEM(func_args, 1);
+                func_args = PyTuple_GET_ITEM(func_args, 0);
+            } else if (!PyDict_Check(func_args)) {
+                retval = func_args;
+                func_args = Py_None;
+            }
             W_LIT(w, ",\"args\":");
-            if (node->data.fee.retval) {
+            if (!retval) {
+                w_json(w, func_args);
+            } else if (func_args == Py_None) {
+                W_LIT(w, "{\"return_value\":");
+                w_json(w, retval);
+                W_LIT(w, "}");
+            } else {
                 // Merge into a copy, dump() doesn't change the events
-                PyObject* merged = PyDict_Copy(node->data.fee.args);
-                if (merged == NULL ||
-                        PyDict_SetItemString(merged, "return_value", node->data.fee.retval) < 0) {
+                PyObject* merged = PyDict_Copy(func_args);
+                if (merged == NULL || PyDict_SetItemString(merged, "return_value", retval) < 0) {
                     Py_XDECREF(merged);
                     d->w.failed = 1;
                     return;
                 }
                 w_json(w, merged);
                 Py_DECREF(merged);
-            } else {
-                w_json(w, node->data.fee.args);
             }
-        } else if (node->data.fee.retval) {
-            W_LIT(w, ",\"args\":{\"return_value\":");
-            w_json(w, node->data.fee.retval);
-            W_LIT(w, "}");
         }
-        if (node->data.fee.type == PyTrace_RETURN) {
+        if (type == PY_RETURN_NODE) {
             // Record where the completed Python function is defined, once
             // per code object
             PyCodeObject* code = node->data.fee.code;
