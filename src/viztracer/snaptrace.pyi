@@ -2,7 +2,9 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 from types import FrameType
-from typing import Any, BinaryIO, Callable, Literal, TypedDict
+from typing import Any, BinaryIO, Callable, Literal, TypedDict, TypeVar
+
+_F = TypeVar("_F", bound=BinaryIO)
 
 class DumpResult(TypedDict):
     """What Tracer.dump() returns about the events it wrote."""
@@ -64,8 +66,8 @@ class Tracer:
         ...
 
     def _dump_and_swap(
-        self, f: BinaryIO, pid: int, process_name: str, /
-    ) -> DumpResult | None:
+        self, f: _F, pid: int, process_name: str, /
+    ) -> tuple[_F, DumpResult] | None:
         """dump() while tracing, in streaming mode. None if there are no events"""
         ...
 

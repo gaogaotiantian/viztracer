@@ -126,6 +126,38 @@ unicode_startswith(PyObject* s, const char* prefix, size_t prefix_len)
 // be taken, so it's emptied before its references are released: a dealloc can
 // run Python code, or block and suspend the critical section, and the next
 // writer can take the node then.
+#ifdef Py_GIL_DISABLED
+// Whether a thread took one of the count nodes from start, but has not filled
+// it yet. With the GIL, a thread doesn't release it before the node is filled.
+// Call with snaptrace_mutex held
+static int
+is_filling(TracerObject* self, struct EventNode* start, long count)
+{
+    for (struct MetadataNode* node = self->metadata_head; node; node = node->next) {
+        if (node->thread_info) {
+            struct EventNode* filling = _Py_atomic_load_ptr_acquire(&node->thread_info->filling);
+            if (filling && filling >= start && filling < start + count) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void
+yield_thread(void)
+{
+    // Detach, as the other thread may need a stop-the-world
+    Py_BEGIN_ALLOW_THREADS
+#if _WIN32
+    SwitchToThread();
+#else
+    sched_yield();
+#endif
+    Py_END_ALLOW_THREADS
+}
+#endif
+
 static Py_NO_INLINE struct EventNode*
 get_next_node_streaming(TracerObject* self, struct ThreadInfo* info)
 {
@@ -136,6 +168,7 @@ get_next_node_streaming(TracerObject* self, struct ThreadInfo* info)
 
     while (1) {
         struct EventNode dropped;
+        int busy = 0;
 
         SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
         long next_idx = self->buffer_tail_idx + 1;
@@ -147,16 +180,22 @@ get_next_node_streaming(TracerObject* self, struct ThreadInfo* info)
             self->buffer_tail_idx = next_idx;
             self->total_entries += 1;
 #ifdef Py_GIL_DISABLED
-            _Py_atomic_store_ptr(&info->filling, self->buffer);
+            _Py_atomic_store_ptr(&info->filling, node);
 #endif
         } else {
             struct EventNode* oldest = self->buffer + self->buffer_head_idx;
-            dropped = *oldest;
-            // The next writer doesn't set every field of the node
-            memset(&oldest->data, 0, sizeof(oldest->data));
-            self->buffer_head_idx += 1;
-            if (self->buffer_head_idx >= self->buffer_size) {
-                self->buffer_head_idx = 0;
+#ifdef Py_GIL_DISABLED
+            // The whole buffer can wrap while a thread fills a node
+            busy = is_filling(self, oldest, 1);
+#endif
+            if (!busy) {
+                dropped = *oldest;
+                // The next writer doesn't set every field of the node
+                memset(&oldest->data, 0, sizeof(oldest->data));
+                self->buffer_head_idx += 1;
+                if (self->buffer_head_idx >= self->buffer_size) {
+                    self->buffer_head_idx = 0;
+                }
             }
         }
         SNAPTRACE_THREAD_PROTECT_END();
@@ -164,6 +203,12 @@ get_next_node_streaming(TracerObject* self, struct ThreadInfo* info)
         if (node) {
             return node;
         }
+#ifdef Py_GIL_DISABLED
+        if (busy) {
+            yield_thread();
+            continue;
+        }
+#endif
         clear_node(&dropped);
     }
 }
@@ -626,7 +671,7 @@ exit_writer(struct ThreadInfo* info)
 }
 
 // Methods that control the tracer call this first
-int
+static int
 check_control(TracerObject* self)
 {
     if (in_tracer_code(self)) {
@@ -2031,28 +2076,14 @@ swap_buffer(TracerObject* self, RetiredBuffer* retired)
     }
 
 #ifdef Py_GIL_DISABLED
-    // Wait for the writers that took a node of the retired buffer to fill it.
-    // With the GIL, they don't release it before the node is filled
+    // Wait for the writers that took a node of the retired buffer to fill it
     int busy = 1;
     while (busy) {
-        busy = 0;
         SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-        for (struct MetadataNode* node = self->metadata_head; node; node = node->next) {
-            if (node->thread_info &&
-                    _Py_atomic_load_ptr_acquire(&node->thread_info->filling) == retired->nodes) {
-                busy = 1;
-                break;
-            }
-        }
+        busy = is_filling(self, retired->nodes, self->buffer_size);
         SNAPTRACE_THREAD_PROTECT_END();
         if (busy) {
-            Py_BEGIN_ALLOW_THREADS
-#if _WIN32
-            SwitchToThread();
-#else
-            sched_yield();
-#endif
-            Py_END_ALLOW_THREADS
+            yield_thread();
         }
     }
 #endif

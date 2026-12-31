@@ -354,6 +354,8 @@ class ReportServer:
             trailer_end = nul_offsets[i + 1] if i + 1 < len(nul_offsets) else None
             trailer = cls._read_trailer(spool, events_end + 1, trailer_end)
             if trailer is None:
+                # Drop a chunk without a complete trailer, its events can be cut
+                # off too
                 break
             chunks.append(Chunk(offset, events_end - offset, trailer))
             if trailer_end is not None:

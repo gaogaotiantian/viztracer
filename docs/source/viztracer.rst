@@ -192,10 +192,14 @@ VizTracer
 
         Send the events recorded so far to the report server without stopping the tracer. They are in the report
         even if the process is killed or exits with ``os._exit()`` later. Calls that are still running are only
-        recorded when they return. Does nothing if the tracer is stopped.
+        recorded when they return. Does nothing if the tracer is stopped or not connected to the report server.
 
         Needs a ``stream_interval`` above ``0`` and a report server, so either ``ignore_multiprocess=False`` or a
         ``report_endpoint``. Raises ``RuntimeError`` if ``stream_interval`` is ``0``.
+
+        A signal handler can call it, also when it interrupts another ``flush()``. If another thread is in
+        ``flush()``, it waits up to 30 seconds for that. The data of plugins and ``log_torch`` is only sent by
+        :py:meth:`save`.
 
         The other threads keep running and are still traced. The trace shows how long it took as ``viztracer flush``.
         If the report server doesn't take the data for 30 seconds, the process continues without tracing.

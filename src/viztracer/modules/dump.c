@@ -832,8 +832,9 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
 
 // Like dump(), but while tracing in streaming mode: the writers get an empty
 // buffer, then this dumps the previous one without blocking them. Returns None
-// without writing anything if the tracer is not collecting or there are no
-// events.
+// without writing anything if the tracer is not collecting, there are no
+// events or code run by the tracer calls it, otherwise (file, what dump()
+// returns).
 PyObject*
 tracer_dump_and_swap(TracerObject* self, PyObject* args)
 {
@@ -846,9 +847,6 @@ tracer_dump_and_swap(TracerObject* self, PyObject* args)
     PyObject* result = NULL;
 
     if (!PyArg_ParseTuple(args, "OlO", &file, &pid, &process_name)) {
-        return NULL;
-    }
-    if (check_control(self) < 0) {
         return NULL;
     }
     if (!CHECK_FLAG(self->check_flags, SNAPTRACE_STREAMING)) {
@@ -894,5 +892,8 @@ tracer_dump_and_swap(TracerObject* self, PyObject* args)
     }
     return_buffer(self, &retired);
     exit_writer(info);
+    if (result && result != Py_None) {
+        result = Py_BuildValue("ON", file, result);
+    }
     return result;
 }

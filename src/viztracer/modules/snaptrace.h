@@ -102,8 +102,7 @@ struct ThreadInfo {
     // The number of writers this thread is in, see writer_enter()
     int writer_depth;
 #ifdef Py_GIL_DISABLED
-    // The buffer this thread fills a node of, only in streaming mode, see
-    // swap_buffer()
+    // The node this thread fills, only in streaming mode, see is_filling()
     struct EventNode* filling;
 #endif
 };
@@ -185,9 +184,6 @@ typedef struct {
 
 int swap_buffer(TracerObject* self, RetiredBuffer* retired);
 void return_buffer(TracerObject* self, RetiredBuffer* retired);
-
-// Raise RuntimeError from code run by the tracer, see snaptrace.c
-int check_control(TracerObject* self);
 
 // Raise RuntimeError unless the buffer can be walked, see snaptrace.c
 int check_stopped(TracerObject* self);
