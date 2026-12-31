@@ -392,7 +392,6 @@ class TestStartup(CmdlineTmpl):
             capture_output=True,
             text=True,
             timeout=60,
-            cwd=tmpdir,
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         return result
@@ -400,30 +399,36 @@ class TestStartup(CmdlineTmpl):
     def test_child_waits_for_main(self):
         # The main process exits first, or both would wait forever
         with tempfile.TemporaryDirectory() as tmpdir:
-            result = self.run_waiting_child(tmpdir, "PREPARE\n", "viztracer", "--quiet")
+            output_file = os.path.join(tmpdir, "result.json")
+            result = self.run_waiting_child(
+                tmpdir, "PREPARE\n", "viztracer", "--quiet", "-o", output_file
+            )
             self.assertIn("still running", result.stdout)
 
-            # The report server still saves everything
+            # The report server still saves everything. Its temporary directory
+            # is the last thing it removes.
             deadline = time.monotonic() + 60
-            while True:
-                try:
-                    with open(os.path.join(tmpdir, "result.json")) as f:
-                        data = json.load(f)
-                    break
-                except (OSError, ValueError):
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(0.1)
+            while not os.path.exists(output_file) or any(
+                name.startswith(".viztracer_") for name in os.listdir(tmpdir)
+            ):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.1)
+            with open(output_file) as f:
+                data = json.load(f)
             self.assertTracedOnce(data)
 
     def test_child_waits_for_save(self):
         # The program goes on after save(), the report can't wait for its exit
         with tempfile.TemporaryDirectory() as tmpdir:
-            template = textwrap.dedent("""
+            output_file = os.path.join(tmpdir, "result.json")
+            template = textwrap.dedent(f"""
                 import json
                 from viztracer import VizTracer
-                with VizTracer(ignore_multiprocess=False, verbose=0):
+                with VizTracer(
+                    output_file={output_file!r}, ignore_multiprocess=False, verbose=0
+                ):
                     PREPARE
-                with open("result.json") as f:
+                with open({output_file!r}) as f:
                     json.load(f)
             """)
             result = self.run_waiting_child(tmpdir, template, sys.executable)
@@ -439,8 +444,11 @@ class TestStartup(CmdlineTmpl):
                 PREPARE
                 os.close(get_tracer().report_server_process.stdout.fileno())
             """)
-            self.run_waiting_child(tmpdir, template, "viztracer", "--quiet")
-            with open(os.path.join(tmpdir, "result.json")) as f:
+            output_file = os.path.join(tmpdir, "result.json")
+            self.run_waiting_child(
+                tmpdir, template, "viztracer", "--quiet", "-o", output_file
+            )
+            with open(output_file) as f:
                 self.assertEqual(len(self.reports(json.load(f))), 1)
 
     def test_tracer_in_child(self):
