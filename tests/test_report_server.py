@@ -2,6 +2,8 @@
 # For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
 
 
+import contextlib
+import io
 import json
 import os
 import select
@@ -14,9 +16,11 @@ import textwrap
 import threading
 import time
 import unittest
+import unittest.mock
 import warnings
 
 from viztracer import VizTracer
+from viztracer.report_combine import combine_reports
 from viztracer.report_server import ReportServer
 from viztracer.vizplugin import VizPluginBase
 
@@ -534,3 +538,236 @@ class TestReportServer(CmdlineTmpl):
 
             p.communicate("\n")
             self.assertNotEqual(0, p.returncode)
+
+
+class TestReportServerChunks(CmdlineTmpl):
+    """
+    Send the chunks of a streaming process to a report server, see
+    ReportServer._finish_connection() for the format
+    """
+
+    @staticmethod
+    def chunk(name, last=False, **trailer):
+        # Two events, so the separators between and in the chunks are needed
+        events = [
+            {"name": f"{name} (a.py:{i})", "ph": "X", "ts": i, "dur": 1}
+            for i in range(2)
+        ]
+        trailer = {
+            "metadata": {},
+            "functions": {event["name"]: None for event in events},
+            "total_events": len(events),
+            **trailer,
+        }
+        data = json.dumps(events)[1:-1] + "\0" + json.dumps(trailer)
+        return data.encode() + (b"" if last else b"\0")
+
+    @staticmethod
+    def connect(endpoint):
+        host, port, *key_file = endpoint.split(":")
+        sock = socket.create_connection((host, int(port)), timeout=30)
+        if key_file:
+            with open(bytes.fromhex(key_file[0]), "rb") as f:
+                sock.sendall(f.read())
+        assert sock.recv(1) == b"\n"
+        return sock
+
+    @contextlib.contextmanager
+    def server(self, **kwargs):
+        # Yields the endpoint, the server process and a function that waits for
+        # the server and returns its report, stdout and stderr
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_file = os.path.join(tmpdir, "result.json")
+            proc, endpoint = ReportServer.start_process(output_file, **kwargs)
+
+            def finish(output_file=output_file):
+                out = proc.stdout.read().decode()
+                self.assertEqual(proc.wait(timeout=60), 0, out)
+                proc.stderr.seek(0)
+                err = proc.stderr.read().decode()
+                # The spools are removed
+                self.assertEqual(os.listdir(tmpdir), [os.path.basename(output_file)])
+                with open(output_file) as f:
+                    return json.load(f), out, err
+
+            try:
+                yield endpoint, proc, finish
+            finally:
+                proc.kill()
+                proc.wait()
+                proc.stdout.close()
+                proc.stderr.close()
+
+    def assertChunks(self, report, names):
+        self.assertEqual(
+            [event["name"] for event in report["traceEvents"]],
+            [f"{name} (a.py:{i})" for name in names for i in range(2)],
+        )
+
+    def test_chunks(self):
+        with self.server() as (endpoint, _, finish):
+            with self.connect(endpoint) as sock:
+                sock.sendall(self.chunk("a", pid=1))
+                sock.sendall(
+                    self.chunk("b", metadata={"viztracer_overflow": True}, pid=1)
+                )
+                # Large enough for several recv() in the server
+                large = "c" * (3 << 20)
+                sock.sendall(self.chunk(large, pid=1))
+                # The other process sends its report in one chunk
+                with self.connect(endpoint) as other:
+                    other.sendall(self.chunk("other", last=True))
+                sock.sendall(self.chunk("d", last=True))
+            report, out, err = finish()
+        self.assertChunks(report, ["other", "a", "b", large, "d"])
+        self.assertIn("Total Entries: 10", out)
+        self.assertTrue(report["metadata"]["viztracer_overflow"])
+        self.assertNotIn("viztracer_truncated_pids", report["metadata"])
+        self.assertNotIn("Process ids", err)
+
+    def test_empty_chunk(self):
+        with self.server() as (endpoint, _, finish):
+            with self.connect(endpoint) as sock:
+                empty = {"metadata": {}, "functions": {}, "total_events": 0}
+                sock.sendall(b"\0" + json.dumps({**empty, "pid": 1}).encode() + b"\0")
+                sock.sendall(self.chunk("a", pid=1))
+                sock.sendall(b"\0" + json.dumps(empty).encode())
+            report, _, _ = finish()
+        self.assertChunks(report, ["a"])
+        self.assertNotIn("viztracer_truncated_pids", report["metadata"])
+
+    def test_killed_process(self):
+        partial = self.chunk("partial", pid=42)
+        separator = partial.index(b"\0")
+        for name, data in {
+            "nothing": b"",
+            "events": partial[: separator // 2],
+            "separator": partial[: separator + 1],
+            "trailer": partial[: separator + 10],
+        }.items():
+            with self.subTest(partial=name):
+                with self.server() as (endpoint, _, finish):
+                    with self.connect(endpoint) as main:
+                        for pid in (42, 43):
+                            with self.connect(endpoint) as sock:
+                                sock.sendall(self.chunk(f"a{pid}", pid=pid))
+                                sock.sendall(self.chunk(f"b{pid}", pid=pid) + data)
+                        # It has no complete chunk
+                        with self.connect(endpoint) as sock:
+                            sock.sendall(data)
+                        main.sendall(self.chunk("main", last=True))
+                    report, _, err = finish()
+                names = [event["name"].split()[0] for event in report["traceEvents"]]
+                self.assertEqual(
+                    sorted(names), sorted(["a42", "b42", "a43", "b43", "main"] * 2)
+                )
+                self.assertEqual(
+                    sorted(report["metadata"]["viztracer_truncated_pids"]), [42, 43]
+                )
+                self.assertRegex(err, "Process ids: (42, 43|43, 42)")
+
+    def test_killed_before_terminator(self):
+        # The trailer is complete, but it isn't the last one
+        with self.server() as (endpoint, _, finish):
+            with self.connect(endpoint) as sock:
+                sock.sendall(self.chunk("a", pid=5) + self.chunk("b", pid=5)[:-1])
+            report, _, err = finish()
+        self.assertChunks(report, ["a", "b"])
+        self.assertEqual(report["metadata"]["viztracer_truncated_pids"], [5])
+        self.assertIn("Process ids: 5", err)
+
+    def test_malformed_connection(self):
+        with self.server() as (endpoint, _, finish):
+            with self.connect(endpoint) as main:
+                for data in (
+                    self.chunk("bad", last=True) + b"\0",  # No pid
+                    b"\0\0\0",
+                    b"{}\0null\0",
+                    b'{}\0{"pid":42}\0',
+                    b"{}\0{}",
+                ):
+                    with self.connect(endpoint) as sock:
+                        sock.sendall(data)
+                # The chunks before a malformed one are kept
+                main.sendall(self.chunk("main", pid=1) + b"{}\0null\0")
+            report, _, _ = finish()
+        self.assertChunks(report, ["main"])
+        self.assertEqual(report["metadata"]["viztracer_truncated_pids"], [1])
+
+    def test_interrupt_while_parsing(self):
+        # Without a tracer that started it, the server can be interrupted anytime
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_file = os.path.join(tmpdir, "result.json")
+            server = ReportServer(output_file, verbose=0)
+            self.addCleanup(server.clear)
+            path = os.path.join(tmpdir, "spool")
+            data = self.chunk("a", pid=1) + self.chunk("b", last=True)
+            spool = open(path, "w+b")
+            spool.write(data)
+            separators = [i for i, byte in enumerate(data) if byte == 0]
+            state = {"file": spool, "path": path, "separators": separators}
+            with unittest.mock.patch(
+                "viztracer.report_server.json.loads", side_effect=KeyboardInterrupt
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    server._finish_connection(state)
+            server._finish_connection(state)
+            self.assertTrue(spool.closed)
+            server.save()
+            with open(output_file) as f:
+                self.assertChunks(json.load(f), ["a", "b"])
+
+    def test_killed_main_process(self):
+        # Nobody reads the output of the server and only the first chunk has the
+        # output file, which needs the key that the server of a tracer has
+        with self.server(
+            report_endpoint=f"|append_newline,parent_pid={os.getpid()}"
+        ) as (endpoint, proc, _):
+            output_file = os.path.join(os.path.dirname(proc.args[5]), "renamed.json")
+            with self.connect(endpoint) as sock:
+                sock.sendall(self.chunk("a", pid=1, output_file=output_file))
+                sock.sendall(self.chunk("b", pid=1))
+                proc.stdout.close()
+            proc.wait(timeout=60)
+            self.assertEqual(proc.returncode, 0)
+            with open(output_file) as f:
+                report = json.load(f)
+        self.assertChunks(report, ["a", "b"])
+        self.assertEqual(report["metadata"]["viztracer_truncated_pids"], [1])
+
+    @unittest.skipIf(sys.platform == "win32", "Can't send SIGINT on Windows")
+    def test_interrupt(self):
+        # Stop waiting for a process that is still running
+        with self.server(
+            verbose=0,  # It warns about lost data anyway
+            report_endpoint=f"|append_newline,parent_pid={os.getpid()}",
+        ) as (endpoint, proc, finish):
+            with self.connect(endpoint) as main, self.connect(endpoint) as sock:
+                sock.sendall(self.chunk("a", pid=7) + self.chunk("partial")[:20])
+                time.sleep(0.5)
+                main.sendall(self.chunk("main", last=True))
+                main.shutdown(socket.SHUT_WR)
+                line = b""
+                while b"Waiting for 1 connections" not in line:
+                    line = proc.stdout.readline()
+                    self.assertTrue(line)
+                proc.send_signal(signal.SIGINT)
+                report, _, err = finish()
+        self.assertChunks(report, ["main", "a"])
+        self.assertEqual(report["metadata"]["viztracer_truncated_pids"], [7])
+        self.assertIn("Process ids: 7", err)
+
+    def test_combine_truncated(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = [os.path.join(tmpdir, f"{i}.json") for i in range(3)]
+            for i, path in enumerate(paths):
+                metadata = {"viztracer_truncated_pids": [i]} if i else {}
+                with open(path, "w") as f:
+                    json.dump({"traceEvents": [], "metadata": metadata}, f)
+            output_file = os.path.join(tmpdir, "result.json")
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                combine_reports(paths, output_file, verbose=0)
+            self.assertIn("Process ids: 1, 2", stderr.getvalue())
+            with open(output_file) as f:
+                metadata = json.load(f)["metadata"]
+            self.assertEqual(metadata["viztracer_truncated_pids"], [1, 2])

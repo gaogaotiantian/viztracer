@@ -5,7 +5,6 @@ import gzip
 import importlib
 import json
 import re
-import shutil
 import tokenize
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, BinaryIO, Mapping, NotRequired, TypedDict, cast
@@ -28,7 +27,7 @@ Functions = dict[str, list[Any] | None]
 class Fragment(TypedDict):
     """
     The trailer of the events a traced process sends to the report server,
-    see VizTracer.save() and ReportServer
+    see VizTracer.save() and ReportServer._finish_connection()
     """
 
     metadata: dict[str, Any]
@@ -37,6 +36,8 @@ class Fragment(TypedDict):
     plugin_metadata: NotRequired[dict[str, Any]]
     # Only from the process that started the report server
     output_file: NotRequired[str]
+    # The process that sent it, only in a chunk that isn't the last one
+    pid: NotRequired[int]
 
 
 class FragmentWriter:
@@ -86,6 +87,11 @@ class FragmentWriter:
         else:  # Other metadata, including the sync marker, stays from the first.
             if metadata.get("viztracer_overflow", False):
                 self.metadata["viztracer_overflow"] = True
+            if truncated := metadata.get("viztracer_truncated_pids"):
+                self.metadata["viztracer_truncated_pids"] = [
+                    *self.metadata.get("viztracer_truncated_pids", []),
+                    *truncated,
+                ]
             if metadata.get("viztracer_base_time_ns") is not None:
                 self.metadata["viztracer_base_time_ns"] = metadata[
                     "viztracer_base_time_ns"
@@ -117,7 +123,13 @@ class FragmentWriter:
         self.total_events += len(events)
         self._add_metadata(metadata, functions)
 
-    def add_trace(self, source: BinaryIO, size: int, metadata: dict[str, Any]) -> None:
+    def add_trace(
+        self,
+        source: BinaryIO,
+        size: int,
+        metadata: dict[str, Any],
+        functions: Mapping[str, list[Any] | None] = {},
+    ) -> None:
         if size:
             self._separator()
             while size:
@@ -126,13 +138,11 @@ class FragmentWriter:
                     raise EOFError("Trace file was truncated while combining")
                 self.file.write(chunk)
                 size -= len(chunk)
-        self._add_metadata(metadata, {})
+        self._add_metadata(metadata, functions)
 
-    def add_file(self, source: BinaryIO, fragment: Fragment) -> None:
-        self._separator()
-        shutil.copyfileobj(source, self.file, length=1024 * 1024)
+    def add_fragment(self, source: BinaryIO, size: int, fragment: Fragment) -> None:
+        self.add_trace(source, size, fragment["metadata"], fragment["functions"])
         self.total_events += fragment["total_events"]
-        self._add_metadata(fragment["metadata"], fragment["functions"])
         self.plugin_metadata.update(fragment.get("plugin_metadata", {}))
 
 

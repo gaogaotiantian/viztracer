@@ -27,10 +27,11 @@ class ReportServer:
     ) -> None:
         self._host = None
         self._port = None
-        # Finished reports are (spool path, trailer). The spools live in
+        # Finished reports are (spool path, chunks), and a chunk is (offset of
+        # the events in the spool, their size, trailer). The spools live in
         # _spool_dir and are closed, so the server only holds file
         # descriptors for the processes that are still sending.
-        self.fragments: list[tuple[str, Fragment]] = []
+        self.fragments: list[tuple[str, list[tuple[int, int, Fragment]]]] = []
         self._spool_dir: str | None = None
         self.output_file = output_file
         self.verbose = verbose
@@ -250,7 +251,7 @@ class ReportServer:
                         sel.register(
                             conn,
                             selectors.EVENT_READ,
-                            {"file": None, "path": None, "separator": None},
+                            {"file": None, "path": None, "separators": []},
                         )
                         # One-line ack so the tracer knows the server accepted
                         conn.sendall(b"\n")
@@ -288,17 +289,16 @@ class ReportServer:
                                 )
                                 state["file"] = os.fdopen(fd, "w+b")
                             spool = state["file"]
-                            if state["separator"] is None:
-                                offset = data.find(b"\0")
-                                if offset >= 0:
-                                    state["separator"] = spool.tell() + offset
+                            position = spool.tell()
+                            offset = data.find(b"\0")
+                            while offset >= 0:
+                                state["separators"].append(position + offset)
+                                offset = data.find(b"\0", offset + 1)
                             spool.write(data)
                             continue
-                        self._finish_fragment(state)
+                        self._finish_connection(state)
                         sel.unregister(conn)
                         conn.close()
-                        if state["file"] is not None:  # pragma: no cover
-                            state["file"].close()
                         if conn is main_conn:
                             main_reported = True
         except KeyboardInterrupt:
@@ -306,34 +306,65 @@ class ReportServer:
         finally:
             hold_sigint(True)
             for key in list(sel.get_map().values()):
-                if (
-                    key.fileobj is not self._socket and key.fileobj is not sys.stdin
-                ):  # pragma: no cover
+                if key.fileobj is not self._socket and key.fileobj is not sys.stdin:
                     cast(socket.socket, key.fileobj).close()
-                    if key.data["file"] is not None:
-                        key.data["file"].close()
+                    self._finish_connection(key.data)
             if self.verbose > 0 or unfinished_children:
                 same_line_print("")
             sel.close()
 
-    def _finish_fragment(self, state: dict[str, Any]) -> None:
-        # state is the data of a connection, see collect()
+    def _finish_connection(self, state: dict[str, Any]) -> None:
+        # state is the data of a connection, see collect(). A process sends its
+        # trace in one or more chunks, and JSON escapes NUL:
+        #
+        #   events \0 trailer \0 events \0 trailer \0 ... events \0 trailer
+        #
+        # Only the last chunk, see VizTracer.save(), has no NUL after its trailer
+        # and no pid in it. Without it the process was killed, or we stopped
+        # waiting for it. Then keep the chunks it completed.
+        #
+        # Ctrl+C can interrupt this, collect() then calls it again. So only
+        # change the state when everything is parsed.
         spool = state["file"]
-        separator = state["separator"]
-        if spool is None or not separator:
-            return  # pragma: no cover
-        spool.seek(separator + 1)
-        try:
-            fragment = json.load(spool)
-        except (ValueError, UnicodeDecodeError):  # pragma: no cover
+        if spool is None:
             return
-        # Without a key, anyone could choose the file we overwrite
-        if self._key and "output_file" in fragment:
-            self.output_file = fragment.pop("output_file")
-        spool.truncate(separator)
-        spool.close()
-        self.fragments.append((state["path"], fragment))
+        separators = state["separators"]
+        chunks: list[tuple[int, int, Fragment]] = []
+        finished = False
+        start = 0
+        for i in range(0, len(separators), 2):
+            events_end = separators[i]
+            terminated = i + 1 < len(separators)
+            spool.seek(events_end + 1)
+            if terminated:
+                data = spool.read(separators[i + 1] - events_end - 1)
+            else:
+                data = spool.read()
+            try:
+                trailer = json.loads(data)
+            except ValueError:
+                # The process was killed while sending the trailer
+                break
+            required = {"metadata", "functions", "total_events"}
+            if terminated:
+                required.add("pid")
+            if not isinstance(trailer, dict) or not required <= trailer.keys():
+                # Not from a tracer
+                break
+            # Without a key, anyone could choose the file we overwrite
+            if self._key and "output_file" in trailer:
+                self.output_file = trailer.pop("output_file")
+            chunks.append((start, events_end - start, cast(Fragment, trailer)))
+            start = events_end + 1 + len(data) + 1
+            # It could be killed right before the NUL after the trailer
+            finished = "pid" not in trailer
+        if chunks and not finished:
+            trailer = chunks[-1][2]
+            trailer["metadata"]["viztracer_truncated_pids"] = [trailer["pid"]]
         state["file"] = None
+        spool.close()
+        if chunks:
+            self.fragments.append((state["path"], chunks))
 
     def save(self) -> None:
         if not self.fragments:
@@ -345,9 +376,11 @@ class ReportServer:
             if self.verbose > 0:
                 same_line_print("Combining trace data")
             with ReportWriter(output_file) as writer:
-                for path, metadata in self.fragments:
+                for path, chunks in self.fragments:
                     with open(path, "rb") as spool:
-                        writer.add_file(spool, metadata)
+                        for offset, size, trailer in chunks:
+                            spool.seek(offset)
+                            writer.add_fragment(spool, size, trailer)
                     os.remove(path)
             if self.verbose > 0:
                 same_line_print(
@@ -356,10 +389,11 @@ class ReportServer:
             messages: list[tuple[str, dict[str, Any]]] = [
                 ("total_entries", {"total_entries": writer.total_events})
             ]
-            if {**(writer.metadata or {}), **writer.plugin_metadata}.get(
-                "viztracer_overflow"
-            ):
+            metadata = {**(writer.metadata or {}), **writer.plugin_metadata}
+            if metadata.get("viztracer_overflow"):
                 messages.append(("overflow", {}))
+            if pids := metadata.get("viztracer_truncated_pids"):
+                messages.append(("truncated", {"pids": pids}))
             messages.append(("view_command", {"output_file": output_file}))
             print_report_messages(messages, self.verbose)
         finally:
