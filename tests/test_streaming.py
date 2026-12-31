@@ -305,6 +305,33 @@ class TestFlush(CmdlineTmpl):
             [names(events) for events, _ in chunks], [["event"], ["viztracer flush"]]
         )
 
+    def test_deferred_sigterm(self):
+        # A SIGTERM in the code flush() runs is handled when flush() has the
+        # events. test_sigterm_while_dumping sends a real one
+        with self.tracer(log_sparse=True) as (tracer, server):
+            taken = []
+
+            class Name(str):
+                def __del__(self):
+                    tracer._sigterm_handler(signal.SIGTERM, None)
+                    taken.append(len(tracer._taken))
+
+            tracer.add_instant(Name("event"))
+            with (
+                unittest.mock.patch.object(
+                    tracer, "exit_routine", lambda: taken.append(len(tracer._taken))
+                ),
+                unittest.mock.patch("viztracer.viztracer.signal.signal"),
+                unittest.mock.patch("viztracer.viztracer.os.kill") as kill,
+            ):
+                tracer.flush()
+            kill.assert_called_once_with(os.getpid(), signal.SIGTERM)
+            self.assertEqual(taken, [0, 1])
+            tracer.stop()
+            tracer.save()
+            chunks = server.read_chunks(server.conn)
+        self.assertEqual(names(chunks[0][0]), ["event"])
+
     @contextlib.contextmanager
     def interrupt(self, where, handler):
         # Run handler like a signal handler that interrupts flush(), once.
@@ -755,6 +782,41 @@ class TestFlushSignals(CmdlineTmpl):
         self.assertEqual(
             [names(events) for events, _ in chunks], [["large"], ["viztracer flush"]]
         )
+
+    def test_main_process_sigterm_while_dumping(self):
+        # The main process raises SystemExit out of flush()
+        script = """
+            import os, signal
+            from viztracer import get_tracer
+
+            class Name(str):
+                def __del__(self):
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+            tracer = get_tracer()
+            tracer.add_instant("before")
+            tracer.add_instant(Name("event"))
+            try:
+                tracer.flush()
+            finally:
+                tracer.add_instant("cleanup")
+            tracer.add_instant("not reached")
+        """
+
+        def check(data):
+            self.assertEqual(
+                [e["name"] for e in data["traceEvents"] if e["ph"] == "i"],
+                ["before", "event", "cleanup"],
+            )
+            self.assertNotIn("viztracer_truncated_pids", data["metadata"])
+
+        result = self.template(
+            ["viztracer", "--log_sparse", "--stream_interval", "60", "cmdline_test.py"],
+            script=script,
+            success=False,
+            check_func=check,
+        )
+        self.assertEqual(result.returncode, -signal.SIGTERM)
 
     def test_fork_while_dumping(self):
         script = """
