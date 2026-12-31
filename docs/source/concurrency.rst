@@ -119,7 +119,8 @@ os.fork()
 The forked process is traced. If it calls one of the ``os.exec*()`` functions, the trace is saved before the new program starts.
 If the new program runs Python, it's traced too.
 
-When the main process calls ``os.exec*()``, the new program is not traced.
+When the main process calls ``os.exec*()``, the new program is not traced, unless the process reports to a
+`Report Server`_ that is still running.
 
 loky
 ----

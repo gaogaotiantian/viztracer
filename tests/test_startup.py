@@ -102,11 +102,11 @@ class TestStartup(CmdlineTmpl):
         if sys.platform != "win32":
             cases["env"] = "subprocess.run(['env', sys.executable, child])"
             cases["shell"] = (
-                "subprocess.run(['sh', '-c', f'{sys.executable} {child}; true'])"
+                "subprocess.run(['sh', '-c', shlex.join([sys.executable, child]) + '; true'])"
             )
             # The C library doesn't know about Python
             cases["native"] = (
-                "ctypes.CDLL(None).system(f'{sys.executable} {child}'.encode())"
+                "ctypes.CDLL(None).system(shlex.join([sys.executable, child]).encode())"
             )
             cases["posix_spawn"] = (
                 "os.waitpid(os.posix_spawn(sys.executable, [sys.executable, child],"
@@ -289,14 +289,20 @@ class TestStartup(CmdlineTmpl):
             env = {**os.environ, "VIZTRACER_CHILD_KWARGS": json.dumps(kwargs)}
             code = "from viztracer import get_tracer; print(get_tracer())"
             proc = subprocess.Popen(
-                [sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, text=True
+                [sys.executable, "-c", code],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
             )
+            server.settimeout(60)
             conn, _ = server.accept()
             with conn:
                 conn.sendall(b"\n")
-                output, _ = proc.communicate(timeout=60)
+                stdout, stderr = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 0)
-        self.assertEqual(output.splitlines()[-1], "None")
+        self.assertEqual(stdout.strip(), "None")
+        self.assertIn("no_such_plugin", stderr)
 
     def test_silent_server(self):
         # Something else listens on the port and never answers

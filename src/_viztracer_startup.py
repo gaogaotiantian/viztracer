@@ -90,6 +90,7 @@ def _inspect_command() -> tuple[bool, str | None]:
 
 
 def _trace(config: str, process_name: str | None) -> None:
+    import contextlib
     import json
 
     from viztracer import VizTracer
@@ -107,7 +108,9 @@ def _trace(config: str, process_name: str | None) -> None:
     except (OSError, ValueError):
         return
     try:
-        tracer = VizTracer(**kwargs, process_name=process_name, _early=True)
+        # Another program may parse the output of this one
+        with contextlib.redirect_stdout(sys.stderr):
+            tracer = VizTracer(**kwargs, process_name=process_name, _early=True)
     except SystemExit:
         # A plugin can't be imported, for example because the directory of the
         # script isn't in sys.path yet. Exiting now would be a fatal error.
