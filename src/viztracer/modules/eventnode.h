@@ -22,7 +22,9 @@ struct FEEData {
         struct {
             PyObject* m_module;
             const char* ml_name;
-            const char* tp_name;
+            // The type of __self__ if the function is a method, otherwise NULL.
+            // Its tp_name is freed with it, so the event keeps the type
+            PyTypeObject* self_type;
         };
         PyCodeObject* code;
     };

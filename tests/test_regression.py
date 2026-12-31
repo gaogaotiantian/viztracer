@@ -1157,3 +1157,19 @@ class TestMethodDescriptorWrongType(BaseTmpl):
         names = [e["name"] for e in tracer.data["traceEvents"]]
         self.assertIn("builtins.len", names)
         self.assertNotIn("list.append", names)
+
+
+class TestFreedTypeName(BaseTmpl):
+    # The event of a C method used to point to the name of its type without
+    # keeping the type, so the name was wrong if the type was freed
+    def test_freed_type_name(self):
+        length = 50
+        with self.trace() as tracer:
+            # Only the type has a reference to its name
+            cls = type("T" * length, (list,), {})
+            cls().append(1)
+            del cls
+            gc.collect()
+            # These reuse the memory of the name if it's freed
+            _ = [str(i).zfill(length) for i in range(2000)]
+        self.assertFunctionInEvents(tracer.data, "T" * length + ".append")

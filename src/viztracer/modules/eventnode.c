@@ -17,16 +17,8 @@ clear_node(struct EventNode* node) {
             Py_CLEAR(node->data.fee.retval);
         } else {
             node->data.fee.ml_name = NULL;
-            if (node->data.fee.m_module) {
-                // The function belongs to a module
-                Py_CLEAR(node->data.fee.m_module);
-            } else {
-                // The function is a class method
-                if (node->data.fee.tp_name) {
-                    // It's not a static method, has __self__
-                    node->data.fee.tp_name = NULL;
-                }
-            }
+            Py_CLEAR(node->data.fee.m_module);
+            Py_CLEAR(node->data.fee.self_type);
         }
         Py_CLEAR(node->data.fee.asyncio_task);
         break;
