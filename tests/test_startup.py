@@ -480,6 +480,15 @@ class TestStartup(CmdlineTmpl):
                 self.assertTracedOnce(data, name="before")
                 self.assertEqual(self.count(data, "during"), {})
 
+    def test_tracer_in_patched_child(self):
+        # Only the tracer of the hook is replaced
+        self.trace("""
+            import subprocess, sys
+            code = "from viztracer import VizTracer; VizTracer(verbose=0).start()"
+            result = subprocess.run([sys.executable, "-c", code], stderr=subprocess.PIPE)
+            assert b"Another VizTracer is already tracing" in result.stderr, result
+        """)
+
     def test_tracer_in_instrumented_child(self):
         # The instrumented code still works after the child's own tracers are gone
         self.trace(
