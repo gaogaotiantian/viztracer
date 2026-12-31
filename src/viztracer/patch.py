@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import multiprocessing.spawn
 import multiprocessing.util
 import os
@@ -19,6 +20,8 @@ import weakref
 from multiprocessing import Process
 from multiprocessing.process import BaseProcess
 from typing import TYPE_CHECKING, Any, Callable, Sequence, no_type_check
+
+from _viztracer_startup import ENV_NAME
 
 if TYPE_CHECKING:
     from .viztracer import VizTracer
@@ -493,7 +496,20 @@ class HookManager:
 
     def _audit_callback(self, event: str, args: Any) -> None:  # pragma: no cover
         if event == "os.exec" and (tracer := self.multiprocess_tracer) is not None:
+            env = os.environ.get(ENV_NAME)
+            # exit_routine() changes the directory, the new program inherits it
+            try:
+                cwd = os.getcwd()
+            except OSError:
+                cwd = None
             tracer.exit_routine()
+            if cwd is not None:
+                with contextlib.suppress(OSError):
+                    os.chdir(cwd)
+            if env is not None and tracer.report_endpoint is not None:
+                # The report server is still running if it's not ours, so the
+                # new program can be traced
+                os.environ[ENV_NAME] = env
 
         if (tracer := self.tracer) is not None and tracer.log_audit is not None:
             audit_regex_list = [re.compile(regex) for regex in tracer.log_audit]
@@ -501,6 +517,30 @@ class HookManager:
                 (regex.fullmatch(event) for regex in audit_regex_list)
             ):
                 tracer.log_instant(event, args={"args": [str(arg) for arg in args]})
+
+
+def get_startup_config(tracer: VizTracer) -> str | None:
+    # The arguments of the tracers that _viztracer_startup creates, in json
+    if tracer.report_endpoint is None:
+        return None
+    kwargs = {
+        **tracer.init_kwargs,
+        **tracer._early_options,
+        "verbose": 0,
+        "log_func_with_objprint": tracer.log_func_with_objprint,
+        "trace_self": tracer.trace_self,
+    }
+    # Like get_args(), plugin objects can't be passed
+    if tracer.plugins and all(isinstance(plugin, str) for plugin in tracer.plugins):
+        kwargs["plugins"] = list(tracer.plugins)
+    try:
+        # list is for the other sequences
+        config = json.dumps(kwargs, default=list)
+    except (TypeError, ValueError):
+        return None
+    # No program can start if an environment variable is too long. The limit is
+    # 32767 characters on Windows and 128 KiB on Linux.
+    return config if len(config) < 30000 else None
 
 
 def install_all_hooks(tracer: VizTracer) -> None:
@@ -512,12 +552,16 @@ def install_all_hooks(tracer: VizTracer) -> None:
     if not tracer.ignore_multiprocess:
         patch_multiprocessing(tracer, args)
         patch_subprocess(args)
+        if (config := get_startup_config(tracer)) is not None:
+            # For the child processes that the patches can't recognize
+            os.environ[ENV_NAME] = config
 
     HookManager().set_tracer(tracer)
 
 
 def uninstall_all_hooks() -> None:
     HookManager().set_tracer(None)
+    os.environ.pop(ENV_NAME, None)
 
     if hasattr(subprocess.Popen, "__originit__"):
         setattr(subprocess.Popen, "__init__", subprocess.Popen.__originit__)  # type: ignore

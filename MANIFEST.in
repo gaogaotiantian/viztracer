@@ -2,6 +2,8 @@ include LICENSE
 include NOTICE.txt
 include README.md
 include setup.py
+include src/viztracer.pth
+include src/viztracer.start
 
 recursive-include src/viztracer/modules *.c *.h
 recursive-include src/viztracer/web_dist *

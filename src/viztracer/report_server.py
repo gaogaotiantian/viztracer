@@ -17,6 +17,8 @@ from typing import Any, BinaryIO, NamedTuple, TextIO, cast
 from .report_writer import ReportWriter, Trailer
 from .util import print_report_messages, safe_print, same_line_print
 
+REPORT_KEY_SIZE = 32
+
 
 class Chunk(NamedTuple):
     """A chunk in a spool, see ReportServer._read_chunks()"""
@@ -149,7 +151,7 @@ class ReportServer:
         # The key itself would be visible in the command lines of the children.
         # Remove the file when the tracer terminates us
         signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
-        self._key = os.urandom(32)
+        self._key = os.urandom(REPORT_KEY_SIZE)
         fd, self._key_file = tempfile.mkstemp(prefix="viztracer_")
         with os.fdopen(fd, "wb") as f:
             f.write(self._key)

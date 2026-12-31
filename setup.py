@@ -2,6 +2,7 @@ import platform
 import sys
 
 import setuptools
+from setuptools.command.build_py import build_py
 
 # Determine which attach binary to take into package
 package_data = {
@@ -43,7 +44,28 @@ elif sys.platform in ("linux", "linux2"):
             ]
         )
 
+
+class BuildPy(build_py):
+    # Install the startup files next to the package, Python only reads them in
+    # site-packages
+    startup_files = ["viztracer.pth", "viztracer.start"]
+
+    def run(self):
+        super().run()
+        if not self.editable_mode:
+            for name in self.startup_files:
+                self.copy_file(f"src/{name}", f"{self.build_lib}/{name}")
+
+    def get_outputs(self, include_bytecode=1):
+        outputs = super().get_outputs(include_bytecode)
+        if not self.editable_mode:
+            outputs.extend(f"{self.build_lib}/{name}" for name in self.startup_files)
+        return outputs
+
+
 setuptools.setup(
+    cmdclass={"build_py": BuildPy},
+    py_modules=["_viztracer_startup"],
     packages=setuptools.find_namespace_packages("src"),
     package_dir={"": "src"},
     package_data=package_data,

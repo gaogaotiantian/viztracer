@@ -1,0 +1,1 @@
+import _viztracer_startup; _viztracer_startup.start()

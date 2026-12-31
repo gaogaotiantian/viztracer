@@ -1,0 +1,393 @@
+# Licensed under the Apache License: http://www.apache.org/licenses/LICENSE-2.0
+# For details: https://github.com/gaogaotiantian/viztracer/blob/master/NOTICE.txt
+
+import collections
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+from viztracer import VizTracer
+from viztracer.patch import get_startup_config
+
+from .cmdline_tmpl import CmdlineTmpl
+
+CHILD = """
+def child_func():
+    child_var = 1
+    return child_var
+child_func()
+"""
+
+
+class TestStartup(CmdlineTmpl):
+    """
+    A child process can be traced by the patches, which run it with viztracer,
+    or by the startup hook in viztracer.pth. It must never be traced by both.
+    """
+
+    def trace(self, script, args=(), **kwargs):
+        # Returns the report and runs the checks for all the scripts
+        result = []
+
+        def check_func(data):
+            result.append(data)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            child = os.path.join(tmpdir, "child.py")
+            with open(child, "w") as f:
+                f.write(CHILD)
+            output_path = os.path.join(tmpdir, "result.json")
+            script = f"child = {child!r}\n" + textwrap.dedent(script)
+            self.template(
+                ["viztracer", *args, "-o", output_path, "cmdline_test.py"],
+                expected_output_file=output_path,
+                script=script,
+                check_func=check_func,
+                **kwargs,
+            )
+        return result[0]
+
+    def count(self, data, name):
+        # {pid: count} of the events
+        return collections.Counter(
+            event["pid"]
+            for event in data["traceEvents"]
+            if event["ph"] != "M" and name in event["name"].split(" ")
+        )
+
+    def reports(self, data):
+        # {pid: number of reports}, each report has a process_name
+        return collections.Counter(
+            event["pid"]
+            for event in data["traceEvents"]
+            if event["name"] == "process_name"
+        )
+
+    def assertTracedOnce(self, data, children=1, name="child_func"):
+        self.assertEqual(list(self.count(data, name).values()), [1] * children)
+        self.assertEqual(list(self.reports(data).values()), [1] * (children + 1))
+
+    def test_recognized(self):
+        # The patches add viztracer to the command, the hook must skip it
+        for args in ("[child]", "['-c', open(child).read()]", "['-Bm', 'child']"):
+            with self.subTest(args=args):
+                data = self.trace(f"""
+                    import os, subprocess, sys
+                    subprocess.run([sys.executable, *{args}], check=True,
+                                   cwd=os.path.dirname(child))
+                """)
+                self.assertTracedOnce(data)
+
+    def test_unrecognized(self):
+        cases = {
+            "system": 'os.system(f\'"{sys.executable}" "{child}"\')',
+            "spawn": "os.spawnv(os.P_WAIT, sys.executable, [sys.executable, child])",
+        }
+        if sys.platform != "win32":
+            cases["env"] = "subprocess.run(['env', sys.executable, child])"
+            cases["shell"] = (
+                "subprocess.run(['sh', '-c', f'{sys.executable} {child}; true'])"
+            )
+            # The C library doesn't know about Python
+            cases["native"] = (
+                "ctypes.CDLL(None).system(f'{sys.executable} {child}'.encode())"
+            )
+            cases["posix_spawn"] = (
+                "os.waitpid(os.posix_spawn(sys.executable, [sys.executable, child],"
+                " os.environ), 0)"
+            )
+            cases["module"] = (
+                "os.chdir(os.path.dirname(child));"
+                "os.system(f'{sys.executable} -Bmchild')"
+            )
+        for name, code in cases.items():
+            with self.subTest(name=name):
+                data = self.trace(f"import ctypes, os, subprocess, sys\n{code}\n")
+                self.assertEqual(list(self.count(data, "child_func").values()), [1])
+                # Not the events of Python's startup
+                self.assertEqual(self.count(data, "addusersitepackages"), {})
+                if name != "spawn":  # It forks a traced process on POSIX
+                    self.assertTracedOnce(data)
+
+    @unittest.skipIf(sys.platform == "win32", "Does not support Windows")
+    def test_exec(self):
+        # The forked process and the new program both report, with the same pid
+        data = self.trace("""
+            import os, sys
+            if (pid := os.fork()) == 0:
+                os.execv(sys.executable, [sys.executable, child])
+            os.waitpid(pid, 0)
+        """)
+        self.assertEqual(list(self.count(data, "child_func").values()), [1])
+        self.assertEqual(sorted(self.reports(data).values()), [1, 2])
+
+        # The report is written before the main process becomes a new program,
+        # which runs without tracing
+        for env in ("", ", os.environ"):
+            with self.subTest(env=env):
+                func = "execve" if env else "execv"
+                data = self.trace(
+                    f"""
+                    import os, sys
+                    os.{func}(sys.executable, [sys.executable, child]{env})
+                    """,
+                    expected_stderr=r"\A\Z",
+                )
+                self.assertEqual(self.count(data, "child_func"), {})
+
+    def test_instrument_once(self):
+        # Source instrumentation of a module, by a patched and a hooked process.
+        # It doesn't work for the main script of a hooked process, which Python
+        # compiles without builtins.compile().
+        for code in (
+            "subprocess.run([sys.executable, '-c', 'import child'])",
+            'os.system(f\'"{sys.executable}" -c "import child"\')',
+        ):
+            with self.subTest(code=code):
+                data = self.trace(
+                    f"""
+                    import os, subprocess, sys
+                    os.chdir(os.path.dirname(child))
+                    {code}
+                    """,
+                    args=["--log_var", "child_var"],
+                )
+                self.assertTracedOnce(data)
+                self.assertEqual(list(self.count(data, "child_var").values()), [1])
+
+    def test_multiprocessing(self):
+        methods = ["spawn"]
+        if sys.platform != "win32":
+            methods += ["fork", "forkserver"]
+        for method in methods:
+            with self.subTest(method=method):
+                data = self.trace(f"""
+                    import multiprocessing
+                    def child_func():
+                        pass
+                    if __name__ == "__main__":
+                        ctx = multiprocessing.get_context({method!r})
+                        ps = [ctx.Process(target=child_func) for _ in range(2)]
+                        for p in ps:
+                            p.start()
+                        for p in ps:
+                            p.join()
+                """)
+                # The resource tracker and the fork server have no reports
+                self.assertTracedOnce(data, children=2)
+
+    @unittest.skipIf(sys.platform == "win32", "Does not support Windows")
+    def test_multiprocessing_in_hooked_child(self):
+        # All the processes below a process that the hook traces
+        for method in ("spawn", "fork", "forkserver"):
+            with self.subTest(method=method):
+                data = self.trace(f"""
+                    import multiprocessing, os, sys
+                    def grandchild_func():
+                        pass
+                    if __name__ == "__main__":
+                        if len(sys.argv) == 1:
+                            os.system(f"{{sys.executable}} {{__file__}} child")
+                        else:
+                            ctx = multiprocessing.get_context({method!r})
+                            p = ctx.Process(target=grandchild_func)
+                            p.start()
+                            p.join()
+                """)
+                self.assertEqual(
+                    list(self.count(data, "grandchild_func").values()), [1]
+                )
+                self.assertEqual(list(self.reports(data).values()), [1, 1, 1])
+
+    def test_options(self):
+        # Both have the same options, also the ones that aren't in init_kwargs
+        code = "from viztracer import get_tracer; print(get_tracer().get_args())"
+        data = self.trace(
+            f"""
+            import subprocess, sys
+            args = [sys.executable, "-c", {code!r}]
+            patched = subprocess.check_output(args)
+            subprocess_init = subprocess.Popen.__init__
+            subprocess.Popen.__init__ = subprocess.Popen.__originit__
+            hooked = subprocess.check_output(args)
+            subprocess.Popen.__init__ = subprocess_init
+            assert patched == hooked, (patched, hooked)
+            assert b"--log_var" in hooked, hooked
+            """,
+            args=["--log_func_with_objprint", "--trace_self", "--log_exception"]
+            + ["--min_duration", "1us", "--log_var", "a.*", "b"],
+        )
+        self.assertEqual(list(self.reports(data).values()), [1, 1, 1])
+
+    def test_helper_names_in_code(self):
+        # It's not the resource tracker or the fork server of multiprocessing
+        code = "def child_func(): 'resource_tracker forkserver'\nchild_func()"
+        data = self.trace(f"""
+            import os, sys
+            os.spawnv(os.P_WAIT, sys.executable, [sys.executable, "-c", {code!r}])
+        """)
+        self.assertEqual(list(self.count(data, "child_func").values()), [1])
+
+    def test_addsitedir(self):
+        # Process viztracer.pth again while a tracer is running
+        data = self.trace("""
+            import os, site, sys
+            import _viztracer_startup
+            from viztracer import get_tracer
+            tracer = get_tracer()
+            site.addsitedir(os.path.dirname(_viztracer_startup.__file__))
+            assert get_tracer() is tracer
+            assert "VIZTRACER_CHILD_KWARGS" in os.environ
+        """)
+        self.assertEqual(list(self.reports(data).values()), [1])
+
+        # The first call can also be in a traced process. -S skips the startup.
+        code = (
+            "import os, site; from viztracer import get_tracer; t = get_tracer();"
+            "site.addsitedir(os.environ['PYTHONPATH']); assert get_tracer() is t"
+        )
+        data = self.trace(f"""
+            import os, subprocess, sys
+            import _viztracer_startup
+            path = os.path.dirname(_viztracer_startup.__file__)
+            subprocess.run([sys.executable, "-S", "-c", {code!r}], check=True,
+                           env={{**os.environ, "PYTHONPATH": path}})
+        """)
+        self.assertEqual(list(self.reports(data).values()), [1, 1])
+
+    @unittest.skipIf(sys.platform == "win32", "Does not support Windows")
+    def test_exec_directory(self):
+        # Saving the trace before exec doesn't change the directory
+        data = self.trace("""
+            import os, sys
+            if (pid := os.fork()) == 0:
+                os.chdir(os.path.dirname(child))
+                os.execv(sys.executable, [sys.executable, "child.py"])
+            assert os.waitpid(pid, 0)[1] == 0
+        """)
+        self.assertEqual(list(self.count(data, "child_func").values()), [1])
+
+    def test_missing_plugin(self):
+        # The program still runs, without tracing
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            kwargs = {
+                "report_endpoint": f"127.0.0.1:{server.getsockname()[1]}",
+                "plugins": ["no_such_plugin"],
+            }
+            env = {**os.environ, "VIZTRACER_CHILD_KWARGS": json.dumps(kwargs)}
+            code = "from viztracer import get_tracer; print(get_tracer())"
+            proc = subprocess.Popen(
+                [sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, text=True
+            )
+            conn, _ = server.accept()
+            with conn:
+                conn.sendall(b"\n")
+                output, _ = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(output.splitlines()[-1], "None")
+
+    def test_silent_server(self):
+        # Something else listens on the port and never answers
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            kwargs = {"report_endpoint": f"127.0.0.1:{server.getsockname()[1]}"}
+            env = {**os.environ, "VIZTRACER_CHILD_KWARGS": json.dumps(kwargs)}
+            output = subprocess.check_output(
+                [sys.executable, "-c", "print('done')"], env=env, text=True, timeout=60
+            )
+        self.assertEqual(output.strip(), "done")
+
+    def test_no_report_server(self):
+        # The process is the same as without the variable
+        kwargs = {"report_endpoint": "127.0.0.1:1", "log_exception": True}
+        code = (
+            "import builtins, os, sys; from viztracer import get_tracer;"
+            "assert get_tracer() is None; assert not sys.dont_write_bytecode;"
+            "assert type(compile).__name__ == 'builtin_function_or_method';"
+            "assert 'VIZTRACER_CHILD_KWARGS' not in os.environ"
+        )
+        env = {**os.environ, "VIZTRACER_CHILD_KWARGS": json.dumps(kwargs)}
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
+        result = subprocess.run(
+            [sys.executable, "-c", code], env=env, capture_output=True, text=True
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_config(self):
+        def config(**kwargs):
+            tracer = VizTracer(
+                report_endpoint="127.0.0.1:1", register_global=False, **kwargs
+            )
+            return get_startup_config(tracer)
+
+        self.assertEqual(
+            json.loads(config(log_audit=collections.UserList(["open"])))["log_audit"],
+            ["open"],
+        )
+        # The variable would be too long to start any program
+        self.assertIsNone(config(include_files=[f"{i}.py" for i in range(5000)]))
+
+    def test_viztracer_in_child(self):
+        # The child has its own report, it must not be in ours
+        data = self.trace("""
+            import os, sys
+            os.chdir(os.path.dirname(child))
+            os.system(f'"{sys.executable}" -m viztracer --quiet -o child.json child.py')
+            assert os.path.exists("child.json")
+        """)
+        self.assertEqual(self.count(data, "child_func"), {})
+        self.assertEqual(list(self.reports(data).values()), [1])
+
+    @unittest.skipIf(sys.version_info < (3, 14), "Needs InterpreterPoolExecutor")
+    def test_subinterpreter(self):
+        # Python also runs the hook when a subinterpreter starts
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sub = os.path.join(tmpdir, "sub.py")
+            with open(sub, "w") as f:
+                f.write(
+                    CHILD + "from concurrent.futures import InterpreterPoolExecutor\n"
+                    "with InterpreterPoolExecutor(1) as e:\n"
+                    "    assert e.submit(abs, -1).result() == 1\n"
+                )
+            data = self.trace(f"""
+                import os, sys
+                assert os.system(f'"{{sys.executable}}" "{sub}"') == 0
+            """)
+        self.assertTracedOnce(data)
+
+    def test_inactive(self):
+        # Only while tracing child processes
+        data = self.trace(
+            """
+            import os, sys
+            assert "VIZTRACER_CHILD_KWARGS" not in os.environ
+            os.system(f'"{sys.executable}" "{child}"')
+            """,
+            args=["--ignore_multiprocess"],
+        )
+        self.assertEqual(self.count(data, "child_func"), {})
+        data = self.trace("""
+            import os, sys
+            from viztracer import get_tracer
+            assert "VIZTRACER_CHILD_KWARGS" in os.environ
+            get_tracer().stop()
+            assert "VIZTRACER_CHILD_KWARGS" not in os.environ
+            os.system(f'"{sys.executable}" "{child}"')
+        """)
+        self.assertEqual(self.count(data, "child_func"), {})
+
+        # The file with the key of the report server is not read with -I
+        data = self.trace("""
+            import os, sys
+            os.system(f'"{sys.executable}" -I "{child}"')
+        """)
+        self.assertEqual(self.count(data, "child_func"), {})
+
+        # The hook doesn't slow down other Python processes
+        code = "import sys; print('viztracer' in sys.modules)"
+        output = subprocess.check_output([sys.executable, "-c", code], text=True)
+        self.assertEqual(output.strip(), "False")
