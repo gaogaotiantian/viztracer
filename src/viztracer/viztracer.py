@@ -913,16 +913,17 @@ class VizTracer(Tracer):
         self._fixed_pid = os.getpid()
         self._fixed_process_name = multiprocessing.current_process().name
 
-        p = multiprocessing.Process(
-            target=self.save_report,
-            daemon=False,
-            kwargs={"output_file": output_file or self.output_file},
-        )
-        p.start()
-
-        # Revert to the normal pid mode
-        self._fixed_pid = 0
-        self._fixed_process_name = None
+        try:
+            p = multiprocessing.Process(
+                target=self.save_report,
+                daemon=False,
+                kwargs={"output_file": output_file or self.output_file},
+            )
+            p.start()
+        finally:
+            # Revert to the normal pid mode
+            self._fixed_pid = 0
+            self._fixed_process_name = None
 
         return p
 
