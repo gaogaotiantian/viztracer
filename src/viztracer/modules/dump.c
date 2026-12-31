@@ -518,18 +518,19 @@ write_event(Dump* d, struct EventNode* node)
     if (node->ntype == RAW_NODE) {
         W_LIT(w, ",");
         // The raw dict carries its own fields, including "ts". The pid and
-        // tid are set on it.
-        PyObject* dict = node->data.raw;
+        // tid are set on a copy, the dict could be the caller's.
+        PyObject* dict = PyDict_Copy(node->data.raw);
         PyObject* py_pid = PyLong_FromUnsignedLong(d->pid);
         PyObject* py_tid = PyLong_FromUnsignedLong(node->tid);
-        if (py_pid == NULL || py_tid == NULL) {
+        if (dict == NULL || py_pid == NULL || py_tid == NULL ||
+                PyDict_SetItemString(dict, "pid", py_pid) < 0 ||
+                PyDict_SetItemString(dict, "tid", py_tid) < 0) {
+            Py_XDECREF(dict);
             Py_XDECREF(py_pid);
             Py_XDECREF(py_tid);
             d->w.failed = 1;
             return;
         }
-        PyDict_SetItemString(dict, "pid", py_pid);
-        PyDict_SetItemString(dict, "tid", py_tid);
         w_json(w, dict);
         Py_DECREF(py_pid);
         Py_DECREF(py_tid);
@@ -546,6 +547,7 @@ write_event(Dump* d, struct EventNode* node)
                 }
             }
         }
+        Py_DECREF(dict);
         return;
     }
 
@@ -569,13 +571,21 @@ write_event(Dump* d, struct EventNode* node)
         write_fee_name(w, node);
         W_LIT(w, "\"");
         if (node->data.fee.args) {
-            // The args dict belongs to the tracer node, so the return value can
-            // be merged in. Doing it again in another dump() changes nothing
-            if (node->data.fee.retval) {
-                PyDict_SetItemString(node->data.fee.args, "return_value", node->data.fee.retval);
-            }
             W_LIT(w, ",\"args\":");
-            w_json(w, node->data.fee.args);
+            if (node->data.fee.retval) {
+                // Merge into a copy, dump() doesn't change the events
+                PyObject* merged = PyDict_Copy(node->data.fee.args);
+                if (merged == NULL ||
+                        PyDict_SetItemString(merged, "return_value", node->data.fee.retval) < 0) {
+                    Py_XDECREF(merged);
+                    d->w.failed = 1;
+                    return;
+                }
+                w_json(w, merged);
+                Py_DECREF(merged);
+            } else {
+                w_json(w, node->data.fee.args);
+            }
         } else if (node->data.fee.retval) {
             W_LIT(w, ",\"args\":{\"return_value\":");
             w_json(w, node->data.fee.retval);

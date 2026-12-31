@@ -194,8 +194,9 @@ class VizTracer(Tracer):
         # Check before the hooks are installed
         self.output_file = output_file
         self.process_name = process_name
-        # The pid the child process keeps across fork_save()
+        # The pid and process name the child process keeps across fork_save()
         self._fixed_pid = 0
+        self._fixed_process_name: str | None = None
         self.pid_suffix = pid_suffix
         self.file_info = file_info
         self.log_sparse = log_sparse
@@ -683,7 +684,11 @@ class VizTracer(Tracer):
         return self._fixed_pid or os.getpid()
 
     def _get_process_name(self) -> str:
-        return self.process_name or multiprocessing.current_process().name
+        return (
+            self.process_name
+            or self._fixed_process_name
+            or multiprocessing.current_process().name
+        )
 
     @_control
     def clear(self) -> None:
@@ -904,8 +909,9 @@ class VizTracer(Tracer):
         # child to finish
         self.stop()
 
-        # Fix the current pid so it won't give new pid when parsing
+        # The child saves the trace of this process, not its own
         self._fixed_pid = os.getpid()
+        self._fixed_process_name = multiprocessing.current_process().name
 
         p = multiprocessing.Process(
             target=self.save_report,
@@ -916,6 +922,7 @@ class VizTracer(Tracer):
 
         # Revert to the normal pid mode
         self._fixed_pid = 0
+        self._fixed_process_name = None
 
         return p
 

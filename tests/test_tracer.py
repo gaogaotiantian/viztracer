@@ -47,6 +47,51 @@ class TestTracer(BaseTmpl):
             with self.assertWarns(RuntimeWarning):
                 tracer.save()
 
+    def test_parse_is_read_only(self):
+        tracer = VizTracer(verbose=0, log_func_retval=True)
+        raw = {"ph": "X", "name": "raw", "ts": 1, "dur": 1}
+        func_args = {}
+
+        def f():
+            tracer.add_func_args("arg", 1)
+            func_args.update(tracer=tracer.get_func_args())
+            return 2
+
+        tracer.start()
+        tracer.add_instant("view", raw)
+        tracer.add_raw(raw)
+        f()
+        tracer.stop()
+        entries = tracer.parse()
+        data = tracer.data
+        self.assertIn(
+            {"arg": 1, "return_value": "2"},
+            [e.get("args") for e in data["traceEvents"]],
+        )
+        # The dicts of the program are not changed
+        self.assertEqual(set(raw), {"ph", "name", "ts", "dur"})
+        self.assertEqual(func_args["tracer"], {"arg": 1})
+        tracer.parse()
+        self.assertEqual(tracer.data, data)
+
+        # The events are still there after a restart
+        tracer.start()
+        fib(1)
+        tracer.stop()
+        self.assertEqual(tracer.parse(), entries + 1)
+        names = [e["name"] for e in tracer.data["traceEvents"]]
+        self.assertIn("raw", names)
+        self.assertTrue(any(name.startswith("fib ") for name in names))
+
+        # Only the first save() has the events, parse() doesn't change that
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for saved in (True, False):
+                path = os.path.join(tmpdir, "result.json")
+                tracer.save(path)
+                with open(path) as f:
+                    names = [e["name"] for e in json.load(f)["traceEvents"]]
+                self.assertEqual("raw" in names, saved)
+
     def test_dump_escaping(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = os.path.join(tmpdir, "result.json")
