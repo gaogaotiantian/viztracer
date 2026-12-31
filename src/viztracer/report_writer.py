@@ -27,7 +27,7 @@ Functions = dict[str, list[Any] | None]
 class Fragment(TypedDict):
     """
     The trailer of the events a traced process sends to the report server,
-    see VizTracer.save() and ReportServer._finish_connection()
+    see VizTracer.save() and ReportServer._read_chunks()
     """
 
     metadata: dict[str, Any]

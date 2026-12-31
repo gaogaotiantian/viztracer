@@ -12,10 +12,13 @@ import socket
 import subprocess
 import sys
 import tempfile
-from typing import Any, TextIO, cast
+from typing import Any, BinaryIO, TextIO, cast
 
 from .report_writer import Fragment, ReportWriter
 from .util import print_report_messages, safe_print, same_line_print
+
+# (offset of the events in the spool, their size, trailer)
+Chunk = tuple[int, int, Fragment]
 
 
 class ReportServer:
@@ -27,11 +30,10 @@ class ReportServer:
     ) -> None:
         self._host = None
         self._port = None
-        # Finished reports are (spool path, chunks), and a chunk is (offset of
-        # the events in the spool, their size, trailer). The spools live in
+        # Finished reports are (spool path, chunks). The spools live in
         # _spool_dir and are closed, so the server only holds file
         # descriptors for the processes that are still sending.
-        self.fragments: list[tuple[str, list[tuple[int, int, Fragment]]]] = []
+        self.fragments: list[tuple[str, list[Chunk]]] = []
         self._spool_dir: str | None = None
         self.output_file = output_file
         self.verbose = verbose
@@ -313,58 +315,66 @@ class ReportServer:
                 same_line_print("")
             sel.close()
 
-    def _finish_connection(self, state: dict[str, Any]) -> None:
-        # state is the data of a connection, see collect(). A process sends its
-        # trace in one or more chunks, and JSON escapes NUL:
+    @staticmethod
+    def _read_trailer(spool: BinaryIO, start: int, end: int | None) -> Fragment | None:
+        # The trailer at [start, end) of the spool, end is None if no NUL ends
+        # it. Returns None if it's incomplete or not from a tracer.
+        spool.seek(start)
+        data = spool.read() if end is None else spool.read(end - start)
+        try:
+            trailer = json.loads(data)
+        except ValueError:
+            return None
+        required = {"metadata", "functions", "total_events"}
+        if end is not None:
+            required.add("pid")
+        if not isinstance(trailer, dict) or not required <= trailer.keys():
+            return None
+        return cast(Fragment, trailer)
+
+    @classmethod
+    def _read_chunks(cls, spool: BinaryIO, separators: list[int]) -> list[Chunk]:
+        # The complete chunks a process sent. separators are the offsets of the
+        # NULs, which JSON escapes:
         #
         #   events \0 trailer \0 events \0 trailer \0 ... events \0 trailer
         #
         # Only the last chunk, see VizTracer.save(), has no NUL after its trailer
-        # and no pid in it. Without it the process was killed, or we stopped
-        # waiting for it. Then keep the chunks it completed.
-        #
-        # Ctrl+C can interrupt this, collect() then calls it again. So only
-        # change the state when everything is parsed.
-        spool = state["file"]
-        if spool is None:
-            return
-        separators = state["separators"]
-        chunks: list[tuple[int, int, Fragment]] = []
-        finished = False
+        # and no pid in it.
+        chunks: list[Chunk] = []
         start = 0
         for i in range(0, len(separators), 2):
             events_end = separators[i]
-            terminated = i + 1 < len(separators)
-            spool.seek(events_end + 1)
-            if terminated:
-                data = spool.read(separators[i + 1] - events_end - 1)
-            else:
-                data = spool.read()
-            try:
-                trailer = json.loads(data)
-            except ValueError:
-                # The process was killed while sending the trailer
+            trailer_end = separators[i + 1] if i + 1 < len(separators) else None
+            trailer = cls._read_trailer(spool, events_end + 1, trailer_end)
+            if trailer is None:
                 break
-            required = {"metadata", "functions", "total_events"}
-            if terminated:
-                required.add("pid")
-            if not isinstance(trailer, dict) or not required <= trailer.keys():
-                # Not from a tracer
-                break
+            chunks.append((start, events_end - start, trailer))
+            if trailer_end is not None:
+                start = trailer_end + 1
+        return chunks
+
+    def _finish_connection(self, state: dict[str, Any]) -> None:
+        # state is the data of a connection, see collect()
+        spool = state["file"]
+        if spool is None:
+            return
+        # Ctrl+C can interrupt this, collect() then calls it again. So only
+        # change the state after reading the chunks.
+        chunks = self._read_chunks(spool, state["separators"])
+        state["file"] = None
+        spool.close()
+        if not chunks:
+            return
+        for _, _, trailer in chunks:
             # Without a key, anyone could choose the file we overwrite
             if self._key and "output_file" in trailer:
                 self.output_file = trailer.pop("output_file")
-            chunks.append((start, events_end - start, cast(Fragment, trailer)))
-            start = events_end + 1 + len(data) + 1
-            # It could be killed right before the NUL after the trailer
-            finished = "pid" not in trailer
-        if chunks and not finished:
-            trailer = chunks[-1][2]
-            trailer["metadata"]["viztracer_truncated_pids"] = [trailer["pid"]]
-        state["file"] = None
-        spool.close()
-        if chunks:
-            self.fragments.append((state["path"], chunks))
+        last = chunks[-1][2]
+        if "pid" in last:
+            # The process was killed, or we stopped waiting for it
+            last["metadata"]["viztracer_truncated_pids"] = [last["pid"]]
+        self.fragments.append((state["path"], chunks))
 
     def save(self) -> None:
         if not self.fragments:

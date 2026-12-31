@@ -543,7 +543,7 @@ class TestReportServer(CmdlineTmpl):
 class TestReportServerChunks(CmdlineTmpl):
     """
     Send the chunks of a streaming process to a report server, see
-    ReportServer._finish_connection() for the format
+    ReportServer._read_chunks() for the format
     """
 
     @staticmethod
@@ -617,6 +617,9 @@ class TestReportServerChunks(CmdlineTmpl):
                 # The other process sends its report in one chunk
                 with self.connect(endpoint) as other:
                     other.sendall(self.chunk("other", last=True))
+                    other.shutdown(socket.SHUT_WR)
+                    # Wait until the server finished it, so it's saved first
+                    self.assertEqual(other.recv(1), b"")
                 sock.sendall(self.chunk("d", last=True))
             report, out, err = finish()
         self.assertChunks(report, ["other", "a", "b", large, "d"])
