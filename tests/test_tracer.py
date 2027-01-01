@@ -441,6 +441,8 @@ class TestTracerFeature(BaseTmpl):
         for log_func_repr, retval in (
             (None, "None"),
             (lambda obj: "deadbeef", "deadbeef"),
+            (lambda obj: {"a": 1}, {"a": 1}),
+            (lambda obj: (1, 2), [1, 2]),
         ):
             with self.subTest(log_func_repr=log_func_repr):
                 with self.trace(
@@ -455,6 +457,31 @@ class TestTracerFeature(BaseTmpl):
                     if "<locals>.func" in e["name"]
                 ]
                 self.assertEqual(args, [{"return_value": retval}, None])
+
+    def test_log_func_args_and_retval(self):
+        def func(a):
+            return a
+
+        for log_func_repr, value in (
+            (None, "1"),
+            (lambda obj: {"a": 1}, {"a": 1}),
+            (lambda obj: (1, 2), [1, 2]),
+        ):
+            with self.subTest(log_func_repr=log_func_repr):
+                with self.trace(
+                    log_func_args=True,
+                    log_func_retval=True,
+                    log_func_repr=log_func_repr,
+                ) as tracer:
+                    func(1)
+                args = [
+                    e["args"]
+                    for e in tracer.data["traceEvents"]
+                    if "<locals>.func" in e["name"]
+                ]
+                self.assertEqual(
+                    args, [{"func_args": {"a": value}, "return_value": value}]
+                )
 
     def test_log_func_args(self):
         with self.trace(log_func_args=True) as tracer:

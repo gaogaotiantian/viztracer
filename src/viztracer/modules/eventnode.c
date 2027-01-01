@@ -9,17 +9,20 @@
 
 void
 clear_node(struct EventNode* node) {
-    switch (node->ntype) {
-    case FEE_NODE:
-        if (node->data.fee.type == PyTrace_CALL || node->data.fee.type == PyTrace_RETURN) {
-            Py_CLEAR(node->data.fee.code);
-            Py_CLEAR(node->data.fee.args);
-            Py_CLEAR(node->data.fee.retval);
-        } else {
-            node->data.fee.ml_name = NULL;
-            Py_CLEAR(node->data.fee.m_module);
-            Py_CLEAR(node->data.fee.self_type);
-        }
+    switch (get_node_type(node)) {
+    case PY_CALL_NODE:
+    case PY_RETURN_NODE:
+        // It shares memory with the objects of the other types
+        node->data.fee.dur = 0;
+        Py_CLEAR(node->data.fee.code);
+        Py_CLEAR(node->data.fee.args);
+        Py_CLEAR(node->data.fee.asyncio_task);
+        break;
+    case C_CALL_NODE:
+    case C_RETURN_NODE:
+        node->data.fee.dur = 0;
+        Py_CLEAR(node->data.fee.owner);
+        node->data.fee.ml_name = NULL;
         Py_CLEAR(node->data.fee.asyncio_task);
         break;
     case INSTANT_NODE:
