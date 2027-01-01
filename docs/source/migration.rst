@@ -370,7 +370,7 @@ The program runs like it does with python
 Options that change the source code
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec`` and
+``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_exec`` and
 ``--log_exception`` only worked when ``viztracer`` ran a script in 1.x, for
 the script and the modules that it imported without a bytecode cache. They now apply to every module
 that is compiled while tracing, including the libraries that your program imports, with ``-m`` and
@@ -380,7 +380,11 @@ that is compiled while tracing, including the libraries that your program import
   they were cached are changed too. You may get more events than before, use a more specific regex
   if a name matches in other modules. Imports are also slower.
 * ``--log_number`` logs a non-numeric value as an instant event instead of raising an exception.
-* ``--attach`` fails with these options and with ``--log_exit``, because the program already started.
+* ``--log_func_entry`` doesn't change the source code anymore, it marks the calls in the trace when it's
+  saved. It also works with ``--attach`` and ``VizTracer(log_func_entry=[...])``. Generators and coroutines
+  are marked every time they resume, and calls that are not in the trace, like the ones shorter than
+  ``--min_duration``, are not marked.
+* ``--attach`` fails with the options that change the source code and with ``--log_exit``, because the program already started.
 
 Config file
 ~~~~~~~~~~~

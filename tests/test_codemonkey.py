@@ -135,12 +135,7 @@ class TestInstrumentation(CmdlineTmpl):
             assert f.__doc__ == "doc"
             f(0)
         """
-        for args, logged in (
-            (["--log_func_entry", "f"], "f is called"),
-            (["--log_var", "x"], "x = 0"),
-        ):
-            with self.subTest(args=args):
-                self.check_instrument(args, script, [logged])
+        self.check_instrument(["--log_var", "x"], script, ["x = 0"])
 
     def test_unloggable_value(self):
         script = """

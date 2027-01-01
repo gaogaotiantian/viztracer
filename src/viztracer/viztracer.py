@@ -11,6 +11,7 @@ import io
 import json
 import multiprocessing.util
 import os
+import re
 import shutil
 import signal
 import socket
@@ -125,11 +126,11 @@ class VizTracer(Tracer):
         log_async: bool = False,
         log_torch: bool = False,
         log_audit: Sequence[str] | None = None,
+        log_func_entry: list[str] | None = None,
         log_var: list[str] | None = None,
         log_number: list[str] | None = None,
         log_attr: list[str] | None = None,
         log_func_exec: list[str] | None = None,
-        log_func_entry: list[str] | None = None,
         log_exception: bool = False,
         log_exit: bool = False,
         ignore_multiprocess: bool = True,
@@ -155,7 +156,6 @@ class VizTracer(Tracer):
             "log_number": log_number,
             "log_attr": log_attr,
             "log_func_exec": log_func_exec,
-            "log_func_entry": log_func_entry,
             "log_exception": log_exception,
             # Only the viztracer command runs the exit functions under the tracer
             "log_exit": log_exit,
@@ -199,6 +199,10 @@ class VizTracer(Tracer):
         self.file_info = file_info
         self.log_sparse = log_sparse
         self.log_audit = log_audit
+        self.log_func_entry = log_func_entry
+        for pattern in log_func_entry or ():
+            # Raise for a bad regex now, not when the trace is saved
+            re.compile(pattern)
         self.log_torch = log_torch
         self.ignore_multiprocess = ignore_multiprocess
         # torch.profiler.profile, while log_torch is tracing
@@ -275,7 +279,6 @@ class VizTracer(Tracer):
             ("log_number", "varnames"),
             ("log_attr", "varnames"),
             ("log_func_exec", "funcnames"),
-            ("log_func_entry", "funcnames"),
         )
         for inst_type, names_key in inst_types:
             if names := options[inst_type]:
@@ -424,6 +427,7 @@ class VizTracer(Tracer):
             "log_only": self.log_only,
             "log_async": self.log_async,
             "log_audit": self.log_audit,
+            "log_func_entry": self.log_func_entry,
             "log_torch": self.log_torch,
             "pid_suffix": self.pid_suffix,
             "ignore_multiprocess": self.ignore_multiprocess,
@@ -696,11 +700,19 @@ class VizTracer(Tracer):
     def reset_stack(self) -> None:
         super().reset_stack()
 
+    # log_func_entry is an attribute here, not an argument
     @_control
-    def dump(
+    def dump(  # type: ignore[override]
         self, f: BinaryIO, pid: int, process_name: str, consume: bool = True
     ) -> "DumpResult":
-        return super().dump(f, pid, process_name, consume)
+        match: Callable[[str], bool] | None = None
+        if self.log_func_entry:
+            patterns = [re.compile(pattern) for pattern in self.log_func_entry]
+            # Cached because it's called for every Python call in the buffer
+            match = functools.cache(
+                lambda name: any(pattern.fullmatch(name) for pattern in patterns)
+            )
+        return super().dump(f, pid, process_name, consume, match)
 
     @_control
     def parse(self) -> int:

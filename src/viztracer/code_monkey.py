@@ -11,7 +11,6 @@ InstType = Literal[
     "log_number",
     "log_attr",
     "log_func_exec",
-    "log_func_entry",
     "log_exception",
 ]
 # {"varnames": [regex, ...]} or {"funcnames": [regex, ...]}, depending on InstType
@@ -40,12 +39,6 @@ class AstTransformer(ast.NodeTransformer):
             for funcname in self.inst_args["funcnames"]:
                 if re.fullmatch(funcname, node.name):
                     self.log_func_exec_enable = True
-        elif self.inst_type == "log_func_entry":
-            for funcname in self.inst_args["funcnames"]:
-                if re.fullmatch(funcname, node.name):
-                    self.insert_at_body_start(
-                        node, [self.get_instrument_node("Function Entry", node.name)]
-                    )
         elif self.inst_type in ("log_var", "log_number"):
             instrumented_nodes: list[ast.stmt] = []
             args = node.args
@@ -203,12 +196,6 @@ class AstTransformer(ast.NodeTransformer):
                 name=f"{name}",
                 val=ast.Name(id=name, ctx=ast.Load()),
                 lineno=self.curr_lineno,
-            )
-        elif self.inst_type == "log_func_entry":
-            return self.get_add_variable_node(
-                name=f"{trigger} - {name}",
-                var_node=ast.Constant(value=f"{name} is called"),
-                event="instant",
             )
         else:
             raise ValueError(f"{name} is not supported")

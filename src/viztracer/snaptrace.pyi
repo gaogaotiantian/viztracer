@@ -55,7 +55,12 @@ class Tracer:
     def _has_events(self) -> bool: ...
     def clear(self) -> None: ...
     def dump(
-        self, f: BinaryIO, pid: int, process_name: str, consume: bool = True
+        self,
+        f: BinaryIO,
+        pid: int,
+        process_name: str,
+        consume: bool = True,
+        log_func_entry: Callable[[str], bool] | None = None,
     ) -> DumpResult:
         """write the buffer to f as comma-separated JSON events, no brackets.
         The buffer is emptied unless consume is False"""

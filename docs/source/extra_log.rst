@@ -21,7 +21,7 @@ VizTracer can log more than function calls **without any change in your source c
       - no
     * - ``--log_func_entry <regex>...``
       - a mark when the functions are called
-      - no
+      - ``log_func_entry``
     * - ``--log_func_exec <regex>...``
       - every assignment in the functions
       - no
@@ -57,7 +57,7 @@ Options That Take Regexes
 * They take a list, so put ``--`` before your script: ``viztracer --log_var a b -- my_script.py``.
 * Quote a regex that your shell would expand, like ``".*"``.
 
-``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec`` and
+``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_exec`` and
 ``--log_exception`` apply to all the Python code that is loaded while tracing, including the libraries
 you import and the child processes that VizTracer traces. Imports are slower with these options,
 because the bytecode cache is not used.
@@ -96,10 +96,16 @@ Log Function Entry
 ------------------
 
 Log an instant event when a matching function is called, to mark important calls on the timeline.
+The marks are added when the trace is saved. Only the calls in the trace are marked, and a generator
+or a coroutine is marked every time it resumes.
 
 .. code-block::
 
     viztracer --log_func_entry <func_name> -- my_script.py
+
+.. code-block:: python
+
+    tracer = VizTracer(log_func_entry=["func_name"])
 
 Log Function Execution
 ----------------------
