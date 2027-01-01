@@ -12,10 +12,20 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, BinaryIO, NamedTuple, TextIO, cast
 
 from .report_writer import ReportWriter, Trailer
 from .util import print_report_messages, safe_print, same_line_print
+
+REPORT_KEY_SIZE = 32
+
+# The first byte of a report from a process that the startup hook traces. The
+# hook can't know whether the process waits for the main process to exit, for
+# example a resource tracker, so the main process must not wait for it forever.
+STARTUP_HOOK_MARK = b"\x01"
+# How long the main process waits if only such processes are left
+STARTUP_HOOK_TIMEOUT = 5
 
 
 class Chunk(NamedTuple):
@@ -149,7 +159,7 @@ class ReportServer:
         # The key itself would be visible in the command lines of the children.
         # Remove the file when the tracer terminates us
         signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
-        self._key = os.urandom(32)
+        self._key = os.urandom(REPORT_KEY_SIZE)
         fd, self._key_file = tempfile.mkstemp(prefix="viztracer_")
         with os.fdopen(fd, "wb") as f:
             f.write(self._key)
@@ -206,6 +216,7 @@ class ReportServer:
         main_conn = None
         main_reported = False
         unfinished_children = 0
+        deadline: float | None = None
 
         def hold_sigint(hold: bool) -> None:
             # The tracer that started us sends SIGINT to stop waiting for its
@@ -231,9 +242,27 @@ class ReportServer:
                                 f"Waiting for {unfinished_children} connections to send reports. "
                                 "Ctrl+C to ignore and dump now."
                             )
+                    timeout = None
+                    if self._parent_pid is not None and all(
+                        key.data["startup_hook"]
+                        for key in sel.get_map().values()
+                        if key.data is not None
+                    ):
+                        if deadline is None:
+                            deadline = time.monotonic() + STARTUP_HOOK_TIMEOUT
+                        timeout = max(0, deadline - time.monotonic())
+                    else:
+                        deadline = None
                     hold_sigint(False)
-                    events = sel.select()
+                    events = sel.select(timeout)
                     hold_sigint(True)
+                    if timeout == 0 and not events:
+                        safe_print(
+                            f"Stopped waiting for {unfinished_children} child "
+                            "processes, they are not in the report.",
+                            file=sys.stderr,
+                        )
+                        break
                 elif main_conn is None and self._parent_pid is not None:
                     if os.getppid() != self._parent_pid:
                         # The tracer that started this server died before it
@@ -259,7 +288,12 @@ class ReportServer:
                         sel.register(
                             conn,
                             selectors.EVENT_READ,
-                            {"file": None, "path": None, "nul_offsets": []},
+                            {
+                                "file": None,
+                                "path": None,
+                                "nul_offsets": [],
+                                "startup_hook": False,
+                            },
                         )
                         # One-line ack so the tracer knows the server accepted
                         conn.sendall(b"\n")
@@ -284,6 +318,11 @@ class ReportServer:
                             data = b""
                         if data:
                             if state["file"] is None:
+                                if data.startswith(STARTUP_HOOK_MARK):
+                                    state["startup_hook"] = True
+                                    data = data[len(STARTUP_HOOK_MARK) :]
+                                    if not data:
+                                        continue
                                 if self._spool_dir is None:
                                     directory = os.path.dirname(
                                         os.path.abspath(self.output_file)

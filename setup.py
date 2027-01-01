@@ -1,7 +1,11 @@
 import platform
+import shutil
 import sys
+import tempfile
+from pathlib import Path
 
 import setuptools
+from setuptools.command.editable_wheel import editable_wheel
 
 # Determine which attach binary to take into package
 package_data = {
@@ -43,7 +47,36 @@ elif sys.platform in ("linux", "linux2"):
             ]
         )
 
+
+# Python reads these when it starts. They have to be in site-packages, not in the
+# package.
+STARTUP_FILES = ["viztracer.pth", "viztracer.start"]
+package_data["viztracer"].extend(f"../{name}" for name in STARTUP_FILES)
+
+
+class EditableWheel(editable_wheel):
+    def run(self):
+        # An editable wheel only has the path of src, add the startup files.
+        # Build the wheel again to list them in RECORD, or uv doesn't uninstall
+        # them and Python prints an error whenever it starts.
+        from wheel.wheelfile import WheelFile  # setuptools vendors it
+
+        super().run()
+        for path in Path(self.dist_dir).glob("viztracer-*editable*.whl"):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                with WheelFile(path) as wheel:
+                    if STARTUP_FILES[0] in wheel.namelist():
+                        continue  # From an earlier build
+                    wheel.extractall(tmpdir)
+                for name in STARTUP_FILES:
+                    shutil.copy(f"src/{name}", tmpdir)
+                with WheelFile(path, "w") as wheel:
+                    wheel.write_files(tmpdir)
+
+
 setuptools.setup(
+    cmdclass={"editable_wheel": EditableWheel},
+    py_modules=["_viztracer_startup"],
     packages=setuptools.find_namespace_packages("src"),
     package_dir={"": "src"},
     package_data=package_data,

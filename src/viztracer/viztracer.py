@@ -47,7 +47,7 @@ from .patch import (
     uninstall_all_hooks,
     unpatch_multiprocessing_pool,
 )
-from .report_server import ReportServer
+from .report_server import REPORT_KEY_SIZE, STARTUP_HOOK_MARK, ReportServer
 from .report_writer import EventWriter, ReportWriter, Trailer
 from .util import (
     check_report_name,
@@ -236,6 +236,8 @@ class VizTracer(Tracer):
         # process writes is lost, a traced child keeps its exit code.
         self.exit_save_failed = False
         self._exit_finalizer: multiprocessing.util.Finalize | None = None
+        # _viztracer_startup created this tracer, the program doesn't know it
+        self._from_startup_hook = False
         if register_global:
             self.register_global()
 
@@ -454,6 +456,38 @@ class VizTracer(Tracer):
             if get_tracer() is self:
                 builtins.__dict__.pop("__viz_tracer__", None)
 
+    @staticmethod
+    def _open_report_connection(
+        report_endpoint: str,
+        timeout: float | None = None,
+        from_startup_hook: bool = False,
+    ) -> tuple[socket.socket, io.BufferedRWPair]:
+        # See ReportServer.endpoint
+        addr, port, *key_file = report_endpoint.split(":")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            # Don't inherit socket.setdefaulttimeout() from the traced program
+            sock.settimeout(timeout)
+            sock.connect((addr, int(port)))
+            if key_file:
+                with open(bytes.fromhex(key_file[0]), "rb") as f:
+                    # Not more than the key, in case it's another file
+                    sock.sendall(f.read(REPORT_KEY_SIZE))
+            socket_file = sock.makefile("rwb")
+            try:
+                # The server's ack confirms the server accepted us
+                if socket_file.readline(1) != b"\n":
+                    raise ConnectionResetError(
+                        "the report server closed the connection"
+                    )
+                if from_startup_hook:
+                    socket_file.write(STARTUP_HOOK_MARK)
+                    socket_file.flush()
+                sock.settimeout(None)
+            except BaseException:
+                socket_file.close()
+                raise
+        return sock, socket_file
+
     def connect_report_server(self) -> bool:
         assert self.report_endpoint is not None
         if (old_socket_file := self.report_socket_file) is not None:
@@ -463,26 +497,12 @@ class VizTracer(Tracer):
             except Exception:  # pragma: no cover
                 pass
         try:
-            # See ReportServer.endpoint
-            addr, port, *key_file = self.report_endpoint.split(":")
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                # Don't inherit socket.setdefaulttimeout() from the traced program
-                sock.settimeout(None)
-                sock.connect((addr, int(port)))
-                if key_file:
-                    with open(bytes.fromhex(key_file[0]), "rb") as f:
-                        sock.sendall(f.read())
-                self.report_socket = sock
-                self.report_socket_file = sock.makefile("rwb")
-            # The server's ack confirms the server accepted us
-            if not self.report_socket_file.readline():
-                raise ConnectionResetError("the report server closed the connection")
+            self.report_socket, self.report_socket_file = self._open_report_connection(
+                self.report_endpoint, from_startup_hook=self._from_startup_hook
+            )
         except (OSError, ValueError) as e:
             # Tracing should never prevent the program from running. The report
             # server could be gone, e.g. the parent process already finished.
-            if self.report_socket_file is not None:
-                self.report_socket_file.close()
-                self.report_socket_file = None
             # Not print(), which could be overloaded by log_print in a forked child.
             # A broken stderr should not stop the program either.
             with contextlib.suppress(OSError):
@@ -579,7 +599,8 @@ class VizTracer(Tracer):
 
     def _take_over(self) -> None:
         # Replace the tracer of a traced child process if both report to the
-        # same server
+        # same server, or if it's from the startup hook. The program would work
+        # without the hook, for example with a tracer that has its own report.
         active = HookManager().tracer
         if (
             active is None
@@ -587,11 +608,13 @@ class VizTracer(Tracer):
             or active._exit_finalizer is None  # Not a traced child process
             or active.report_server_process is not None
             or active.report_endpoint is None
-            or active.report_endpoint != self.report_endpoint
         ):
             return
-        # Connect first, the server may exit when it has no connections
-        self.connect_report_server()
+        if active.report_endpoint == self.report_endpoint:
+            # Connect first, the server may exit when it has no connections
+            self.connect_report_server()
+        elif not active._from_startup_hook:
+            return
         active.stop(stop_option="flush_as_finish")
         # If the server died, start() runs the program without tracing
         with contextlib.suppress(RuntimeError):

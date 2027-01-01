@@ -354,7 +354,7 @@ Options that change the source code
 ``--log_exception`` and ``--magic_comment`` only worked when ``viztracer`` ran a script in 1.x, for
 the script and the modules that it imported without a bytecode cache. They now apply to every module
 that is compiled while tracing, including the libraries that your program imports, with ``-m`` and
-``-c``, and in the child processes.
+``-c``, and in the child processes, except for the ones that only the :ref:`startup hook <startup_hook>` traces.
 
 * VizTracer skips the bytecode cache while they are on, so the modules that were skipped because
   they were cached are changed too. You may get more events than before, use a more specific regex

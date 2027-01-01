@@ -205,11 +205,9 @@ class TestSubprocess(CmdlineTmpl):
             pids = set()
             for entry in data["traceEvents"]:
                 pids.add(entry["pid"])
-            if sys.platform == "win32":
-                # Windows uses exe for python entries and we can't hook that
-                self.assertEqual(len(pids), 1)
-            else:
-                self.assertEqual(len(pids), 2)
+            # On Windows, vizviewer is an exe that starts Python. The patches don't
+            # recognize it, the startup hook traces it.
+            self.assertEqual(len(pids), 2)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = os.path.join(tmpdir, "result.json")

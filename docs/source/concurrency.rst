@@ -19,6 +19,9 @@ VizTracer traces threads, ``asyncio`` tasks and child processes, and puts them i
     * - ``subprocess``, ``multiprocessing``, ``concurrent.futures``, ``os.fork()``, ``loky``
       - yes
       - with ``ignore_multiprocess=False``
+    * - Python started by a shell script or a native program
+      - yes, see :ref:`below <startup_hook>`
+      - with ``ignore_multiprocess=False``
 
 asyncio
 -------
@@ -70,17 +73,39 @@ the child processes that start while it's tracing:
         with multiprocessing.Pool(4) as pool:
             pool.map(work, range(10))
 
-The child processes are traced with the same options as the main process.
+The child processes are traced with the same options as the main process, with an exception for the
+:ref:`startup hook <startup_hook>`.
 
 subprocess
 ----------
 
-A child process is traced when its command runs ``python``, or a Python script with a ``python`` shebang
-like most console scripts. Both ``subprocess.run(["python", "script.py"])`` and
-``subprocess.run("python script.py", shell=True)`` work.
+Child processes that run Python are traced, for example ``subprocess.run(["python", "script.py"])``,
+``subprocess.run("python script.py", shell=True)`` and console scripts.
 
-Other commands are not traced, including a shell script that runs Python.
+.. _startup_hook:
+
+other ways to start Python
+--------------------------
+
+Python processes that are started in other ways are traced too, for example with ``os.system()``, by a shell script
+or by a native program or library.
+
+VizTracer installs a startup hook for this, ``viztracer.pth`` and ``viztracer.start`` in ``site-packages``.
+Python runs it whenever it starts. It does nothing unless the environment variable ``VIZTRACER_CHILD_KWARGS`` is set,
+which VizTracer does while it traces child processes.
+
+These processes are not traced:
+
+* A process that doesn't inherit the environment variable, for example because it's started with its own environment
+  or by a daemon that was already running.
+* A process whose Python doesn't have VizTracer installed, or runs with ``-S``, ``-E`` or ``-I``.
+
 Use a `Report Server`_ or `generic multi process support`_ for them.
+
+The options that change the source code, like ``--log_var``, don't work in the processes that the hook traces.
+
+When the report is saved and only processes traced by the hook are still running, VizTracer waits for them for 5 seconds.
+Then it prints a warning and saves the report without them.
 
 multiprocessing and concurrent.futures
 --------------------------------------
@@ -94,8 +119,11 @@ To change the settings of the tracer in the child processes, see :py:meth:`VizTr
 os.fork()
 ---------
 
-The forked process is traced. If it calls one of the ``os.exec*()`` functions, the trace is saved before the new program starts,
-and the new program is not traced.
+The forked process is traced. If it calls one of the ``os.exec*()`` functions, the trace is saved before the new program starts.
+If the new program runs Python, it's traced too.
+
+When the main process calls ``os.exec*()``, the new program is not traced, unless the process reports to a
+`Report Server`_ that is still running.
 
 loky
 ----
