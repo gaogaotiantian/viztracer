@@ -1577,58 +1577,78 @@ cleanup:
 // snaptrace.Tracer methods
 // =============================================================================
 
-// stop_collecting() has stopped the writers. The mutex keeps a new thread from
-// freeing the infos of the exited ones during the flush.
-static void
+// What tracer__flush_unfinished() takes out of a thread info
+struct FlushedCall {
+    unsigned long tid;
+    struct FunctionNode node;
+};
+
+struct FlushedTask {
+    PyObject* task;
+    PyFrameObject* frame;
+};
+
+// stop_collecting() has stopped the writers. Freeing a Python object can run
+// arbitrary code, and suspend the mutex or release the GIL. The infos and the
+// metadata can be freed then, so everything is taken out of them first. The
+// nodes of the stacks stay, as skip_code() can still read them.
+// Return -1 without flushing anything if there is no memory.
+static int
 tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
 {
+    struct FlushedCall* calls = NULL;
+    struct FlushedTask* tasks = NULL;
+    size_t call_count = 0;
+    size_t task_count = 0;
+    int ret = 0;
+
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
 
     // The calls an exited thread never finished are dropped
     struct ThreadInfo* exited = take_exited_threads(self);
 
-    struct MetadataNode* meta_node = self->metadata_head;
-    while(meta_node) {
+    for (struct MetadataNode* meta_node = self->metadata_head; meta_node; meta_node = meta_node->next) {
         struct ThreadInfo* info = meta_node->thread_info;
+        if (info) {
+            task_count++;
+            int depth = info->curr_stack_depth;
+            for (struct FunctionNode* node = info->stack_top; node->prev && depth > 0; node = node->prev) {
+                call_count++;
+                depth--;
+            }
+        }
+    }
+    calls = PyMem_Calloc(call_count, sizeof(struct FlushedCall));
+    tasks = PyMem_Calloc(task_count, sizeof(struct FlushedTask));
+    if (!calls || !tasks) {
+        PyErr_NoMemory();
+        ret = -1;
+        goto cleanup;
+    }
 
-        if (info == NULL) {
-            meta_node = meta_node->next;
+    struct FlushedCall* call = calls;
+    struct FlushedTask* task = tasks;
+    for (struct MetadataNode* meta_node = self->metadata_head; meta_node; meta_node = meta_node->next) {
+        struct ThreadInfo* info = meta_node->thread_info;
+        if (!info) {
             continue;
         }
 
-        // Detach both references while the thread info is protected. A
-        // finalizer can suspend the critical section and allow it to be freed.
-        PyObject* curr_task = info->curr_task;
-        PyFrameObject* curr_task_frame = info->curr_task_frame;
+        task->task = info->curr_task;
+        task->frame = info->curr_task_frame;
+        task++;
         info->curr_task = NULL;
         info->curr_task_frame = NULL;
+
         struct FunctionNode* func_node = info->stack_top;
-
-        while (func_node->prev && info->curr_stack_depth > 0) {
-            // Fake a FEE node to get the name
-            struct EventNode* fee_node = get_next_node(self);
-
-            fee_node->tid = meta_node->tid;
-
-            if (flush_as_finish) {
-                fee_node->data.fee.dur = get_ts() - func_node->ts;
-            } else {
-                fee_node->data.fee.dur = 0;
-            }
-
-            if (PyCode_Check(func_node->func)) {
-                set_node_ts_type(fee_node, func_node->ts, flush_as_finish ? PY_RETURN_NODE : PY_CALL_NODE);
-                fee_node->data.fee.code = (PyCodeObject*)Py_NewRef(func_node->func);
-                fee_node->data.fee.args = NULL;
-            } else {
-                set_node_ts_type(fee_node, func_node->ts, flush_as_finish ? C_RETURN_NODE : C_CALL_NODE);
-                set_fee_cfunc(fee_node, func_node);
-            }
-
-            // Clean up the node
-            Py_CLEAR(func_node->args);
-            Py_CLEAR(func_node->func);
-            Py_CLEAR(func_node->self_type);
+        // Without the GIL, reset_stack() can change the stack since the count
+        while (func_node->prev && info->curr_stack_depth > 0 && call < calls + call_count) {
+            call->tid = meta_node->tid;
+            call->node = *func_node;
+            call++;
+            func_node->args = NULL;
+            func_node->func = NULL;
+            func_node->self_type = NULL;
 
             func_node = func_node->prev;
             info->curr_stack_depth -= 1;
@@ -1639,14 +1659,49 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
         info->ignore_stack_depth = 0;
         info->log_only_depth = 0;
         info->paused = 0;
-        meta_node = meta_node->next;
-        Py_XDECREF(curr_task);
-        Py_XDECREF(curr_task_frame);
     }
+
+    call_count = call - calls;
+    for (size_t i = 0; i < call_count; i++) {
+        struct FunctionNode* func_node = &calls[i].node;
+        // Fake a FEE node to get the name
+        struct EventNode* fee_node = get_next_node(self);
+
+        fee_node->tid = calls[i].tid;
+
+        if (flush_as_finish) {
+            fee_node->data.fee.dur = get_ts() - func_node->ts;
+        } else {
+            fee_node->data.fee.dur = 0;
+        }
+
+        if (PyCode_Check(func_node->func)) {
+            set_node_ts_type(fee_node, func_node->ts, flush_as_finish ? PY_RETURN_NODE : PY_CALL_NODE);
+            fee_node->data.fee.code = (PyCodeObject*)Py_NewRef(func_node->func);
+            fee_node->data.fee.args = NULL;
+        } else {
+            set_node_ts_type(fee_node, func_node->ts, flush_as_finish ? C_RETURN_NODE : C_CALL_NODE);
+            set_fee_cfunc(fee_node, func_node);
+        }
+
+        Py_XDECREF(func_node->args);
+        Py_XDECREF(func_node->func);
+        Py_XDECREF(func_node->self_type);
+    }
+    for (size_t i = 0; i < task_count; i++) {
+        Py_XDECREF(tasks[i].task);
+        Py_XDECREF(tasks[i].frame);
+    }
+
+cleanup:
 
     free_taken_threads(exited);
 
     SNAPTRACE_THREAD_PROTECT_END();
+
+    PyMem_FREE(calls);
+    PyMem_FREE(tasks);
+    return ret;
 }
 
 // Make self the active tracer, stop() makes it inactive again. Only one
@@ -1799,11 +1854,10 @@ tracer_stop(TracerObject* self, PyObject* stop_option)
             return NULL;
         }
 
-        if (PyUnicode_CheckExact(stop_option) &&
-                strcmp(PyUnicode_AsUTF8(stop_option), "flush_as_finish") == 0) {
-            tracer__flush_unfinished(self, 1);
-        } else {
-            tracer__flush_unfinished(self, 0);
+        int flush_as_finish = PyUnicode_CheckExact(stop_option) &&
+                strcmp(PyUnicode_AsUTF8(stop_option), "flush_as_finish") == 0;
+        if (tracer__flush_unfinished(self, flush_as_finish) < 0) {
+            return NULL;
         }
     }
 

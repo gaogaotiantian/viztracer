@@ -918,6 +918,73 @@ class TestExitedThreadReferences(BaseTmpl):
             self.check_freed(clear_in_child)
 
 
+class TestThreadExitDuringFlush(CmdlineTmpl):
+    # stop() flushes the unfinished calls of the other threads, which can drop
+    # old events and run their finalizers. If a flushed thread exited there, its
+    # calls could be freed while stop() was still reading them.
+    def test_thread_exit_during_flush(self):
+        script = textwrap.dedent("""
+            import threading
+            import time
+
+            from viztracer import VizTracer
+
+            ready = threading.Event()
+            leave = threading.Event()
+
+            class Arg:
+                def __del__(self):
+                    global running, cleared
+                    # Only once, another one can be freed in this one
+                    if not running:
+                        running = True
+                        try:
+                            tracer.clear()
+                        except RuntimeError:
+                            # Not in stop() yet
+                            running = False
+                            return
+                        leave.set()
+                        thread.join()
+                        # join() can return a bit before the native thread exits
+                        time.sleep(0.2)
+                        # A new thread frees what the exited one left
+                        other = threading.Thread(
+                            target=tracer.setignorestackcounter, args=(0,)
+                        )
+                        other.start()
+                        other.join()
+                        # This frees the name of the exited one
+                        tracer.clear()
+                        cleared = True
+
+            def deep(n):
+                if n:
+                    return deep(n - 1)
+                ready.set()
+                leave.wait()
+
+            running = cleared = False
+            tracer = VizTracer(tracer_entries=8, verbose=0)
+            tracer.start()
+            thread = threading.Thread(target=deep, args=(20,))
+            thread.start()
+            ready.wait()
+            for _ in range(30):
+                tracer.add_instant("event", args={"arg": Arg()})
+            tracer.stop()
+            assert cleared
+            print("stopped")
+            """)
+        # The debug hooks of the dev mode overwrite freed memory
+        self.template(
+            [sys.executable, "-X", "dev", "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="stopped",
+        )
+
+
 class TestStopWhileThreadsTracing(CmdlineTmpl):
     # stop() flushes the unfinished calls of every thread, and parse() and
     # clear() read the buffer. Other threads can be in a tracing callback or an
