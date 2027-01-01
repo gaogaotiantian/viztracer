@@ -957,6 +957,25 @@ cleanup_ignore:
     return 0;
 }
 
+// The return value shares a field of the event with the args, see FEEData.
+// Return what to store there, and steal both references. args can be NULL
+static PyObject*
+pack_return_value(PyObject* args, PyObject* retval)
+{
+    if (!args && !PyDict_Check(retval) && !PyTuple_Check(retval)) {
+        return retval;
+    }
+    // The return value is added to the args by dump(), because changing a
+    // dict can run arbitrary code, and the user may have it
+    PyObject* packed = PyTuple_Pack(2, args ? args : Py_None, retval);
+    if (!packed) {
+        PyErr_Clear();
+    }
+    Py_XDECREF(args);
+    Py_DECREF(retval);
+    return packed;
+}
+
 static int
 tracer_pyreturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObject* code, PyObject* arg)
 {
@@ -993,20 +1012,21 @@ tracer_pyreturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObje
                     retval = PyUnicode_FromString("Not Displayable");
                 }
             }
+            PyObject* func_args = stack_top->args;
+            stack_top->args = NULL;
+            if (retval) {
+                func_args = pack_return_value(func_args, retval);
+            }
 
             struct EventNode* node = get_next_node(self, info);
 
-            node->ntype = FEE_NODE;
-            node->ts = info->stack_top->ts;
+            set_node_ts_type(node, info->stack_top->ts, PY_RETURN_NODE);
             node->data.fee.dur = dur;
             node->tid = info->tid;
-            node->data.fee.type = PyTrace_RETURN;
             // steal the reference when return
             node->data.fee.code = call_code;
             stack_top->func = NULL;
-            node->data.fee.args = stack_top->args;
-            stack_top->args = NULL;
-            node->data.fee.retval = retval;
+            node->data.fee.args = func_args;
 
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
                 node->data.fee.asyncio_task = Py_XNewRef(info->curr_task);
@@ -1058,20 +1078,20 @@ set_fee_cfunc(struct EventNode* node, struct FunctionNode* stack_node)
 {
     if (Py_IS_TYPE(stack_node->func, &PyMethodDescr_Type)) {
         node->data.fee.ml_name = ((PyMethodDescrObject*)stack_node->func)->d_method->ml_name;
-        node->data.fee.m_module = NULL;
-        node->data.fee.self_type = stack_node->self_type;
+        node->data.fee.owner = (PyObject*)stack_node->self_type;
         stack_node->self_type = NULL;
         return;
     }
 
     PyCFunctionObject* cfunc = (PyCFunctionObject*)stack_node->func;
     node->data.fee.ml_name = cfunc->m_ml->ml_name;
-    node->data.fee.m_module = Py_XNewRef(cfunc->m_module);
     // The functions of a module have it as __self__, static methods have none
-    if (!cfunc->m_module && cfunc->m_self) {
-        node->data.fee.self_type = (PyTypeObject*)Py_NewRef(Py_TYPE(cfunc->m_self));
+    if (cfunc->m_module) {
+        node->data.fee.owner = Py_NewRef(cfunc->m_module);
+    } else if (cfunc->m_self) {
+        node->data.fee.owner = Py_NewRef((PyObject*)Py_TYPE(cfunc->m_self));
     } else {
-        node->data.fee.self_type = NULL;
+        node->data.fee.owner = NULL;
     }
 }
 
@@ -1098,11 +1118,9 @@ tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObjec
 
             struct EventNode* node = get_next_node(self, info);
 
-            node->ntype = FEE_NODE;
-            node->ts = info->stack_top->ts;
+            set_node_ts_type(node, info->stack_top->ts, C_RETURN_NODE);
             node->data.fee.dur = dur;
             node->tid = info->tid;
-            node->data.fee.type = PyTrace_C_RETURN;
             set_fee_cfunc(node, stack_top);
 
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
@@ -1652,8 +1670,6 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
             // Fake a FEE node to get the name
             struct EventNode* fee_node = get_next_node(self, info);
 
-            fee_node->ntype = FEE_NODE;
-            fee_node->ts = func_node->ts;
             fee_node->tid = meta_node->tid;
 
             if (flush_as_finish) {
@@ -1663,19 +1679,11 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
             }
 
             if (PyCode_Check(func_node->func)) {
-                PyCodeObject* code = (PyCodeObject*) func_node->func;
-                if (flush_as_finish) {
-                    fee_node->data.fee.type = PyTrace_RETURN;
-                } else {
-                    fee_node->data.fee.type = PyTrace_CALL;
-                }
-                fee_node->data.fee.code = (PyCodeObject*)Py_NewRef(code);
-            } else if (is_cfunc(func_node->func)) {
-                if (flush_as_finish) {
-                    fee_node->data.fee.type = PyTrace_C_RETURN;
-                } else {
-                    fee_node->data.fee.type = PyTrace_C_CALL;
-                }
+                set_node_ts_type(fee_node, func_node->ts, flush_as_finish ? PY_RETURN_NODE : PY_CALL_NODE);
+                fee_node->data.fee.code = (PyCodeObject*)Py_NewRef(func_node->func);
+                fee_node->data.fee.args = NULL;
+            } else {
+                set_node_ts_type(fee_node, func_node->ts, flush_as_finish ? C_RETURN_NODE : C_CALL_NODE);
                 set_fee_cfunc(fee_node, func_node);
             }
 
@@ -2196,9 +2204,8 @@ add_instant(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObjec
     }
 
     node = get_next_node(self, info);
-    node->ntype = INSTANT_NODE;
+    set_node_ts_type(node, get_ts(), INSTANT_NODE);
     node->tid = info->tid;
-    node->ts = get_ts();
     node->data.instant.name = Py_NewRef(name);
     node->data.instant.args = Py_NewRef(instant_args);
     node->data.instant.scope = scope;
@@ -2247,9 +2254,8 @@ add_counter(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObjec
     }
 
     node = get_next_node(self, info);
-    node->ntype = COUNTER_NODE;
+    set_node_ts_type(node, get_ts(), COUNTER_NODE);
     node->tid = info->tid;
-    node->ts = get_ts();
     node->data.counter.name = Py_NewRef(name);
     node->data.counter.args = Py_NewRef(counter_args);
     node_filled(self, info);
@@ -2277,9 +2283,8 @@ add_object(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObject
     }
 
     node = get_next_node(self, info);
-    node->ntype = OBJECT_NODE;
+    set_node_ts_type(node, get_ts(), OBJECT_NODE);
     node->tid = info->tid;
-    node->ts = get_ts();
     node->data.object.ph = Py_NewRef(ph);
     node->data.object.id = Py_NewRef(id);
     node->data.object.name = Py_NewRef(name);
@@ -2302,7 +2307,8 @@ add_raw(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObject* k
 
     node = get_next_node(self, info);
     node->tid = info->tid;
-    node->ntype = RAW_NODE;
+    // The raw dict has its own timestamp
+    set_node_ts_type(node, 0, RAW_NODE);
     node->data.raw = Py_NewRef(raw);
     node_filled(self, info);
 
