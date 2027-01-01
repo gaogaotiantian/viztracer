@@ -174,13 +174,15 @@ class TestFlush(CmdlineTmpl):
 
     def test_threads(self):
         # No event is lost or sent twice while other threads record
-        loops, count = 40, 200
+        counts = [0] * 4
+        stop = threading.Event()
         with self.tracer(log_sparse=True) as (tracer, server):
 
             def work(idx):
-                for i in range(loops):
-                    for j in range(count):
-                        tracer.add_instant(f"{idx}-{i}-{j}")
+                while not stop.is_set():
+                    for _ in range(200):
+                        tracer.add_instant(f"{idx}-{counts[idx]}")
+                        counts[idx] += 1
                     time.sleep(0.001)
 
             chunks = []
@@ -194,8 +196,10 @@ class TestFlush(CmdlineTmpl):
             ]
             for thread in threads:
                 thread.start()
-            while any(thread.is_alive() for thread in threads):
+            # The first flush() can be slow, it allocates a buffer
+            for _ in range(20):
                 tracer.flush()
+            stop.set()
             for thread in threads:
                 thread.join()
             time.sleep(0.1)  # Before 3.13, join() returns before the thread exits
@@ -210,7 +214,7 @@ class TestFlush(CmdlineTmpl):
             for name in names(events)
             if name != "viztracer flush"
         ]
-        self.assertEqual(len(recorded), 4 * loops * count)
+        self.assertEqual(len(recorded), sum(counts))
         self.assertEqual(len(set(recorded)), len(recorded))
         thread_names = {
             event["args"]["name"]
@@ -492,12 +496,21 @@ class TestFlush(CmdlineTmpl):
                 with self.assertRaises(ValueError):
                     tracer.sync(timeout)
             # Another thread uses the connection
-            thread = threading.Thread(target=tracer.sync, args=(1,))
+            locked = threading.Event()
+            done = threading.Event()
+
+            def hold_lock():
+                with tracer._flush_lock:
+                    locked.set()
+                    done.wait(30)
+
+            thread = threading.Thread(target=hold_lock)
             thread.start()
-            while not tracer._flushing:
-                time.sleep(0.01)
+            self.assertTrue(locked.wait(30))
             self.assertFalse(tracer.sync(0.01))
+            done.set()
             thread.join()
+            self.assertFalse(tracer.sync(0.01))
             self.assertTrue(tracer._started)
             # The server dies
             server.conn.recv(100)
@@ -520,7 +533,7 @@ class TestFlush(CmdlineTmpl):
             while data.count(b"\x01") < 2:
                 data += server.conn.recv(1 << 20)
             server.conn.sendall(b"\n\n")
-            self.assertFalse(tracer.sync(0.1))
+            self.assertFalse(tracer.sync(1))
             self.assertEqual(len(tracer._sync_replies), 2)
             tracer.stop()
             # save() waits for the reply, closing the connection without reading
@@ -535,6 +548,48 @@ class TestFlush(CmdlineTmpl):
             reader.join()
             self.assertEqual(len(replies), 3)
         self.assertEqual(names(chunks[-1][0]), ["viztracer flush"])
+
+    def test_sync_leftover(self):
+        # sync() sends what an interrupted flush() left, until its timeout
+        def interrupt():
+            raise KeyboardInterrupt
+
+        with self.tracer(log_sparse=True) as (tracer, server):
+            tracer.add_instant("large", "x" * (30 << 20))
+            with self.interrupt("send", interrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    tracer.flush()
+            self.assertFalse(tracer.sync(0))
+
+            # The server is slow, but never so slow that one send() times out
+            stop = threading.Event()
+            received = []
+
+            def read_slowly():
+                while not stop.wait(0.05):
+                    received.append(server.conn.recv(1 << 16))
+
+            reader = threading.Thread(target=read_slowly)
+            reader.start()
+            start = time.monotonic()
+            self.assertFalse(tracer.sync(0.5))
+            self.assertLess(time.monotonic() - start, 5)
+            self.assertTrue(tracer._started)
+            stop.set()
+            reader.join()
+
+            def read():
+                while not received[-1].endswith(b"\x01"):
+                    received.append(server.conn.recv(1 << 20))
+                server.conn.sendall(b"\n")
+
+            reader = threading.Thread(target=read)
+            reader.start()
+            self.assertTrue(tracer.sync(float("inf")))
+            reader.join()
+        events, _, end = b"".join(received).split(b"\0")
+        self.assertEqual(end, b"\x01")
+        self.assertEqual(names(json.loads(b"[" + events + b"]")), ["large"])
 
     def test_interrupted_sync(self):
         for where, action in itertools.product(

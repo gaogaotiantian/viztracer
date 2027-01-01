@@ -211,9 +211,14 @@ VizTracer
 
     .. py:method:: sync(timeout=30)
 
-        Wait until the report server has read everything that :py:meth:`flush` sent, for at most ``timeout`` seconds.
-        Returns ``True`` if it has. Returns ``False`` if it took too long or the tracer is not connected to the report
-        server. The process continues with tracing after a timeout.
+        Wait until the report server has read everything that :py:meth:`flush` sent before this call, for at most
+        ``timeout`` seconds. Returns ``True`` if it has. Returns ``False`` if:
+
+        * It took too long, or another thread was using the connection all that time. Tracing continues.
+        * The tracer is not connected to the report server, or the connection broke. If it broke, the process continues
+          without tracing.
+        * A signal handler called :py:meth:`save` while this waited, or this is called in a signal handler that
+          interrupted :py:meth:`save`.
 
         Call it after :py:meth:`flush` when the process is about to be killed or to call ``os._exit()``:
 
@@ -225,6 +230,9 @@ VizTracer
 
         It doesn't send new events. The report server handles one process at a time, so this can take a while when
         many processes send their trace. Raises ``RuntimeError`` if ``stream_interval`` is ``0``.
+
+        While it waits, :py:meth:`flush` and :py:meth:`save` in other threads wait for it. After a timeout,
+        :py:meth:`save` waits up to 30 seconds for the late reply.
 
     .. py:method:: enable_thread_tracing()
 

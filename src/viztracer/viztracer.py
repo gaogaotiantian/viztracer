@@ -881,6 +881,8 @@ class VizTracer(Tracer):
             raise RuntimeError("sync() only works with stream_interval above 0")
         if not timeout >= 0:
             raise ValueError("timeout has to be a number of seconds")
+        # A socket can't wait longer than 2**31 ms, this is 11 days
+        timeout = min(timeout, 1_000_000)
         deadline = time.monotonic() + timeout
         return self._use_connection(lambda: self._sync(deadline), timeout)
 
@@ -944,7 +946,7 @@ class VizTracer(Tracer):
     def _sync(self, deadline: float) -> bool:
         try:
             # What an interrupted flush() left
-            self._send_chunks(max(deadline - time.monotonic(), 0))
+            self._send_chunks(FLUSH_TIMEOUT, deadline)
             return self._wait_for_server(deadline)
         except (TimeoutError, BlockingIOError):
             # The server is busy. The reply can still come, see _send_report()
@@ -1024,9 +1026,10 @@ class VizTracer(Tracer):
                 self._sigterm_deferred = False
                 self._sigterm_handler(signal.SIGTERM, sys._getframe())
 
-    def _send_chunks(self, timeout: float | None) -> int:
+    def _send_chunks(self, timeout: float | None, deadline: float | None = None) -> int:
         # Send _chunk and what is in _taken. Returns the number of events in the
-        # chunks this made. timeout is for the server to accept any data
+        # chunks this made. timeout is for the server to accept any data,
+        # deadline is for everything
         total_events = 0
         while (sock := self.report_socket) is not None:
             chunk = self._chunk
@@ -1039,6 +1042,10 @@ class VizTracer(Tracer):
             try:
                 sock.settimeout(timeout)
                 while (offset := sum(sent_sizes)) < len(data):
+                    if deadline is not None:
+                        if (timeout := deadline - time.monotonic()) <= 0:
+                            raise TimeoutError
+                        sock.settimeout(timeout)
                     # In one call, so no sent data is missing in sent_sizes
                     sent_sizes.extend(
                         map(sock.send, (data[offset : offset + (1 << 20)],))
