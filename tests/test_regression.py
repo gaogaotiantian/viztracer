@@ -4,6 +4,7 @@
 
 import asyncio
 import gc
+import json
 import multiprocessing
 import os
 import signal
@@ -11,6 +12,8 @@ import sys
 import sysconfig
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 import weakref
 
@@ -762,6 +765,157 @@ class TestThreadDestructorAfterFinalize(CmdlineTmpl):
                 expected_output_file="result.json",
                 expected_stdout="saved",
             )
+
+
+class TestJoinExitingThread(CmdlineTmpl):
+    # snaptrace_threaddestructor used to wait for the GIL when a traced thread
+    # exited. A thread that joined it while holding the GIL, like an extension
+    # can do, waited forever.
+    @unittest.skipIf(
+        sys.platform == "win32", "TLS destructor is only registered on POSIX"
+    )
+    def test_join_with_gil_held(self):
+        script = textwrap.dedent("""
+            import ctypes
+            import os
+
+            from viztracer import VizTracer
+
+            libc = ctypes.CDLL(None)
+            # PyDLL doesn't release the GIL during the calls
+            libc_with_gil = ctypes.PyDLL(None)
+            libc.pthread_setspecific.argtypes = [ctypes.c_ulong, ctypes.c_void_p]
+            libc.pthread_create.argtypes = [ctypes.c_void_p] * 4
+            libc_with_gil.pthread_join.argtypes = [ctypes.c_void_p] * 2
+
+            def create_key(destructor):
+                # Large enough for the pthread_key_t of every platform
+                key = ctypes.c_ulong()
+                assert libc.pthread_key_create(ctypes.byref(key), destructor) == 0
+                return key.value
+
+            # In practice, the destructors run in the order of the keys. These
+            # run before the tracer's: close() tells the main thread that the thread left
+            # Python, then usleep() gives it the time to join the thread
+            close_key = create_key(libc.close)
+            sleep_key = create_key(libc.usleep)
+
+            @ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)
+            def run(_):
+                # Python 3.11 doesn't trace the calls of a native thread
+                tracer.add_instant("native thread")
+                libc.pthread_setspecific(close_key, write_fd)
+                libc.pthread_setspecific(sleep_key, 300000)
+                return None
+
+            tracer = VizTracer(verbose=0)
+            tracer.start()
+            # The later threads also free what the earlier ones left
+            for _ in range(3):
+                read_fd, write_fd = os.pipe()
+                thread = ctypes.c_void_p()
+                assert libc.pthread_create(ctypes.byref(thread), None, run, None) == 0
+                os.read(read_fd, 1)
+                os.close(read_fd)
+                assert libc_with_gil.pthread_join(thread, None) == 0
+            tracer.stop()
+            tracer.save("result.json")
+            print("joined")
+            """)
+
+        self.addCleanup(self.cleanup)
+        self.build_script(script)
+        # A hung process doesn't handle SIGTERM, run_cmd() kills it
+        result = self.run_cmd([sys.executable, "cmdline_test.py"], timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"joined", result.stdout)
+        with open("result.json", encoding="utf-8") as f:
+            events = json.load(f)["traceEvents"]
+        instants = [e for e in events if e["name"] == "native thread"]
+        self.assertEqual(len(instants), 3)
+
+
+class TestExitedThreadReferences(BaseTmpl):
+    # An exited thread can't free what its info holds, so the next new thread,
+    # stop() or clear() does
+    def check_freed(self, free, stop_first=False):
+        freed = []
+        added = threading.Event()
+        leave = threading.Event()
+
+        class Arg:
+            def __del__(self):
+                # Runs inside the tracer, and can add events
+                tracer.add_instant("freed")
+                freed.append(True)
+
+        def worker():
+            # Not in a traced call, so the thread still has it when it exits
+            tracer.add_func_args("arg", Arg())
+            added.set()
+            leave.wait()
+
+        tracer = VizTracer(
+            verbose=0,
+            log_sparse=True,
+            register_global=False,
+            ignore_multiprocess=True,
+        )
+        tracer.start()
+        try:
+            thread = threading.Thread(target=worker)
+            thread.start()
+            self.assertTrue(added.wait(10))
+            if stop_first:
+                tracer.stop()
+            leave.set()
+            thread.join()
+            # join() can return a bit before the native thread exits
+            deadline = time.monotonic() + 10
+            while not freed and time.monotonic() < deadline:
+                if free(tracer, freed):
+                    break
+                time.sleep(0.01)
+            else:
+                self.assertEqual(len(freed), 1)
+        finally:
+            leave.set()
+            tracer.stop()
+            tracer.clear()
+
+    @unittest.skipIf(
+        sys.platform == "win32", "TLS destructor is only registered on POSIX"
+    )
+    def test_references_freed(self):
+        def new_thread(tracer, freed):
+            thread = threading.Thread(target=tracer.add_instant, args=("new",))
+            thread.start()
+            thread.join()
+
+        def stop(tracer, freed):
+            tracer.stop()
+            tracer.start()
+
+        def clear(tracer, freed):
+            tracer.clear()
+
+        def clear_in_child(tracer, freed):
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    tracer._clear_after_fork()
+                finally:
+                    os._exit(len(freed))
+            return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 1
+
+        with self.subTest("new thread"):
+            self.check_freed(new_thread)
+        with self.subTest("stop"):
+            self.check_freed(stop)
+        with self.subTest("clear"):
+            self.check_freed(clear, stop_first=True)
+        with self.subTest("fork"):
+            self.check_freed(clear_in_child)
 
 
 class TestStopWhileThreadsTracing(CmdlineTmpl):

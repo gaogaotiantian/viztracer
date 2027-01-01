@@ -305,10 +305,14 @@ get_tid(void)
 #endif
 }
 
+static struct ThreadInfo* take_exited_threads(TracerObject* self);
+static void free_taken_threads(struct ThreadInfo* exited);
+
 // Out of line, so get_thread_info() is small enough to inline
 static Py_NO_INLINE struct ThreadInfo*
 snaptrace_createthreadinfo(TracerObject* self) {
-    struct ThreadInfo* info = PyMem_Calloc(1, sizeof(struct ThreadInfo));
+    // Raw memory, as a thread can mark its info after the interpreter is gone
+    struct ThreadInfo* info = PyMem_RawCalloc(1, sizeof(struct ThreadInfo));
     info->stack_top = (struct FunctionNode*) PyMem_Calloc(1, sizeof(struct FunctionNode));
 
     info->tid = get_tid();
@@ -321,6 +325,9 @@ snaptrace_createthreadinfo(TracerObject* self) {
 
     PyGILState_STATE state = PyGILState_Ensure();
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+
+    // Take them before looking for the tid, it can be the one of an exited thread
+    struct ThreadInfo* exited = take_exited_threads(self);
 
     // On Python >= 3.12, the first traced event of a new thread is
     // Thread._bootstrap, which runs before threading registers the thread in
@@ -381,6 +388,10 @@ snaptrace_createthreadinfo(TracerObject* self) {
     info->curr_task_frame = NULL;
 
 cleanup:
+
+    // This can run code that adds events, and stop() only waits for that if
+    // this thread's info is registered
+    free_taken_threads(exited);
 
     SNAPTRACE_THREAD_PROTECT_END();
     PyGILState_Release(state);
@@ -447,26 +458,67 @@ snaptrace_releasethreadinfo(struct ThreadInfo* info)
     Py_XDECREF(curr_task_frame);
 }
 
+#if !defined(_WIN32)
+// Runs on a thread that exits. Another thread can hold the GIL or
+// snaptrace_mutex while it joins this one, so waiting for either of them here
+// would deadlock. The interpreter can also be gone already. So this only marks
+// the info, and free_exited_threads() frees it later. It must not touch the
+// info after that.
 static void
 snaptrace_threaddestructor(void* key) {
     struct ThreadInfo* info = key;
-    if (info) {
-        // A thread can exit after the interpreter is gone -- for example a
-        // native thread pool that outlives Py_FinalizeEx() and is joined by a
-        // C++ static destructor during exit(). There is no interpreter left
-        // for PyGILState_Ensure() to attach to, so it would dereference
-        // torn-down state and segfault. Leak the per-thread buffers instead;
-        // the process is already on its way out.
-        if (Py_IsFinalizing()) {
-            return;
+    __atomic_store_n(&info->exited, 1, __ATOMIC_RELEASE);
+}
+#endif
+
+static inline int
+has_exited(struct ThreadInfo* info)
+{
+#if _WIN32
+    // TlsAlloc() has no destructors, so the infos are never marked
+    return 0;
+#else
+    return __atomic_load_n(&info->exited, __ATOMIC_ACQUIRE);
+#endif
+}
+
+// Detach the infos of the threads that have exited from the tracer, and return
+// them as a list for free_taken_threads(). This runs no Python code.
+// Call with the GIL and snaptrace_mutex held, like the functions below.
+static struct ThreadInfo*
+take_exited_threads(TracerObject* self)
+{
+    struct ThreadInfo* exited = NULL;
+    for (struct MetadataNode* node = self->metadata_head; node; node = node->next) {
+        struct ThreadInfo* info = node->thread_info;
+        if (info && has_exited(info)) {
+            node->thread_info = NULL;
+            info->metadata_node = NULL;
+            info->next_exited = exited;
+            exited = info;
         }
-        PyGILState_STATE state = PyGILState_Ensure();
-        SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
-        snaptrace_releasethreadinfo(info);
-        PyMem_FREE(info);
-        SNAPTRACE_THREAD_PROTECT_END();
-        PyGILState_Release(state);
     }
+    return exited;
+}
+
+// This can run arbitrary code
+static void
+free_taken_threads(struct ThreadInfo* exited)
+{
+    while (exited) {
+        struct ThreadInfo* info = exited;
+        exited = info->next_exited;
+        snaptrace_releasethreadinfo(info);
+        PyMem_RawFree(info);
+    }
+}
+
+// Free the infos of the threads that have exited. Creating an info also does
+// it, so they don't pile up in a program that keeps starting threads.
+static void
+free_exited_threads(TracerObject* self)
+{
+    free_taken_threads(take_exited_threads(self));
 }
 
 // =============================================================================
@@ -585,7 +637,8 @@ stop_collecting(TracerObject* self)
         struct MetadataNode* node = self->metadata_head;
         while (node) {
             struct ThreadInfo* info = node->thread_info;
-            if (info && LOAD_COUNTER(info->writer_depth) > 0) {
+            // A thread killed in a writer never leaves it
+            if (info && !has_exited(info) && LOAD_COUNTER(info->writer_depth) > 0) {
                 busy = 1;
                 break;
             }
@@ -637,7 +690,8 @@ snaptrace_atfork_child(void)
         // drops both
         struct ThreadInfo* info = find_thread_info(curr_tracer);
         for (struct MetadataNode* node = curr_tracer->metadata_head; node; node = node->next) {
-            if (node->thread_info && node->thread_info != info) {
+            // clear() frees the infos of the threads that exited before
+            if (node->thread_info && node->thread_info != info && !has_exited(node->thread_info)) {
                 node->thread_info->metadata_node = NULL;
                 node->thread_info = NULL;
             }
@@ -1523,12 +1577,15 @@ cleanup:
 // snaptrace.Tracer methods
 // =============================================================================
 
-// stop_collecting() has stopped the writers. The mutex keeps an exiting
-// thread from freeing its thread info during the flush.
+// stop_collecting() has stopped the writers. The mutex keeps a new thread from
+// freeing the infos of the exited ones during the flush.
 static void
 tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
 {
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+
+    // The calls an exited thread never finished are dropped
+    struct ThreadInfo* exited = take_exited_threads(self);
 
     struct MetadataNode* meta_node = self->metadata_head;
     while(meta_node) {
@@ -1586,6 +1643,8 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
         Py_XDECREF(curr_task);
         Py_XDECREF(curr_task_frame);
     }
+
+    free_taken_threads(exited);
 
     SNAPTRACE_THREAD_PROTECT_END();
 }
@@ -1874,6 +1933,7 @@ tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
     // The threads without an info have exited, so their names are not
     // needed anymore
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    free_exited_threads(self);
     struct MetadataNode** link = &self->metadata_head;
     while (*link) {
         struct MetadataNode* node = *link;
@@ -2393,14 +2453,12 @@ Tracer_dealloc(TracerObject* self)
     Py_XDECREF(self->filter_files);
     PyMem_FREE(self->buffer);
 
-    // A thread that exits later must not reach this tracer through its info,
-    // so detach all of them before the MetadataNodes are freed. Only the
-    // current thread's info can be freed here: another thread may be exiting
-    // and already have handed its info to snaptrace_threaddestructor(), which
-    // frees it. The infos of threads that exit after the key is deleted leak,
-    // but they no longer own anything.
+    // Free what the infos own, before the MetadataNodes are freed. The infos
+    // of the threads that are still running leak, but they no longer own
+    // anything: such a thread can be exiting and about to mark its info.
     struct ThreadInfo* curr_info = find_thread_info(self);
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    free_exited_threads(self);
     for (struct MetadataNode* node = self->metadata_head; node; node = node->next) {
         if (node->thread_info) {
             snaptrace_releasethreadinfo(node->thread_info);
@@ -2408,7 +2466,7 @@ Tracer_dealloc(TracerObject* self)
     }
     if (curr_info) {
         snaptrace_releasethreadinfo(curr_info);
-        PyMem_FREE(curr_info);
+        PyMem_RawFree(curr_info);
     }
     SNAPTRACE_THREAD_PROTECT_END();
 #if _WIN32
