@@ -976,13 +976,13 @@ class TestThreadExitDuringFlush(CmdlineTmpl):
             assert cleared
             print("stopped")
             """)
-        # The debug hooks of the dev mode overwrite freed memory
-        self.template(
-            [sys.executable, "-X", "dev", "cmdline_test.py"],
-            script=script,
-            expected_output_file=None,
-            expected_stdout="stopped",
-        )
+        self.addCleanup(self.cleanup)
+        self.build_script(script)
+        # The debug hooks of the dev mode overwrite freed memory. template()
+        # can't pass it to "coverage run"
+        result = self.run_cmd([sys.executable, "-X", "dev", "cmdline_test.py"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"stopped", result.stdout)
 
 
 class TestStopWhileThreadsTracing(CmdlineTmpl):
