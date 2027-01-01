@@ -59,8 +59,9 @@ Options That Take Regexes
 
 ``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``, ``--log_exception``
 and ``--magic_comment`` apply to all the Python code that is loaded while tracing, including the libraries
-you import and the child processes that VizTracer traces. Imports are slower with these options,
-because the bytecode cache is not used.
+you import and the child processes that VizTracer traces, except for the ones that only the
+:ref:`startup hook <startup_hook>` traces. Imports are slower with these options, because the bytecode cache
+is not used.
 
 Log Variable
 ------------

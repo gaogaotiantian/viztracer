@@ -9,14 +9,12 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
 import unittest
 
 from viztracer import VizTracer
 from viztracer.patch import get_startup_config
 
 from .cmdline_tmpl import CmdlineTmpl
-from .util import cmd_with_coverage
 
 # The patches don't recognize the commands of os.system()
 PRELUDE = """
@@ -148,25 +146,17 @@ class TestStartup(CmdlineTmpl):
                 )
                 self.assertEqual(self.count(data, "child_func"), {})
 
-    def test_instrument_once(self):
-        # Source instrumentation of a module, by a patched and a hooked process.
-        # It doesn't work for the main script of a hooked process, which Python
-        # compiles without builtins.compile().
-        for code in (
-            "subprocess.run([sys.executable, '-c', 'import child'])",
-            "system('-c', 'import child')",
-        ):
-            with self.subTest(code=code):
-                data = self.trace(
-                    f"""
-                    import os, subprocess, sys
-                    os.chdir(os.path.dirname(child))
-                    {code}
-                    """,
-                    args=["--log_var", "child_var"],
-                )
-                self.assertTracedOnce(data)
-                self.assertEqual(list(self.count(data, "child_var").values()), [1])
+    def test_instrument(self):
+        # The hook doesn't support the options that change the source code
+        data = self.trace(
+            """
+            os.chdir(os.path.dirname(child))
+            system("-c", "import child")
+            """,
+            args=["--log_var", "child_var"],
+        )
+        self.assertTracedOnce(data)
+        self.assertEqual(self.count(data, "child_var"), {})
 
     def test_multiprocessing(self):
         methods = ["spawn"]
@@ -225,10 +215,9 @@ class TestStartup(CmdlineTmpl):
             hooked = subprocess.check_output(args)
             subprocess.Popen.__init__ = subprocess_init
             assert patched == hooked, (patched, hooked)
-            assert b"--log_var" in hooked, hooked
+            assert b"--min_duration" in hooked, hooked
             """,
-            args=["--log_func_with_objprint", "--trace_self", "--log_exception"]
-            + ["--min_duration", "1us", "--log_var", "a.*", "b"],
+            args=["--log_func_with_objprint", "--trace_self", "--min_duration", "1us"],
         )
         self.assertEqual(list(self.reports(data).values()), [1, 1, 1])
 
@@ -325,7 +314,7 @@ class TestStartup(CmdlineTmpl):
 
     def test_no_report_server(self):
         # The process is the same as without the variable
-        kwargs = {"report_endpoint": "127.0.0.1:1", "log_exception": True}
+        kwargs = {"report_endpoint": "127.0.0.1:1"}
         code = (
             "import builtins, os, sys; from viztracer import get_tracer;"
             "assert get_tracer() is None; assert not sys.dont_write_bytecode;"
@@ -371,85 +360,21 @@ class TestStartup(CmdlineTmpl):
         self.assertEqual(self.count(data, "child_func"), {})
         self.assertEqual(list(self.reports(data).values()), [1])
 
-    def run_waiting_child(self, tmpdir, template, *cmd):
-        # The child doesn't exit before the main process. PREPARE in the
-        # template starts it.
-        child = os.path.join(tmpdir, "child.py")
-        with open(child, "w") as f:
-            f.write(
-                "import sys\nprint('ready', flush=True)\nsys.stdin.read()\n" + CHILD
-            )
-        shell = ["cmd", "/c"] if sys.platform == "win32" else ["env"]
-        prepare = (
-            f"p = subprocess.Popen({[*shell, sys.executable, child]!r},"
-            " stdin=subprocess.PIPE, stdout=subprocess.PIPE); p.stdout.readline()"
-        )
-        main = os.path.join(tmpdir, "main.py")
-        with open(main, "w") as f:
-            f.write("import subprocess\n" + template.replace("PREPARE", prepare))
-        result = subprocess.run(
-            cmd_with_coverage([*cmd, main]),
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        return result
-
     def test_child_waits_for_main(self):
-        # The main process exits first, or both would wait forever
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_file = os.path.join(tmpdir, "result.json")
-            result = self.run_waiting_child(
-                tmpdir, "PREPARE\n", "viztracer", "--quiet", "-o", output_file
+        # Both would wait forever without the time limit. The child only exits
+        # when the main process closes the pipe.
+        data = self.trace(
+            """
+            p = subprocess.Popen(
+                [*(["cmd", "/c"] if sys.platform == "win32" else ["env"]),
+                 sys.executable, "-c", "print('ready', flush=True); input()"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             )
-            self.assertIn("still running", result.stdout)
-
-            # The report server still saves everything. Its temporary directory
-            # is the last thing it removes.
-            deadline = time.monotonic() + 60
-            while not os.path.exists(output_file) or any(
-                name.startswith(".viztracer_") for name in os.listdir(tmpdir)
-            ):
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.1)
-            with open(output_file) as f:
-                data = json.load(f)
-            self.assertTracedOnce(data)
-
-    def test_child_waits_for_save(self):
-        # The program goes on after save(), the report can't wait for its exit
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_file = os.path.join(tmpdir, "result.json")
-            template = textwrap.dedent(f"""
-                import json
-                from viztracer import VizTracer
-                with VizTracer(
-                    output_file={output_file!r}, ignore_multiprocess=False, verbose=0
-                ):
-                    PREPARE
-                with open({output_file!r}) as f:
-                    json.load(f)
-            """)
-            result = self.run_waiting_child(tmpdir, template, sys.executable)
-            self.assertIn("Stopped waiting for 1", result.stderr)
-
-    @unittest.skipIf(sys.platform == "win32", "Closing the pipe is different")
-    def test_child_waits_and_pipe_closed(self):
-        # The report server can't tell the main process to exit first
-        with tempfile.TemporaryDirectory() as tmpdir:
-            template = textwrap.dedent("""
-                import os
-                from viztracer import get_tracer
-                PREPARE
-                os.close(get_tracer().report_server_process.stdout.fileno())
-            """)
-            output_file = os.path.join(tmpdir, "result.json")
-            self.run_waiting_child(
-                tmpdir, template, "viztracer", "--quiet", "-o", output_file
-            )
-            with open(output_file) as f:
-                self.assertEqual(len(self.reports(json.load(f))), 1)
+            p.stdout.readline()
+            """,
+            expected_stderr=r"Stopped waiting for 1 child processes",
+        )
+        self.assertEqual(list(self.reports(data).values()), [1])
 
     def test_tracer_in_child(self):
         # The child creates a tracer with its own report. Ours has the events
@@ -488,22 +413,6 @@ class TestStartup(CmdlineTmpl):
             result = subprocess.run([sys.executable, "-c", code], stderr=subprocess.PIPE)
             assert b"Another VizTracer is already tracing" in result.stderr, result
         """)
-
-    def test_tracer_in_instrumented_child(self):
-        # The instrumented code still works after the child's own tracers are gone
-        self.trace(
-            """
-            import os
-            os.chdir(os.path.dirname(child))
-            with open("own.py", "w") as f:
-                f.write("import child; from viztracer import VizTracer\\n")
-                for _ in range(2):
-                    f.write("with VizTracer(output_file='own.json', verbose=0): pass\\n")
-                    f.write("child.child_func()\\n")
-            assert system("own.py") == 0
-            """,
-            args=["--log_var", "child_var"],
-        )
 
     @unittest.skipIf(sys.version_info < (3, 14), "Needs InterpreterPoolExecutor")
     def test_subinterpreter(self):

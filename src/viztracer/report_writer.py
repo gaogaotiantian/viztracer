@@ -36,7 +36,6 @@ class Trailer(TypedDict):
     plugin_metadata: NotRequired[dict[str, Any]]
     # Only from the process that started the report server
     output_file: NotRequired[str]
-    exiting: NotRequired[bool]
     # The process that sent it, only in a chunk that isn't the last one
     pid: NotRequired[int]
 

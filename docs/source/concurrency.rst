@@ -73,7 +73,8 @@ the child processes that start while it's tracing:
         with multiprocessing.Pool(4) as pool:
             pool.map(work, range(10))
 
-The child processes are traced with the same options as the main process.
+The child processes are traced with the same options as the main process, with an exception for the
+:ref:`startup hook <startup_hook>`.
 
 subprocess
 ----------
@@ -101,12 +102,10 @@ These processes are not traced:
 
 Use a `Report Server`_ or `generic multi process support`_ for them.
 
-In a process that only the hook traces, the options that change the source code, like ``--log_var``, work for the
-modules it imports but not for its main script.
+The options that change the source code, like ``--log_var``, don't work in the processes that the hook traces.
 
-Some of these processes only exit after the main process does. When only processes traced by the hook are left, the main
-process waits for them for 5 seconds. Then it exits, and the report is saved in the background when they have exited.
-If the report is saved while the program is still running, for example with ``tracer.save()``, they are left out of it instead.
+When the report is saved and only processes traced by the hook are still running, VizTracer waits for them for 5 seconds.
+Then it prints a warning and saves the report without them.
 
 multiprocessing and concurrent.futures
 --------------------------------------

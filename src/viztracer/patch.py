@@ -524,8 +524,13 @@ def get_startup_config(tracer: VizTracer) -> str | None:
     if tracer.report_endpoint is None:
         return None
     kwargs = {
-        **tracer.init_kwargs,
-        **tracer._early_options,
+        # The early options change the source code, which doesn't work for the
+        # main script of these processes. Leave them out to keep it simple.
+        **{
+            name: value
+            for name, value in tracer.init_kwargs.items()
+            if name not in tracer._early_options
+        },
         "verbose": 0,
         "log_func_with_objprint": tracer.log_func_with_objprint,
         "trace_self": tracer.trace_self,

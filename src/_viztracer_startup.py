@@ -107,7 +107,7 @@ def _trace(config: str, process_name: str | None) -> None:
     try:
         # Another program may parse the output of this one
         with contextlib.redirect_stdout(sys.stderr):
-            tracer = VizTracer(**kwargs, process_name=process_name, _early=True)
+            tracer = VizTracer(**kwargs, process_name=process_name)
     except (Exception, SystemExit):
         # For example, the working directory was deleted, or a plugin can't be
         # imported because the directory of the script isn't in sys.path yet.

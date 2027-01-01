@@ -965,10 +965,7 @@ def main() -> None:
             ):
                 sys.exit(1)
         if (
-            ui.tracer is not None
-            and ui.options.open
-            and not ui.tracer.save_detached
-            and os.getpid() == ui.parent_pid
+            ui.tracer is not None and ui.options.open and os.getpid() == ui.parent_pid
         ):  # pragma: no cover
             import subprocess
 
