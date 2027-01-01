@@ -3,7 +3,6 @@
 
 import ast
 import copy
-import importlib.util
 import re
 from typing import Any, Callable, Literal
 
@@ -310,82 +309,14 @@ class AstTransformer(ast.NodeTransformer):
         return "..."
 
 
-class SourceProcessor:
-    """
-    Pre-process comments like #!viztracer: log_instant("event")
-    """
-
-    def process(self, source: Any) -> Any:
-        # Only str and bytes are processed, e.g. an ast.AST is returned as is
-        if isinstance(source, bytes):
-            # Honor the coding cookie and BOM
-            source = importlib.util.decode_source(source)
-        elif not isinstance(source, str):
-            return source
-
-        new_lines = []
-
-        for line in source.splitlines():
-            for pattern, transform in self.re_patterns:
-                m = pattern.match(line)
-                if m:
-                    new_lines.append(transform(self, m))
-                    break
-            else:
-                new_lines.append(line)
-
-        return "\n".join(new_lines)
-
-    def line_transform(self, re_match: re.Match[str]) -> str:
-        return f"{re_match.group(1)}__viz_tracer__.{re_match.group(2)}"
-
-    def line_transform_condition(self, re_match: re.Match[str]) -> str:
-        return f"{re_match.group(1)}if {re_match.group(3)}: __viz_tracer__.{re_match.group(2)};"
-
-    def inline_transform(self, re_match: re.Match[str]) -> str:
-        stmt = re_match.group(1)
-        if "=" in stmt:
-            val_assigned = stmt[: stmt.index("=")].strip()
-            return f"{stmt}; __viz_tracer__.log_var('{val_assigned}', ({val_assigned}))"
-        return f"{stmt}; __viz_tracer__.log_instant('{stmt.strip()}')"
-
-    def inline_transform_condition(self, re_match: re.Match[str]) -> str:
-        stmt = re_match.group(1)
-        if "=" in stmt:
-            val_assigned = stmt[: stmt.index("=")].strip()
-            return f"{stmt}; __viz_tracer__.log_var('{val_assigned}', ({val_assigned}), cond={re_match.group(2)})"
-        return f"{stmt}; __viz_tracer__.log_instant('{stmt.strip()}', cond={re_match.group(2)});"
-
-    re_patterns = [
-        # !viztracer: log_var("var", var)
-        (re.compile(r"(\s*)#\s*!viztracer:\s*(log_.*?\(.*\))\s*$"), line_transform),
-        # a = 3  # !viztracer: log
-        (re.compile(r"(.*\S.*)#\s*!viztracer:\s*log\s*$"), inline_transform),
-        # !viztracer: log_var("var", var) if var > 3
-        (
-            re.compile(r"(\s*)#\s*!viztracer:\s*(log_.*?\(.*\))\s*if\s+(.*?)\s*$"),
-            line_transform_condition,
-        ),
-        # a = 3  # !viztracer: log if a != 3
-        (
-            re.compile(r"(.*\S.*)#\s*!viztracer:\s*log\s*if\s+(.*?)\s*$"),
-            inline_transform_condition,
-        ),
-    ]
-
-
 class CodeMonkey:
     def __init__(self, file_name: str) -> None:
         self.file_name: str = file_name
         self._compile: Callable[..., Any] = compile
-        self.source_processor: SourceProcessor | None = None
         self.ast_transformers: list[AstTransformer] = []
 
     def add_instrument(self, inst_type: InstType, inst_args: InstArgs) -> None:
         self.ast_transformers.append(AstTransformer(inst_type, inst_args))
-
-    def add_source_processor(self) -> None:
-        self.source_processor = SourceProcessor()
 
     def compile(
         self,
@@ -398,33 +329,20 @@ class CodeMonkey:
         **kwargs: Any,
     ) -> Any:
         # Replaces builtins.compile(), returns a code object or an ast.AST
-        if self.source_processor is not None:
-            source = self.source_processor.process(source)
-        if self.ast_transformers:
-            tree = self._compile(
-                source,
-                filename,
-                mode,
-                flags | ast.PyCF_ONLY_AST,
-                dont_inherit,
-                optimize,
-                **kwargs,
-            )
-            for trans in self.ast_transformers:
-                trans.visit(tree)
-                ast.fix_missing_locations(tree)
-            return self._compile(
-                tree,
-                filename,
-                mode,
-                flags,
-                dont_inherit,
-                optimize,
-                **kwargs,
-            )
-
-        return self._compile(
+        tree = self._compile(
             source,
+            filename,
+            mode,
+            flags | ast.PyCF_ONLY_AST,
+            dont_inherit,
+            optimize,
+            **kwargs,
+        )
+        for trans in self.ast_transformers:
+            trans.visit(tree)
+            ast.fix_missing_locations(tree)
+        return self._compile(
+            tree,
             filename,
             mode,
             flags,
