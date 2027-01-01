@@ -49,9 +49,14 @@ class FakeServer:
 
     @staticmethod
     def read_chunks(conn):
-        # Read until EOF. Returns the (events, trailer) of the chunks
-        with conn.makefile("rb") as f:
-            parts = f.read().split(b"\0")
+        # Read until EOF and reply to sync(). Returns the (events, trailer) of
+        # the chunks
+        received = []
+        while data := conn.recv(1 << 20):
+            received.append(data.replace(b"\x01", b""))
+            if count := data.count(b"\x01"):
+                conn.sendall(b"\n" * count)
+        parts = b"".join(received).split(b"\0")
         if parts[-1] == b"":
             parts.pop()
         assert len(parts) % 2 == 0, "incomplete chunk"
@@ -448,6 +453,157 @@ class TestFlush(CmdlineTmpl):
                         [n for n in recorded if n != "viztracer flush"], [name]
                     )
                 first.close()
+
+    def test_sync(self):
+        with self.tracer(log_sparse=True) as (tracer, server):
+            tracer.add_instant("large", "x" * (3 << 20))
+            received = []
+
+            def read():
+                # Reply when everything has arrived
+                while not received or not received[-1].endswith(b"\x01"):
+                    received.append(server.conn.recv(1 << 20))
+                received.append(b"replied")
+                server.conn.sendall(b"\n")
+
+            reader = threading.Thread(target=read)
+            reader.start()
+            tracer.flush()
+            self.assertTrue(tracer.sync())
+            self.assertEqual(received.pop(), b"replied")
+            reader.join()
+            data = b"".join(received)
+            self.assertTrue(data.endswith(b"\0\x01"))
+            self.assertEqual(data.count(b"\0"), 2)
+
+            # It doesn't send the new events
+            tracer.stop()
+            tracer.save()
+            self.assertFalse(tracer.sync())
+            chunks = server.read_chunks(server.conn)
+        self.assertEqual([names(e) for e, _ in chunks], [["viztracer flush"]])
+
+    def test_sync_errors(self):
+        tracer = VizTracer(verbose=0)
+        with self.assertRaises(RuntimeError):
+            tracer.sync()
+        with self.tracer(log_sparse=True) as (tracer, server):
+            for timeout in (-1, float("nan")):
+                with self.assertRaises(ValueError):
+                    tracer.sync(timeout)
+            # Another thread uses the connection
+            thread = threading.Thread(target=tracer.sync, args=(1,))
+            thread.start()
+            while not tracer._flushing:
+                time.sleep(0.01)
+            self.assertFalse(tracer.sync(0.01))
+            thread.join()
+            self.assertTrue(tracer._started)
+            # The server dies
+            server.conn.recv(100)
+            server.conn.close()
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertFalse(tracer.sync())
+            self.assertIn("Running without tracing", stderr.getvalue())
+            self.assertFalse(tracer._started)
+
+    def test_sync_timeout(self):
+        with self.tracer(log_sparse=True) as (tracer, server):
+            tracer.add_instant("first")
+            tracer.flush()
+            self.assertFalse(tracer.sync(0))
+            self.assertFalse(tracer.sync(0.1))
+            self.assertTrue(tracer._started)
+            # The late replies are not the one for this sync()
+            data = b""
+            while data.count(b"\x01") < 2:
+                data += server.conn.recv(1 << 20)
+            server.conn.sendall(b"\n\n")
+            self.assertFalse(tracer.sync(0.1))
+            self.assertEqual(len(tracer._sync_replies), 2)
+            tracer.stop()
+            # save() waits for the reply, closing the connection without reading
+            # it can lose data
+            chunks = []
+            reader = threading.Thread(
+                target=lambda: chunks.extend(server.read_chunks(server.conn))
+            )
+            reader.start()
+            replies = tracer._sync_replies
+            tracer.save()
+            reader.join()
+            self.assertEqual(len(replies), 3)
+        self.assertEqual(names(chunks[-1][0]), ["viztracer flush"])
+
+    def test_interrupted_sync(self):
+        for where, action in itertools.product(
+            ("acquire", "send", "recv"), ("raise", "flush", "sync", "save", "restart")
+        ):
+            with (
+                self.subTest(where=where, action=action),
+                self.tracer(log_sparse=True) as (tracer, server),
+            ):
+                chunks = []
+                readers = []
+
+                def read():
+                    conn = server.conn
+                    reader = threading.Thread(
+                        target=lambda: chunks.extend(server.read_chunks(conn))
+                    )
+                    reader.start()
+                    readers.append(reader)
+
+                def handler():
+                    if action == "raise":
+                        raise KeyboardInterrupt
+                    elif action == "flush":
+                        tracer.add_instant("in handler")
+                        tracer.flush()
+                    elif action == "sync":
+                        self.assertTrue(tracer.sync())
+                    else:
+                        tracer.stop()
+                        tracer.save()
+                        if action == "restart":
+                            thread = threading.Thread(target=server.accept)
+                            thread.start()
+                            tracer.start()
+                            thread.join()
+                            read()
+
+                read()
+                first = server.conn
+                tracer.add_instant("event")
+                tracer.flush()
+                start = time.monotonic()
+                with self.interrupt(where, handler):
+                    if action == "raise":
+                        with self.assertRaises(KeyboardInterrupt):
+                            tracer.sync()
+                    else:
+                        synced = tracer.sync()
+                        if action in ("flush", "sync"):
+                            self.assertTrue(synced)
+                        elif action == "save":
+                            self.assertFalse(synced)
+                self.assertLess(time.monotonic() - start, 10)
+                self.assertFalse(tracer._flush_lock._is_owned())
+                self.assertFalse(tracer._flushing)
+                if action != "save":
+                    self.assertTrue(tracer._started)
+                    self.assertTrue(tracer.sync())
+                    tracer.stop()
+                    tracer.save()
+                for reader in readers:
+                    reader.join()
+                first.close()
+                recorded = [n for events, _ in chunks for n in names(events)]
+                expected = ["event"] + ["in handler"] * (action == "flush")
+                self.assertEqual(
+                    [n for n in recorded if n != "viztracer flush"], expected
+                )
 
     def test_start_after_lost_stream(self):
         with (
@@ -875,6 +1031,8 @@ class TestStreamingProcesses(CmdlineTmpl):
             get_tracer().flush()
             after()
             if how == "_exit":
+                # Windows drops what the server has not read when we die
+                assert get_tracer().sync()
                 os._exit(0)
             elif how == "kill":
                 os.kill(os.getpid(), signal.SIGKILL)

@@ -206,6 +206,26 @@ VizTracer
 
         :py:meth:`fork_save` doesn't have the events that were sent.
 
+        On Windows, the events can still be lost if the process dies before the report server reads them, see
+        :py:meth:`sync`.
+
+    .. py:method:: sync(timeout=30)
+
+        Wait until the report server has read everything that :py:meth:`flush` sent, for at most ``timeout`` seconds.
+        Returns ``True`` if it has. Returns ``False`` if it took too long or the tracer is not connected to the report
+        server. The process continues with tracing after a timeout.
+
+        Call it after :py:meth:`flush` when the process is about to be killed or to call ``os._exit()``:
+
+        .. code-block:: python
+
+            tracer.flush()
+            tracer.sync()
+            os._exit(0)
+
+        It doesn't send new events. The report server handles one process at a time, so this can take a while when
+        many processes send their trace. Raises ``RuntimeError`` if ``stream_interval`` is ``0``.
+
     .. py:method:: enable_thread_tracing()
 
         Trace the current thread. Only needed on Python 3.11 for a thread that is not started by ``threading``

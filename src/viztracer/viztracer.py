@@ -47,7 +47,7 @@ from .patch import (
     uninstall_all_hooks,
     unpatch_multiprocessing_pool,
 )
-from .report_server import ReportServer
+from .report_server import SYNC_MARKER, ReportServer
 from .report_writer import EventWriter, Functions, ReportWriter, Trailer
 from .util import (
     check_report_name,
@@ -532,6 +532,9 @@ class VizTracer(Tracer):
         self._chunk: tuple[memoryview, list[int]] | None = None
         # The functions in the previous chunks
         self._sent_functions: Functions = {}
+        # The sizes of the SYNC_MARKERs we sent, and the server's replies to them
+        self._sent_syncs: list[int] = []
+        self._sync_replies: list[bytes] = []
 
     def clean_report_server_process(self) -> None:
         if self.report_server_process is None:
@@ -856,50 +859,71 @@ class VizTracer(Tracer):
 
         A signal handler can run in the middle of this and
           * raise. The next flush() or save() sends what is left.
-          * flush() or save(), then exit or return here. It sends what is left on
-            a new socket object and closes ours, so our next send() fails instead
-            of repeating data. See _send_chunks().
+          * flush(), sync() or save(), then exit or return here. It sends what is
+            left on a new socket object and closes ours, so our next send() fails
+            instead of repeating data. See _send_chunks().
         Handlers only run after calls, at the start of functions and in loops, so
         the assignments that belong together have no call in between.
         """
         if self.stream_interval <= 0:
             raise RuntimeError("flush() only works with stream_interval above 0")
+        self._use_connection(self._flush, FLUSH_TIMEOUT)
+
+    def sync(self, timeout: float = FLUSH_TIMEOUT) -> bool:
+        """
+        Wait until the report server has read everything that flush() sent.
+        Returns False if it didn't in timeout seconds or we are not connected.
+
+        A process can lose what it sent when it dies before the server reads it,
+        which happens on Windows.
+        """
+        if self.stream_interval <= 0:
+            raise RuntimeError("sync() only works with stream_interval above 0")
+        if not timeout >= 0:
+            raise ValueError("timeout has to be a number of seconds")
+        deadline = time.monotonic() + timeout
+        return self._use_connection(lambda: self._sync(deadline), timeout)
+
+    def _use_connection(self, func: Callable[[], bool], timeout: float) -> bool:
+        # Call func, which uses the connection to the report server. Returns
+        # False if it can't. timeout is for the other threads that use it
         lock = self._get_flush_lock()
         acquired: list[bool] = []
         try:
             # If another thread is flushing, wait until its chunk is sent: the
             # caller may be about to kill the process. If a handler raises, we
             # still know whether we have the lock
-            acquired.extend(map(lock.acquire, (True,), (FLUSH_TIMEOUT,)))
-            if True in acquired:
-                self._flush()
+            acquired.extend(map(lock.acquire, (True,), (timeout,)))
+            if (
+                True not in acquired
+                or self._saving
+                or self.report_socket is None
+                or self._connection_pid != os.getpid()
+            ):
+                # Another thread has it, a handler called us in save(), not
+                # tracing or not our connection
+                return False
+            interrupted = self._flushing
+            self._flushing = True
+            try:
+                if interrupted:
+                    self._replace_socket()
+                return func()
+            except OSError as exc:
+                self._lose_stream(exc)
+                return False
+            finally:
+                self._flushing = interrupted
         finally:
             if True in acquired:
                 lock.release()
 
-    def _flush(self) -> None:
-        if (
-            self._saving
-            or self.report_socket is None
-            or self._connection_pid != os.getpid()
-        ):
-            # A handler called it in save(), not tracing or not our connection
-            return
-        interrupted = self._flushing
-        self._flushing = True
-        try:
-            if interrupted:
-                self._replace_socket()
-            start = self.getts()
-            self._take_events()
-            taken = self.getts()
-            total_events = self._send_chunks(FLUSH_TIMEOUT)
-            end = self.getts()
-        except OSError as exc:
-            self._lose_stream(exc)
-            return
-        finally:
-            self._flushing = interrupted
+    def _flush(self) -> bool:
+        start = self.getts()
+        self._take_events()
+        taken = self.getts()
+        total_events = self._send_chunks(FLUSH_TIMEOUT)
+        end = self.getts()
         if total_events:
             self.add_raw(
                 {
@@ -915,6 +939,41 @@ class VizTracer(Tracer):
                     },
                 }
             )
+        return True
+
+    def _sync(self, deadline: float) -> bool:
+        try:
+            # What an interrupted flush() left
+            self._send_chunks(max(deadline - time.monotonic(), 0))
+            return self._wait_for_server(deadline)
+        except (TimeoutError, BlockingIOError):
+            # The server is busy. The reply can still come, see _send_report()
+            return False
+
+    def _wait_for_server(self, deadline: float, send: bool = True) -> bool:
+        # Send a SYNC_MARKER and wait for the replies to all we sent. They come in
+        # order, so then the server has read what is before the last marker.
+        # Without send, only wait for the replies
+        sent, replies = self._sent_syncs, self._sync_replies
+        while (sock := self.report_socket) is not None and self._sent_syncs is sent:
+            try:
+                sock.settimeout(max(deadline - time.monotonic(), 0))
+                if send:
+                    # In one call, like in _send_chunks()
+                    sent.extend(map(sock.send, (SYNC_MARKER,)))
+                    send = False
+                elif len(replies) >= len(sent):
+                    return True
+                else:
+                    replies.extend(map(sock.recv, (1,)))
+                    if b"" in replies:
+                        raise ConnectionResetError("the report server closed it")
+            except OSError:
+                if self.report_socket is sock:
+                    raise
+                # A handler closed it, continue with the current state
+        # A handler saved the trace
+        return False
 
     def _get_flush_lock(self) -> threading.RLock:
         if self._flush_lock_pid != os.getpid():
@@ -1171,6 +1230,11 @@ class VizTracer(Tracer):
         # Send the last chunk, which has no pid and no NUL at the end
         if self.stream_interval > 0 and self._connection_pid == os.getpid():
             self._send_chunks(None)
+            if len(self._sync_replies) < len(self._sent_syncs):
+                # A sync() timed out. If we close the connection with an unread
+                # reply, the server can lose the data it has not read
+                with contextlib.suppress(OSError):
+                    self._wait_for_server(time.monotonic() + FLUSH_TIMEOUT, send=False)
             if self.report_socket is not None:
                 # An interrupted flush() may have left its timeout
                 self.report_socket.settimeout(None)

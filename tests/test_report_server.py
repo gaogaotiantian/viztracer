@@ -639,6 +639,25 @@ class TestReportServerChunks(CmdlineTmpl):
         self.assertChunks(report, ["a"])
         self.assertNotIn("viztracer_truncated_pids", report["metadata"])
 
+    def test_sync(self):
+        # The server replies to the markers and removes them, also in a chunk
+        with self.server() as (endpoint, _, finish):
+            with self.connect(endpoint) as sock:
+                sock.sendall(b"\x01")
+                self.assertEqual(sock.recv(1), b"\n")
+                data = self.chunk("a", pid=1)
+                for offset in (5, data.index(b"\0"), data.index(b"\0") + 5):
+                    with self.subTest(offset=offset):
+                        sock.sendall(data[:offset] + b"\x01")
+                        self.assertEqual(sock.recv(1), b"\n")
+                        sock.sendall(b"\x01" + data[offset:] + b"\x01")
+                        with sock.makefile("rb") as f:
+                            self.assertEqual(f.read(2), b"\n\n")
+                sock.sendall(self.chunk("b", last=True))
+            report, _, _ = finish()
+        self.assertChunks(report, ["a", "a", "a", "b"])
+        self.assertNotIn("viztracer_truncated_pids", report["metadata"])
+
     def test_killed_process(self):
         partial = self.chunk("partial", pid=42)
         nul_offset = partial.index(b"\0")

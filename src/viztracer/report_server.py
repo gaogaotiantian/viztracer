@@ -17,6 +17,10 @@ from typing import Any, BinaryIO, NamedTuple, TextIO, cast
 from .report_writer import ReportWriter, Trailer
 from .util import print_report_messages, safe_print, same_line_print
 
+# A tracer sends this to ask whether we have read everything before it. We reply
+# with a newline, see VizTracer.sync()
+SYNC_MARKER = b"\x01"
+
 
 class Chunk(NamedTuple):
     """A chunk in a spool, see ReportServer._read_chunks()"""
@@ -283,26 +287,17 @@ class ReportServer:
                             # A dropped connection has no complete report.
                             data = b""
                         if data:
-                            if state["file"] is None:
-                                if self._spool_dir is None:
-                                    directory = os.path.dirname(
-                                        os.path.abspath(self.output_file)
-                                    )
-                                    os.makedirs(directory, exist_ok=True)
-                                    self._spool_dir = tempfile.mkdtemp(
-                                        prefix=".viztracer_", dir=directory
-                                    )
-                                fd, state["path"] = tempfile.mkstemp(
-                                    dir=self._spool_dir
-                                )
-                                state["file"] = os.fdopen(fd, "w+b")
-                            spool = state["file"]
-                            position = spool.tell()
-                            offset = data.find(b"\0")
-                            while offset >= 0:
-                                state["nul_offsets"].append(position + offset)
-                                offset = data.find(b"\0", offset + 1)
-                            spool.write(data)
+                            # JSON escapes control characters, so it's not in
+                            # the trace. It can come in the middle of a chunk
+                            sync_count = data.count(SYNC_MARKER)
+                            if sync_count:
+                                data = data.replace(SYNC_MARKER, b"")
+                            if data:
+                                self._write_spool(state, data)
+                            if sync_count:
+                                # The process may be dead already
+                                with contextlib.suppress(OSError):
+                                    conn.send(b"\n" * sync_count)
                             continue
                         self._finish_connection(state)
                         sel.unregister(conn)
@@ -320,6 +315,23 @@ class ReportServer:
             if self.verbose > 0 or unfinished_children:
                 same_line_print("")
             sel.close()
+
+    def _write_spool(self, state: dict[str, Any], data: bytes) -> None:
+        # state is the data of a connection, see collect()
+        if state["file"] is None:
+            if self._spool_dir is None:
+                directory = os.path.dirname(os.path.abspath(self.output_file))
+                os.makedirs(directory, exist_ok=True)
+                self._spool_dir = tempfile.mkdtemp(prefix=".viztracer_", dir=directory)
+            fd, state["path"] = tempfile.mkstemp(dir=self._spool_dir)
+            state["file"] = os.fdopen(fd, "w+b")
+        spool = state["file"]
+        position = spool.tell()
+        offset = data.find(b"\0")
+        while offset >= 0:
+            state["nul_offsets"].append(position + offset)
+            offset = data.find(b"\0", offset + 1)
+        spool.write(data)
 
     @staticmethod
     def _read_trailer(spool: BinaryIO, start: int, end: int | None) -> Trailer | None:
