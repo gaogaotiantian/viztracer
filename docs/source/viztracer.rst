@@ -125,8 +125,8 @@ VizTracer
     The arguments are also attributes of the same name. Except ``tracer_entries``, you can change them
     while the tracer is stopped. Changing what to record while tracing raises ``RuntimeError``.
 
-    ``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``, ``--log_exception``,
-    ``--magic_comment`` and ``--log_exit`` only exist on the command line.
+    ``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``, ``--log_exception``
+    and ``--log_exit`` only exist on the command line.
 
     **Control**
 
@@ -354,6 +354,7 @@ A tracer can be used from any thread. A few things to know:
   and :py:meth:`~VizTracer.clear`, raise ``RuntimeError`` if another thread is in one of them.
 * The code that the tracer runs to log values, like a ``__repr__`` with ``log_func_args`` or your ``log_func_repr``,
   must not use the tracer or wait for other threads. There, the control methods raise ``RuntimeError`` and
-  the methods that log events do nothing.
+  the methods that log events do nothing. The same goes for a ``__del__`` that runs because the tracer releases an
+  object that you logged.
 * Don't change an object that you gave to a method that logs events, like ``args``, before the trace is saved.
 * With ``log_only``, a thread only records the calls in the ``@log_only`` functions that it called itself.

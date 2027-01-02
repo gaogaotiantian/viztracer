@@ -127,8 +127,6 @@ Most options are also arguments of :py:class:`VizTracer` with the same name.
       - Log every assignment in the matching functions.
     * - ``--log_audit [<regex>...]``
       - Log the matching audit events, or all of them without a regex.
-    * - ``--magic_comment``
-      - Log from ``# !viztracer:`` comments. See :doc:`custom_event_intro`.
     * - ``--log_torch``
       - Log PyTorch native calls and GPU events.
     * - ``--plugins <plugin>...``

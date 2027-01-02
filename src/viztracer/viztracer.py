@@ -135,7 +135,6 @@ class VizTracer(Tracer):
         log_func_exec: list[str] | None = None,
         log_func_entry: list[str] | None = None,
         log_exception: bool = False,
-        magic_comment: bool = False,
         log_exit: bool = False,
         ignore_multiprocess: bool = True,
         pid_suffix: bool = False,
@@ -163,7 +162,6 @@ class VizTracer(Tracer):
             "log_func_exec": log_func_exec,
             "log_func_entry": log_func_entry,
             "log_exception": log_exception,
-            "magic_comment": magic_comment,
             # Only the viztracer command runs the exit functions under the tracer
             "log_exit": log_exit,
         }
@@ -290,8 +288,6 @@ class VizTracer(Tracer):
     def _instrument_compile(self) -> None:
         options = self._early_options
         monkey = CodeMonkey("")
-        if options["magic_comment"]:
-            monkey.add_source_processor()
         inst_types: tuple[tuple[InstType, str], ...] = (
             ("log_var", "varnames"),
             ("log_number", "varnames"),
@@ -304,7 +300,7 @@ class VizTracer(Tracer):
                 monkey.add_instrument(inst_type, {names_key: names})
         if options["log_exception"]:
             monkey.add_instrument("log_exception", {})
-        if monkey.source_processor is None and not monkey.ast_transformers:
+        if not monkey.ast_transformers:
             return
 
         # Instrument every module compiled from now on, the program and the
@@ -748,6 +744,10 @@ class VizTracer(Tracer):
     @_control
     def clear(self) -> None:
         super().clear()
+
+    @_control
+    def reset_stack(self) -> None:
+        super().reset_stack()
 
     @_control
     def dump(

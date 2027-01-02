@@ -51,6 +51,48 @@ PyMutex snaptrace_mutex = {0};
 static uintptr_t control_owner = 0;
 static int control_depth = 0;
 
+// The thread between begin_release() and end_release(), 0 if there is none
+static uintptr_t releasing_thread = 0;
+
+static inline uintptr_t
+get_releasing_thread(void)
+{
+#ifdef Py_GIL_DISABLED
+    return _Py_atomic_load_uintptr(&releasing_thread);
+#else
+    return releasing_thread;
+#endif
+}
+
+static inline void
+set_releasing_thread(uintptr_t ident)
+{
+#ifdef Py_GIL_DISABLED
+    _Py_atomic_store_uintptr(&releasing_thread, ident);
+#else
+    releasing_thread = ident;
+#endif
+}
+
+// Releasing an object can run any code, like its __del__(). The methods that
+// control the tracer release the objects in its buffer and stacks between these
+// two calls. Until then nothing can control the tracer, see check_control(), or
+// free the info of a thread that exits, so that code can't change what they
+// work on. The writers have writer_enter() for the same.
+// Only the thread that controls the tracer uses them, and they don't nest, as the
+// methods that do call check_control() first.
+void
+begin_release(void)
+{
+    set_releasing_thread((uintptr_t)PyThread_get_thread_ident());
+}
+
+void
+end_release(void)
+{
+    set_releasing_thread(0);
+}
+
 // =============================================================================
 // Utility function
 // =============================================================================
@@ -428,8 +470,10 @@ snaptrace_createthreadinfo(TracerObject* self) {
     PyGILState_STATE state = PyGILState_Ensure();
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
 
-    // Take them before looking for the tid, it can be the one of an exited thread
-    struct ThreadInfo* exited = take_exited_threads(self);
+    // Take them before looking for the tid, it can be the one of an exited
+    // thread. stop() can be reading their stacks during a release, so they stay
+    // then. If this thread reuses the tid of one, that one leaks
+    struct ThreadInfo* exited = get_releasing_thread() ? NULL : take_exited_threads(self);
 
     // On Python >= 3.12, the first traced event of a new thread is
     // Thread._bootstrap, which runs before threading registers the thread in
@@ -727,9 +771,14 @@ exit_writer(struct ThreadInfo* info)
 static int
 check_control(TracerObject* self)
 {
-    if (in_tracer_code(self)) {
+    uintptr_t releasing = get_releasing_thread();
+    if (in_tracer_code(self) || releasing == (uintptr_t)PyThread_get_thread_ident()) {
         PyErr_SetString(PyExc_RuntimeError,
-            "VizTracer can't be controlled from code run by the tracer, like a __repr__");
+            "VizTracer can't be controlled from code run by the tracer, like a __repr__ or a __del__");
+        return -1;
+    }
+    if (releasing) {
+        PyErr_SetString(PyExc_RuntimeError, "VizTracer is being controlled by another thread");
         return -1;
     }
     return 0;
@@ -792,6 +841,9 @@ snaptrace_atfork_child(void)
 #ifdef Py_GIL_DISABLED
     snaptrace_mutex = (PyMutex){0};
 #endif
+    // The releasing thread is gone, or a multiprocessing child forked in a
+    // __del__() and never returns to it
+    set_releasing_thread(0);
     // The forking thread keeps controlling the tracer, like in fork_save()
     if (control_owner != (uintptr_t)PyThread_get_thread_ident()) {
         control_owner = 0;
@@ -1697,11 +1749,12 @@ cleanup:
 // snaptrace.Tracer methods
 // =============================================================================
 
-// stop_collecting() has stopped the writers. The mutex keeps a new thread from
-// freeing the infos of the exited ones during the flush.
+// stop_collecting() has stopped the writers, and the release keeps the infos of
+// the threads that exit during the flush.
 static void
 tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
 {
+    begin_release();
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
 
     // The calls an exited thread never finished are dropped
@@ -1769,6 +1822,7 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
     free_taken_threads(exited);
 
     SNAPTRACE_THREAD_PROTECT_END();
+    end_release();
 }
 
 // Make self the active tracer, stop() makes it inactive again. Only one
@@ -1808,6 +1862,9 @@ tracer_claim(TracerObject* self, PyObject* Py_UNUSED(unused))
 static PyObject*
 tracer_start(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
+    if (check_control(self) < 0) {
+        return NULL;
+    }
     // The lists of include_files and exclude_files can change in place, so
     // the callbacks use a copy that can't change while collecting
     if (!is_collecting(self) &&
@@ -1818,7 +1875,9 @@ tracer_start(TracerObject* self, PyObject* Py_UNUSED(unused))
         if (!filter_files) {
             return NULL;
         }
+        begin_release();
         Py_XSETREF(self->filter_files, filter_files);
+        end_release();
     }
     if (claim_tracer(self) < 0) {
         return NULL;
@@ -2050,6 +2109,7 @@ tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
     if (check_stopped(self) < 0) {
         return NULL;
     }
+    begin_release();
     clear_buffer(self);
 
     // The threads without an info have exited, so their names are not
@@ -2068,6 +2128,7 @@ tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
         }
     }
     SNAPTRACE_THREAD_PROTECT_END();
+    end_release();
     Py_RETURN_NONE;
 }
 
@@ -2233,8 +2294,10 @@ tracer_resetstack(TracerObject* self, PyObject* Py_UNUSED(unused))
     info->log_only_depth = 0;
 
     struct FunctionNode* stack_top = info->stack_top;
+    begin_release();
     clear_stack(&stack_top);
     info->stack_top = stack_top;
+    end_release();
 
     Py_RETURN_NONE;
 }

@@ -391,6 +391,7 @@ typedef struct {
     PyObject* code_dict;  // code objects already in functions
     PyObject* task_dict;  // asyncio task -> name, NULL unless LOG_ASYNC
     unsigned long metadata_count;  // process and thread name events written
+    int in_writer;  // the caller is in enter_writer(), not controlling the tracer
     // Direct-mapped cache of the code objects already in functions, so the
     // hot path is a pointer compare instead of a dict lookup
     PyCodeObject* code_cache[1024];
@@ -672,6 +673,24 @@ write_meta(Writer* w, unsigned long pid, unsigned long tid, const char* kind, Py
     W_LIT(w, "\"}}");
 }
 
+// Like begin_release() and end_release(). A writer doesn't need them, and can't
+// use them as another thread can control the tracer
+static inline void
+dump_begin_release(Dump* d)
+{
+    if (!d->in_writer) {
+        begin_release();
+    }
+}
+
+static inline void
+dump_end_release(Dump* d)
+{
+    if (!d->in_writer) {
+        end_release();
+    }
+}
+
 // Start a dump to a binary writable object. Return -1 on error
 static int
 dump_begin(Dump* d, TracerObject* self, PyObject* file, long pid, PyObject* process_name)
@@ -740,8 +759,12 @@ write_events(Dump* d, struct EventNode* buffer, long buffer_size, long head_idx,
         if (!d->w.failed) {
             write_event(d, curr);
         }
+        // Writing is not in the release, as a SIGTERM handler can run in it and
+        // has to save the trace
         if (consume) {
+            dump_begin_release(d);
             clear_node(curr);
+            dump_end_release(d);
         }
         curr = curr + 1;
         if (curr == buffer + buffer_size) {
@@ -773,8 +796,11 @@ dump_end(Dump* d, int overflowed, unsigned long counter)
 {
     PyObject* result = NULL;
 
+    // These can have the last references to the tasks and the code
+    dump_begin_release(d);
     Py_XDECREF(d->task_dict);
     Py_XDECREF(d->code_dict);
+    dump_end_release(d);
     Py_XDECREF(d->w.write);
     if (!d->w.failed) {
         result = Py_BuildValue("{s:O,s:k,s:k,s:O}",
@@ -878,6 +904,7 @@ tracer_dump_and_swap(TracerObject* self, PyObject* args)
     if (!entered) {
         Py_RETURN_NONE;
     }
+    d.in_writer = 1;
     if (dump_begin(&d, self, file, pid, process_name) < 0) {
         exit_writer(info);
         return NULL;

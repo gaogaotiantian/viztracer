@@ -4,6 +4,7 @@
 
 import asyncio
 import gc
+import io
 import json
 import multiprocessing
 import os
@@ -19,6 +20,7 @@ import weakref
 
 import viztracer
 from viztracer import VizTracer, ignore_function
+from viztracer.snaptrace import Tracer
 
 from .base_tmpl import BaseTmpl
 from .cmdline_tmpl import CmdlineTmpl
@@ -1266,6 +1268,235 @@ class TestControlFromRepr(CmdlineTmpl):
                 r"Control\(\) 1\r?\n$"
             ),
         )
+
+
+class TestControlFromFinalizer(CmdlineTmpl):
+    # The tracer releases objects while it walks its buffer and stacks. Their
+    # finalizers used to be able to stop or clear it there, or to let a thread
+    # exit whose stack stop() was reading, and crash it. Like a repr, a
+    # finalizer can't control the tracer there.
+    def test_control_from_finalizer(self):
+        script = textwrap.dedent("""
+            import sys
+            import threading
+            import time
+
+            from viztracer import VizTracer
+
+            action = sys.argv[1]
+            ready = threading.Event()
+            leave = threading.Event()
+            armed = False
+            allowed = []
+            refused = []
+
+            # save() has to write it as JSON
+            class Arg(str):
+                def __del__(self):
+                    global armed
+                    if not armed:
+                        return
+                    armed = False
+                    for name in ("stop", "start", "parse", "clear", "reset_stack"):
+                        try:
+                            getattr(tracer, name)()
+                            allowed.append(name)
+                        except RuntimeError as e:
+                            assert "code run by the tracer" in str(e), e
+                            refused.append(name)
+                    tracer.add_instant("ignored")
+                    leave.set()
+                    thread.join()
+                    # join() can return a bit before the native thread exits
+                    time.sleep(0.2)
+                    # New threads usually free what the exited one left
+                    for target in (reset_stack, set_counter):
+                        other = threading.Thread(target=target)
+                        other.start()
+                        other.join()
+
+            def reset_stack():
+                try:
+                    tracer.reset_stack()
+                except RuntimeError:
+                    pass
+
+            def set_counter():
+                tracer.setignorestackcounter(0)
+
+            def deep(n):
+                if n:
+                    return deep(n - 1)
+                ready.set()
+                leave.wait()
+
+            tracer = VizTracer(tracer_entries=8, verbose=0)
+            tracer.start()
+            thread = threading.Thread(target=deep, args=(20,))
+            thread.start()
+            ready.wait()
+            if action == "stack":
+                # This thread's stop() drops its own calls
+                def unfinished():
+                    global armed
+                    tracer.add_func_args("arg", Arg())
+                    armed = True
+                    tracer.stop()
+                unfinished()
+            else:
+                if action in ("save", "clear"):
+                    leave.set()
+                    thread.join()
+                # Fill the buffer
+                for _ in range(30):
+                    tracer.add_instant("event", args={"arg": Arg()})
+                if action == "add":
+                    # Drops the oldest events for the new ones
+                    armed = True
+                    for _ in range(30):
+                        tracer.add_instant("event")
+                    tracer.stop()
+                elif action == "stop":
+                    # Drops the oldest events for the unfinished calls
+                    armed = True
+                    tracer.stop()
+                else:
+                    tracer.stop()
+                    armed = True
+                    if action == "save":
+                        tracer.save("result.json")
+                    else:
+                        tracer.clear()
+            assert not armed
+            assert not allowed, allowed
+            assert len(refused) == 5, refused
+
+            tracer.parse()
+            names = [e["name"] for e in tracer.data["traceEvents"]]
+            assert "ignored" not in names, names
+
+            # The tracer still works
+            tracer.clear()
+            tracer.start()
+            len("")
+            tracer.stop()
+            tracer.parse()
+            names = [e["name"] for e in tracer.data["traceEvents"]]
+            assert "builtins.len" in names, names
+            print("done")
+            """)
+        self.addCleanup(self.cleanup)
+        self.build_script(script)
+        for action in ("add", "stop", "stack", "save", "clear"):
+            with self.subTest(action=action):
+                # The dev mode overwrites freed memory. template() can't pass it
+                # to "coverage run"
+                result = self.run_cmd(
+                    [sys.executable, "-X", "dev", "cmdline_test.py", action]
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b"done", result.stdout)
+
+    def test_reset_stack_during_clear_in_another_thread(self):
+        # reset_stack() releases objects too, so it can't run during clear()
+        errors = []
+
+        class Arg:
+            def __del__(self):
+                thread = threading.Thread(target=control, args=(tracer.reset_stack,))
+                thread.start()
+                thread.join()
+                control(tracer.clear)
+                control(lambda: Tracer.start(tracer))
+
+        def control(method):
+            try:
+                method()
+            except RuntimeError as e:
+                errors.append(str(e))
+
+        tracer = VizTracer(verbose=0, exclude_files=["./excluded"])
+        tracer.start()
+        tracer.add_instant("event", args={"arg": Arg()})
+        tracer.stop()
+        tracer.clear()
+        self.assertEqual(len(errors), 3)
+        self.assertIn("another thread", errors[0])
+        self.assertIn("code run by the tracer", errors[1])
+        self.assertIn("code run by the tracer", errors[2])
+        self.assertFalse(tracer.enable)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires os.fork")
+    def test_fork_during_clear_in_another_thread(self):
+        # The child doesn't have the thread that could finish the clear()
+        script = textwrap.dedent("""
+            import os
+            import threading
+            import time
+
+            from viztracer import VizTracer
+
+            clearing = threading.Event()
+
+            class Arg:
+                def __del__(self):
+                    clearing.set()
+                    time.sleep(0.5)
+
+            def worker():
+                tracer.start()
+                tracer.add_instant("event", args={"arg": Arg()})
+                tracer.stop()
+                tracer.clear()
+
+            tracer = VizTracer(verbose=0)
+            thread = threading.Thread(target=worker)
+            thread.start()
+            clearing.wait()
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    tracer.start()
+                    tracer.stop()
+                    tracer.clear()
+                except BaseException:
+                    os._exit(1)
+                os._exit(0)
+            deadline = time.monotonic() + 10
+            while (result := os.waitpid(pid, os.WNOHANG))[0] == 0:
+                if time.monotonic() > deadline:
+                    os.kill(pid, 9)
+                time.sleep(0.01)
+            thread.join()
+            assert result[1] == 0, result
+            print("done")
+            """)
+        self.template(
+            [sys.executable, "cmdline_test.py"],
+            script=script,
+            expected_output_file=None,
+            expected_stdout="done",
+        )
+
+    def test_dump_error_in_new_thread(self):
+        # Releasing the event must keep the error of writing it
+        errors = []
+
+        def dump():
+            try:
+                tracer.dump(io.BytesIO(), 1, "test")
+            except Exception as e:
+                errors.append(type(e))
+
+        tracer = VizTracer(verbose=0)
+        tracer.start()
+        tracer.add_instant("event", args={"arg": object()})
+        tracer.stop()
+        thread = threading.Thread(target=dump)
+        thread.start()
+        thread.join()
+        self.assertEqual(errors, [TypeError])
+        tracer.clear()
 
 
 class TestManyTracers(CmdlineTmpl):

@@ -194,6 +194,10 @@ void return_buffer(TracerObject* self, RetiredBuffer* retired);
 // Raise RuntimeError unless the buffer can be walked, see snaptrace.c
 int check_stopped(TracerObject* self);
 
+// Release objects of the tracer between these, see snaptrace.c
+void begin_release(void);
+void end_release(void);
+
 extern PyObject* threading_module;
 extern PyObject* json_module;
 extern PyObject* asyncio_module;

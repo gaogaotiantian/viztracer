@@ -269,12 +269,6 @@ class VizUI:
             help="Do not log any process other than the main process",
         )
         parser.add_argument(
-            "--magic_comment",
-            action="store_true",
-            default=False,
-            help="Process VizTracer specific comments",
-        )
-        parser.add_argument(
             "--pid_suffix",
             action="store_true",
             default=False,
@@ -434,19 +428,20 @@ class VizUI:
         elif "--run" in argv[1:]:
             idx = argv.index("--run")
 
-        for option in (
-            "--minimize_memory",
-            "--sanitize_function_name",
-            "--log_multiprocess",
-            "--log_subprocess",
-            "--dump_raw",
-            "--file_info",
+        always_on = "What it did is always on now, so you can just drop it"
+        for option, hint in (
+            ("--minimize_memory", always_on),
+            ("--sanitize_function_name", always_on),
+            ("--log_multiprocess", always_on),
+            ("--log_subprocess", always_on),
+            ("--dump_raw", always_on),
+            ("--file_info", always_on),
+            ("--magic_comment", "Use --log_var or get_tracer() instead"),
         ):
             if option in argv[1:idx]:
                 return False, (
-                    f"{option} was removed in 2.0. What it did is always on now, "
-                    "so you can just drop it. If it's an option of your program, "
-                    "put -- before the program"
+                    f"{option} was removed in 2.0. {hint}. If it's an option of "
+                    "your program, put -- before the program"
                 )
 
         rcfile_parser = argparse.ArgumentParser(add_help=False)
@@ -571,7 +566,6 @@ class VizUI:
             "log_func_exec": options.log_func_exec,
             "log_func_entry": options.log_func_entry,
             "log_exception": options.log_exception,
-            "magic_comment": options.magic_comment,
             "log_exit": options.log_exit,
         }
 

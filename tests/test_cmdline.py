@@ -1289,12 +1289,14 @@ class TestCommandLineBasic(CmdlineTmpl):
         )
 
     def test_removed_options(self):
-        self.template(
-            ["viztracer", "--minimize_memory", "cmdline_test.py"],
-            success=False,
-            expected_output_file=None,
-            expected_stdout="was removed in 2.0",
-        )
+        for option in ("--minimize_memory", "--magic_comment"):
+            with self.subTest(option=option):
+                self.template(
+                    ["viztracer", option, "cmdline_test.py"],
+                    success=False,
+                    expected_output_file=None,
+                    expected_stdout=f"{option} was removed in 2.0",
+                )
 
     def test_rcfile(self):
         @contextmanager
