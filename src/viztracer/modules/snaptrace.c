@@ -10,6 +10,7 @@
 #include <sched.h>
 #endif
 #include <frameobject.h>
+#include <opcode.h>
 #if _WIN32
 #include <windows.h>
 #elif defined(__APPLE__)
@@ -1371,6 +1372,63 @@ _creturn_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyOb
     Py_RETURN_NONE;
 }
 
+// RAISE also fires for the exceptions that C code raises, and again in every
+// frame the exception passes through. Only raise and assert statements are logged
+static inline int
+is_raise_statement(PyCodeObject* code, PyObject* offset)
+{
+    // C extensions can fire events with any object as the code, and any offset
+    if (!PyCode_Check(code)) {
+        return 0;
+    }
+    PyObject* co_code = PyCode_GetCode(code);
+    if (!co_code) {
+        PyErr_Clear();
+        return 0;
+    }
+    Py_ssize_t i = PyLong_AsSsize_t(offset);
+    int is_raise = i >= 0 && i < PyBytes_GET_SIZE(co_code) &&
+                   (unsigned char)PyBytes_AS_STRING(co_code)[i] == RAISE_VARARGS;
+    Py_DECREF(co_code);
+    return is_raise;
+}
+
+static PyObject*
+_raise_callback(PyObject* callback, PyObject *const *args, size_t nargsf, PyObject* kwnames)
+{
+    TracerObject* self = ((MonitoringCallbackObject*)callback)->tracer;
+    PyCodeObject* code = (PyCodeObject*)args[0];
+    PyObject* exc = args[2];
+    if (!is_raise_statement(code, args[1])) {
+        Py_RETURN_NONE;
+    }
+    struct ThreadInfo* info = NULL;
+    int entered = writer_enter(self, &info);
+    if (entered < 0) {
+        return NULL;
+    }
+    if (!entered) {
+        Py_RETURN_NONE;
+    }
+    // Log the exceptions of the functions that are traced
+    if (!skip_code(self, info, code) && prepare_before_trace(self, 0, info)) {
+        int64_t ts = get_ts();
+        PyObject* name = PyUnicode_FromFormat("Exception - %R", exc);
+        if (!name) {
+            clear_repr_error();
+            name = PyUnicode_FromFormat("Exception - %s", Py_TYPE(exc)->tp_name);
+        }
+        struct EventNode* node = get_next_node(self);
+        set_node_ts_type(node, ts, INSTANT_NODE);
+        node->tid = info->tid;
+        node->data.instant.name = name;
+        node->data.instant.args = Py_NewRef(Py_None);
+        node->data.instant.scope = PyUnicode_FromString("p");
+    }
+    writer_exit(info);
+    Py_RETURN_NONE;
+}
+
 static void
 MonitoringCallback_dealloc(MonitoringCallbackObject* self)
 {
@@ -1416,8 +1474,24 @@ static struct {
     {PY_MONITORING_EVENT_CALL, _ccall_callback},
     {PY_MONITORING_EVENT_C_RETURN, _creturn_callback},
     {PY_MONITORING_EVENT_C_RAISE, _creturn_callback},
+    {PY_MONITORING_EVENT_RAISE, _raise_callback},
     {0, NULL}
 };
+
+static int
+uses_event(TracerObject* self, unsigned int event)
+{
+    switch (event) {
+    case PY_MONITORING_EVENT_CALL:
+    case PY_MONITORING_EVENT_C_RETURN:
+    case PY_MONITORING_EVENT_C_RAISE:
+        return !CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION);
+    case PY_MONITORING_EVENT_RAISE:
+        return CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_EXCEPTION);
+    default:
+        return 1;
+    }
+}
 
 // The events disabled by skip_event() would stay disabled for whoever uses
 // the tool id next, like the next session or cProfile, so a stopping session
@@ -1466,10 +1540,7 @@ enable_monitoring(TracerObject* self)
     STORE_FLAG(events_disabled, 0);
 
     for (int i = 0; callback_table[i].callback != NULL; i++) {
-        if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) && 
-                (callback_table[i].event == PY_MONITORING_EVENT_CALL ||
-                 callback_table[i].event == PY_MONITORING_EVENT_C_RETURN ||
-                 callback_table[i].event == PY_MONITORING_EVENT_C_RAISE)) {
+        if (!uses_event(self, callback_table[i].event)) {
             continue;
         }
         unsigned int event = (1 << callback_table[i].event);
@@ -1539,12 +1610,6 @@ int disable_monitoring(TracerObject* self)
     }
 
     for (int i = 0; callback_table[i].callback != NULL; i++) {
-        if (CHECK_FLAG(self->check_flags, SNAPTRACE_IGNORE_C_FUNCTION) && 
-                (callback_table[i].event == PY_MONITORING_EVENT_CALL ||
-                 callback_table[i].event == PY_MONITORING_EVENT_C_RETURN ||
-                 callback_table[i].event == PY_MONITORING_EVENT_C_RAISE)) {
-            continue;
-        }
         unsigned int event = (1 << callback_table[i].event);
 
         PyObject* regsiter_result = PyObject_CallMethod(monitoring, "register_callback",

@@ -12,7 +12,6 @@ InstType = Literal[
     "log_attr",
     "log_func_exec",
     "log_func_entry",
-    "log_exception",
 ]
 # {"varnames": [regex, ...]} or {"funcnames": [regex, ...]}, depending on InstType
 InstArgs = dict[str, list[str]]
@@ -87,21 +86,6 @@ class AstTransformer(ast.NodeTransformer):
         if self.inst_type in ("log_var", "log_number"):
             if instrumented_nodes:
                 node.body = instrumented_nodes + node.body
-        return node
-
-    def visit_Raise(self, node: ast.Raise) -> ast.stmt | list[ast.stmt]:
-        if self.inst_type != "log_exception":
-            return node
-        if node.exc is None:
-            return [
-                self.get_add_variable_node("Exception", ast.Constant(None), "instant"),
-                node,
-            ]
-        # Wrap the exception so it's still evaluated only once
-        name = f"Exception - {self.get_string_of_expr(node.exc)}"
-        node.exc = self.get_tracer_call(
-            "add_exception", [ast.Constant(value=name), node.exc]
-        )
         return node
 
     def _visit_generic_assign(

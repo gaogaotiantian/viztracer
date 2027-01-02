@@ -125,12 +125,12 @@ class VizTracer(Tracer):
         log_async: bool = False,
         log_torch: bool = False,
         log_audit: Sequence[str] | None = None,
+        log_exception: bool = False,
         log_var: list[str] | None = None,
         log_number: list[str] | None = None,
         log_attr: list[str] | None = None,
         log_func_exec: list[str] | None = None,
         log_func_entry: list[str] | None = None,
-        log_exception: bool = False,
         log_exit: bool = False,
         ignore_multiprocess: bool = True,
         pid_suffix: bool = False,
@@ -156,7 +156,6 @@ class VizTracer(Tracer):
             "log_attr": log_attr,
             "log_func_exec": log_func_exec,
             "log_func_entry": log_func_entry,
-            "log_exception": log_exception,
             # Only the viztracer command runs the exit functions under the tracer
             "log_exit": log_exit,
         }
@@ -178,6 +177,7 @@ class VizTracer(Tracer):
         if log_only and log_sparse:
             raise ValueError("log_only and log_sparse can't be both set")
         self.log_only = log_only
+        self.log_exception = log_exception
         self._gc_finalizer: weakref.finalize[[], "VizTracer"] | None = None
         self.log_gc = log_gc
         self.log_print = log_print
@@ -280,8 +280,6 @@ class VizTracer(Tracer):
         for inst_type, names_key in inst_types:
             if names := options[inst_type]:
                 monkey.add_instrument(inst_type, {names_key: names})
-        if options["log_exception"]:
-            monkey.add_instrument("log_exception", {})
         if not monkey.ast_transformers:
             return
 
@@ -424,6 +422,7 @@ class VizTracer(Tracer):
             "log_only": self.log_only,
             "log_async": self.log_async,
             "log_audit": self.log_audit,
+            "log_exception": self.log_exception,
             "log_torch": self.log_torch,
             "pid_suffix": self.pid_suffix,
             "ignore_multiprocess": self.ignore_multiprocess,
@@ -1079,11 +1078,6 @@ class VizTracer(Tracer):
                 self.add_instant(f"{name} = {self._format_value(repr, var)}", scope="p")
             else:
                 raise ValueError(f"{event} is not supported")
-
-    def add_exception(self, name: str, exc: _R) -> _R:
-        # log_exception rewrites `raise X` to `raise add_exception(name, X)`
-        self.add_variable(name, exc)
-        return exc
 
     def overload_print(self) -> None:
         self.system_print = builtins.print

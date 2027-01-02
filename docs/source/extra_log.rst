@@ -27,7 +27,7 @@ VizTracer can log more than function calls **without any change in your source c
       - no
     * - ``--log_exception``
       - raised exceptions
-      - no
+      - ``log_exception``
     * - ``--log_exit``
       - functions that run at exit
       - no
@@ -57,8 +57,8 @@ Options That Take Regexes
 * They take a list, so put ``--`` before your script: ``viztracer --log_var a b -- my_script.py``.
 * Quote a regex that your shell would expand, like ``".*"``.
 
-``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec`` and
-``--log_exception`` apply to all the Python code that is loaded while tracing, including the libraries
+``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry`` and ``--log_func_exec``
+apply to all the Python code that is loaded while tracing, including the libraries
 you import and the child processes that VizTracer traces. Imports are slower with these options,
 because the bytecode cache is not used.
 
@@ -136,13 +136,18 @@ Log `audit events <https://docs.python.org/3/library/audit_events.html>`_ as ins
 Log Exception
 -------------
 
-Log the exceptions raised with a ``raise`` statement as instant events, whether they are caught or not.
-A bare ``raise`` is logged without the exception. Exceptions raised without a ``raise`` statement,
-like the ``ValueError`` of ``int("not-an-int")``, are not logged.
+Log the exceptions raised with a ``raise`` or ``assert`` statement as instant events, whether they are caught or not.
+A bare ``raise`` and exceptions raised by C code, like the ``ValueError`` of
+``int("not-an-int")``, are not logged. Neither are the exceptions raised in functions that are not traced,
+like the ones you :doc:`filter out <filter>`. It needs Python 3.12+.
 
 .. code-block::
 
     viztracer --log_exception my_script.py
+
+.. code-block:: python
+
+    tracer = VizTracer(log_exception=True)
 
 Log Function Arguments
 ----------------------

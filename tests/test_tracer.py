@@ -7,8 +7,11 @@ import gzip
 import io
 import json
 import os
+import sys
 import tempfile
+import threading
 import time
+import unittest
 from unittest.mock import patch
 
 from viztracer import VizTracer, __version__, ignore_function
@@ -412,6 +415,106 @@ class TestTracerFilter(BaseTmpl):
             lst = []
             lst.append(1)
         self.assertEventNumber(tracer.data, 1)
+
+
+@unittest.skipIf(sys.version_info < (3, 12), "log_exception needs Python 3.12")
+class TestLogException(BaseTmpl):
+    def get_exceptions(self, tracer):
+        tracer.parse()
+        tracer.clear()
+        return [e["name"] for e in tracer.data["traceEvents"] if e["ph"] == "i"]
+
+    def test_raise(self):
+        class BadRepr(Exception):
+            def __repr__(self):
+                raise RuntimeError("from repr")
+
+        def fail(exc):
+            raise exc
+
+        def reraise(exc):
+            try:
+                fail(exc)
+            except Exception:
+                raise
+
+        @ignore_function
+        def ignored():
+            with contextlib.suppress(KeyError):
+                fail(KeyError("ignored"))
+
+        tracer = VizTracer(verbose=0, log_exception=True)
+        self.assertTrue(tracer.init_kwargs["log_exception"])
+        tracer.start()
+        # Logged once, not in every frame it passes through
+        with self.assertRaises(ValueError) as cm:
+            reraise(ValueError("x"))
+        # The program gets its own exception, not the one of the repr
+        with self.assertRaises(BadRepr):
+            fail(BadRepr())
+        # Not a raise statement
+        with contextlib.suppress(ValueError):
+            int("a")
+        ignored()
+        tracer.stop()
+        self.assertEqual(cm.exception.args, ("x",))
+        self.assertEqual(
+            self.get_exceptions(tracer),
+            ["Exception - ValueError('x')", "Exception - BadRepr"],
+        )
+
+        tracer.exclude_files = [__file__]
+        tracer.start()
+        with contextlib.suppress(ValueError):
+            fail(ValueError("x"))
+        tracer.stop()
+        self.assertEqual(self.get_exceptions(tracer), [])
+
+        tracer.exclude_files = None
+        tracer.log_exception = False
+        tracer.start()
+        with contextlib.suppress(ValueError):
+            fail(ValueError("x"))
+        tracer.stop()
+        self.assertEqual(self.get_exceptions(tracer), [])
+
+    def test_threads(self):
+        # Start, stop and save while other threads are raising
+        done = threading.Event()
+        errors = []
+
+        class SlowRepr(Exception):
+            def __repr__(self):
+                time.sleep(0)
+                return "SlowRepr()"
+
+        def work():
+            try:
+                while not done.is_set():
+                    try:
+                        raise SlowRepr
+                    except SlowRepr:
+                        pass
+            except BaseException as e:
+                errors.append(e)
+
+        tracer = VizTracer(tracer_entries=1000, verbose=0, log_exception=True)
+        threads = [threading.Thread(target=work) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        try:
+            names = set()
+            for _ in range(30):
+                tracer.start()
+                time.sleep(0.005)
+                tracer.stop()
+                names.update(self.get_exceptions(tracer))
+        finally:
+            done.set()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(names, {"Exception - SlowRepr()"})
 
 
 class TestTracerFeature(BaseTmpl):

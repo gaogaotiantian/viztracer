@@ -370,8 +370,8 @@ The program runs like it does with python
 Options that change the source code
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec`` and
-``--log_exception`` only worked when ``viztracer`` ran a script in 1.x, for
+``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry`` and
+``--log_func_exec`` only worked when ``viztracer`` ran a script in 1.x, for
 the script and the modules that it imported without a bytecode cache. They now apply to every module
 that is compiled while tracing, including the libraries that your program imports, with ``-m`` and
 ``-c``, and in the child processes.
@@ -381,6 +381,18 @@ that is compiled while tracing, including the libraries that your program import
   if a name matches in other modules. Imports are also slower.
 * ``--log_number`` logs a non-numeric value as an instant event instead of raising an exception.
 * ``--attach`` fails with these options and with ``--log_exit``, because the program already started.
+
+Log exceptions
+~~~~~~~~~~~~~~
+
+``--log_exception`` doesn't change the source code anymore, and it needs Python 3.12+. It also works with
+``--attach`` and ``VizTracer(log_exception=True)``.
+
+* The events are named ``Exception - ValueError('x')``, without the source code of the ``raise`` statement.
+* A bare ``raise`` is not logged anymore.
+* Only the exceptions raised in the functions that are traced are logged, so the filters apply to them,
+  except ``--min_duration``.
+* A failed ``assert`` is logged too.
 
 Config file
 ~~~~~~~~~~~

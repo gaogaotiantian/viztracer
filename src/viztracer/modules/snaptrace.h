@@ -61,6 +61,7 @@ extern PyMutex snaptrace_mutex;
 #define SNAPTRACE_LOG_ASYNC (1 << 8)
 #define SNAPTRACE_TRACE_SELF (1 << 9)
 #define SNAPTRACE_LOG_ONLY (1 << 10)
+#define SNAPTRACE_LOG_EXCEPTION (1 << 11)
 
 #define SET_FLAG(reg, flag) ((reg) |= (flag))
 #define UNSET_FLAG(reg, flag) ((reg) &= (~(flag)))

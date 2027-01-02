@@ -18,20 +18,6 @@ class TestCodeMonkey(BaseTmpl):
         _compile = monkey.compile
         _compile(code_string, "test.py", "exec")
 
-    def test_compile_empty_exception(self):
-        code_string = textwrap.dedent(
-            """
-            try:
-                a = 3 / 0
-            except Exception as e:
-                raise
-            """
-        )
-        monkey = CodeMonkey("test.py")
-        monkey.add_instrument("log_exception", {})
-        _compile = monkey.compile
-        _compile(code_string, "test.py", "exec")
-
 
 class TestAstTransformer(BaseTmpl):
     def test_invalid(self):
@@ -190,26 +176,3 @@ class TestInstrumentation(CmdlineTmpl):
         ):
             with self.subTest(args=args):
                 self.check_instrument(args, script, [logged, '{"object": "42"}'])
-
-    def test_raise_evaluated_once(self):
-        script = """
-            calls = []
-
-            def make():
-                calls.append(1)
-                return ValueError()
-
-            try:
-                try:
-                    raise make()
-                except ValueError:
-                    raise
-            except ValueError:
-                pass
-            assert calls == [1]
-        """
-        self.check_instrument(
-            ["--log_exception"],
-            script,
-            ["Exception - make() = ValueError()", "Exception = None"],
-        )
