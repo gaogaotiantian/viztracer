@@ -296,6 +296,7 @@ A tracer can be used from any thread. A few things to know:
   and :py:meth:`~VizTracer.clear`, raise ``RuntimeError`` if another thread is in one of them.
 * The code that the tracer runs to log values, like a ``__repr__`` with ``log_func_args`` or your ``log_func_repr``,
   must not use the tracer or wait for other threads. There, the control methods raise ``RuntimeError`` and
-  the methods that log events do nothing.
+  the methods that log events do nothing. The same goes for a ``__del__`` that runs because the tracer releases an
+  object that you logged.
 * Don't change an object that you gave to a method that logs events, like ``args``, before the trace is saved.
 * With ``log_only``, a thread only records the calls in the ``@log_only`` functions that it called itself.

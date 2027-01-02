@@ -693,6 +693,10 @@ class VizTracer(Tracer):
         super().clear()
 
     @_control
+    def reset_stack(self) -> None:
+        super().reset_stack()
+
+    @_control
     def dump(
         self, f: BinaryIO, pid: int, process_name: str, consume: bool = True
     ) -> "DumpResult":
