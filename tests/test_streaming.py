@@ -710,6 +710,34 @@ class TestFlush(CmdlineTmpl):
                     [n for n in recorded if n != "viztracer flush"], expected
                 )
 
+    def test_connection_of_parent(self):
+        # Like in a process forked without our hooks while another thread of the
+        # parent was in flush(), see test_fork_without_hooks
+        with self.tracer(log_sparse=True) as (tracer, server):
+            tracer.add_instant("event")
+            locked = threading.Event()
+            done = threading.Event()
+
+            def hold_lock():
+                with tracer._connection_lock:
+                    locked.set()
+                    done.wait(30)
+
+            thread = threading.Thread(target=hold_lock)
+            thread.start()
+            self.assertTrue(locked.wait(30))
+            tracer._connection_pid = 0
+            self.assertFalse(tracer.flush())
+            self.assertFalse(tracer.sync())
+            tracer.stop()
+            start = time.monotonic()
+            tracer.save()
+            self.assertLess(time.monotonic() - start, 10)
+            done.set()
+            thread.join()
+            chunks = server.read_chunks(server.conn)
+        self.assertEqual([names(events) for events, _ in chunks], [["event"]])
+
     def test_start_after_lost_stream(self):
         with (
             self.tracer(log_sparse=True) as (tracer, server),
