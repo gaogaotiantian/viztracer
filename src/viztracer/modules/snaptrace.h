@@ -100,6 +100,10 @@ struct ThreadInfo {
     struct MetadataNode* metadata_node;
     // The number of writers this thread is in, see writer_enter()
     int writer_depth;
+    // Set when the thread has exited, see snaptrace_threaddestructor()
+    int exited;
+    // Links the infos being freed, see free_exited_threads()
+    struct ThreadInfo* next_exited;
 };
 
 struct MetadataNode {
