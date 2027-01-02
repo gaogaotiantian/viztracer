@@ -429,7 +429,6 @@ class VizTracer(Tracer):
             "ignore_multiprocess": self.ignore_multiprocess,
             "min_duration": self.min_duration,
             "report_endpoint": self.report_endpoint,
-            **self._early_options,
         }
 
     def __enter__(self) -> Self:
@@ -586,6 +585,8 @@ class VizTracer(Tracer):
             or active.report_endpoint != self.report_endpoint
         ):
             return
+        # This process is already instrumented, keep it for its children
+        self._early_options = active._early_options
         # Connect first, the server may exit when it has no connections
         self.connect_report_server()
         active.stop(stop_option="flush_as_finish")
