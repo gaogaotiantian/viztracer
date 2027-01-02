@@ -1327,9 +1327,11 @@ class TestControlFromFinalizer(CmdlineTmpl):
             def deep(n):
                 if n:
                     return deep(n - 1)
-                # Record nothing more: without the GIL, an Arg that this thread
-                # drops is freed later by the main thread, outside of the tracer
-                tracer.pause()
+                if action not in ("save", "clear"):
+                    # Record nothing more: without the GIL, an Arg that this
+                    # thread drops is freed later by the main thread, outside of
+                    # the tracer. The others join this thread first
+                    tracer.pause()
                 ready.set()
                 leave.wait()
 
