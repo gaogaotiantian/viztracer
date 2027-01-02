@@ -858,7 +858,7 @@ class VizTracer(Tracer):
         Send the events recorded so far to the report server as a chunk, see
         ReportServer._read_chunks(). The other threads keep tracing.
 
-        Returns False if it didn't, because we are not connected or another
+        Returns False if it didn't, because we are stopped, not connected or another
         flush(), sync() or save() is running. It doesn't wait for that: if it's
         called from a signal handler, that one can be in the same thread, and
         waiting handlers that interrupt each other would never end.
@@ -910,84 +910,84 @@ class VizTracer(Tracer):
                 return False
             finally:
                 self._connection_busy = False
+                self._flushing_thread = None
+                if self._sigterm_deferred:
+                    self._sigterm_deferred = False
+                    self._sigterm_handler(signal.SIGTERM, sys._getframe())
         finally:
             if True in acquired:
                 lock.release()
 
     def _flush(self, sock: socket.socket) -> bool:
+        # _use_connection() resets it
         self._flushing_thread = threading.get_ident()
-        try:
-            start = self.getts()
-            unfinished = self._chunk_unfinished
-            self._chunk_unfinished = True
-            file = io.BytesIO()
-            result = self._dump_and_swap(
-                file,
-                self._get_pid(),
-                self._get_process_name(),
-                unfinished or not self._sent_thread_names,
-            )
-            if self.report_socket is not sock:
-                # The dump ran code that forked, or a handler saved the trace
-                return False
-            if result is None:
-                self._chunk_unfinished = unfinished
-                return True
-            dumped = self.getts()
-            # The server needs every function once
-            sent = self._sent_functions
-            functions: Functions = {
-                name: location
-                for name, location in result["functions"].items()
-                if name not in sent or (location is not None and sent[name] is None)
-            }
-            trailer: Trailer = {
-                "metadata": {
-                    "viztracer_overflow": result["overflow"],
-                    **self._dump_metadata(),
-                },
-                "functions": functions,
-                "total_events": result["event_count"],
-                "pid": self._get_pid(),
-            }
-            if self.report_server_process is not None:
-                trailer["output_file"] = self._default_output_file()
+        start = self.getts()
+        unfinished = self._chunk_unfinished
+        self._chunk_unfinished = True
+        file = io.BytesIO()
+        result = self._dump_and_swap(
+            file,
+            self._get_pid(),
+            self._get_process_name(),
+            unfinished or not self._sent_thread_names,
+        )
+        if self.report_socket is not sock or self._connection_pid != os.getpid():
+            # The dump ran code that forked, or a handler saved the trace
+            return False
+        if result is None:
+            self._chunk_unfinished = unfinished
+            # save() sends the events of a stopped tracer
+            return self._started
+        dumped = self.getts()
+        # The server needs every function once
+        sent = self._sent_functions
+        functions: Functions = {
+            name: location
+            for name, location in result["functions"].items()
+            if name not in sent or (location is not None and sent[name] is None)
+        }
+        trailer: Trailer = {
+            "metadata": {
+                "viztracer_overflow": result["overflow"],
+                **self._dump_metadata(),
+            },
+            "functions": functions,
+            "total_events": result["event_count"],
+            "pid": self._get_pid(),
+        }
+        if self.report_server_process is not None:
+            trailer["output_file"] = self._default_output_file()
 
-            sock.settimeout(FLUSH_TIMEOUT)
-            if unfinished:
-                self._drop_chunk(sock)
-            end_of_chunk = b"\0%b\0" % json.dumps(trailer).encode("utf-8")
-            for data in (memoryview(file.getvalue()), end_of_chunk):
-                # The timeout is for each sendall()
-                for offset in range(0, len(data), 1 << 20):
-                    sock.sendall(data[offset : offset + (1 << 20)])
-            if self.report_socket is not sock:  # pragma: no cover
-                # A handler saved the trace after we sent everything
-                return False
-            self._chunk_unfinished = False
-            self._sent_thread_names = True
-            self._sent_functions.update(functions)
-            end = self.getts()
-            self.add_raw(
-                {
-                    "ph": "X",
-                    "cat": "VizTracer",
-                    "name": "viztracer flush",
-                    "ts": start,
-                    "dur": end - start,
-                    "args": {
-                        "events": result["total_entries"],
-                        "dump_us": dumped - start,
-                        "send_us": end - dumped,
-                    },
-                }
-            )
-            return True
-        finally:
-            self._flushing_thread = None
-            if self._sigterm_deferred:
-                self._sigterm_deferred = False
-                self._sigterm_handler(signal.SIGTERM, sys._getframe())
+        sock.settimeout(FLUSH_TIMEOUT)
+        if unfinished:
+            self._drop_chunk(sock)
+        end_of_chunk = b"\0%b\0" % json.dumps(trailer).encode("utf-8")
+        for data in (memoryview(file.getvalue()), end_of_chunk):
+            # The timeout is for each sendall()
+            for offset in range(0, len(data), 1 << 20):
+                sock.sendall(data[offset : offset + (1 << 20)])
+        if self.report_socket is not sock:  # pragma: no cover
+            # A handler saved the trace after we sent everything
+            return False
+        self._chunk_unfinished = False
+        self._sent_thread_names = True
+        self._sent_functions.update(functions)
+        end = self.getts()
+        self.add_raw(
+            {
+                "ph": "X",
+                "cat": "VizTracer",
+                "name": "viztracer flush",
+                "ts": start,
+                "dur": end - start,
+                "args": {
+                    "events": result["total_entries"],
+                    "dump_us": dumped - start,
+                    "send_us": end - dumped,
+                },
+            }
+        )
+        return True
 
     def _drop_chunk(self, sock: socket.socket) -> None:
         # Tell the server to drop what it has of the unfinished chunk

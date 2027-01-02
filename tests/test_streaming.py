@@ -106,7 +106,7 @@ class TestFlush(CmdlineTmpl):
             tracer.flush()
             tracer.stop()
             # Nothing is sent after it stopped, save() sends the rest
-            tracer.flush()
+            self.assertFalse(tracer.flush())
             tracer.save()
             chunks = server.read_chunks(server.conn)
 
@@ -273,8 +273,8 @@ class TestFlush(CmdlineTmpl):
             tracer.add_instant("large", "x" * (30 << 20))
             thread = threading.Thread(target=tracer.flush)
             thread.start()
-            while tracer._flushing_thread is None:
-                time.sleep(0.01)
+            # Wait until it has taken the events and sends them
+            server.conn.recv(1, socket.MSG_PEEK)
             tracer.add_instant("event")
             start = time.monotonic()
             self.assertFalse(tracer.flush())
@@ -408,6 +408,34 @@ class TestFlush(CmdlineTmpl):
             tracer.save()
             chunks = server.read_chunks(server.conn)
         self.assertEqual(names(chunks[0][0]), ["event"])
+
+    def test_deferred_sigterm_stalled_server(self):
+        # The handler must not save to the connection that is stuck
+        with (
+            self.tracer(log_sparse=True) as (tracer, server),
+            unittest.mock.patch("viztracer.viztracer.FLUSH_TIMEOUT", 0.2),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            sockets = []
+            dump_and_swap = tracer._dump_and_swap
+
+            def dump(*args):
+                tracer._sigterm_handler(signal.SIGTERM, None)
+                return dump_and_swap(*args)
+
+            tracer.add_instant("x" * (30 << 20))
+            with (
+                unittest.mock.patch.object(tracer, "_dump_and_swap", dump),
+                unittest.mock.patch.object(
+                    tracer,
+                    "exit_routine",
+                    lambda: sockets.append(tracer.report_socket),
+                ),
+                unittest.mock.patch("viztracer.viztracer.signal.signal"),
+                unittest.mock.patch("viztracer.viztracer.os.kill"),
+            ):
+                self.assertFalse(tracer.flush())
+            self.assertEqual(sockets, [None])
 
     @contextlib.contextmanager
     def interrupt(self, tracer, where, handler):
@@ -765,8 +793,8 @@ class TestFlush(CmdlineTmpl):
             tracer.add_instant("large", "x" * (30 << 20))
             flush = threading.Thread(target=tracer.flush)
             flush.start()
-            while tracer._flushing_thread is None:
-                time.sleep(0.01)
+            # Wait until it has taken the events and sends them
+            server.conn.recv(1, socket.MSG_PEEK)
 
             def save():
                 tracer.stop()
@@ -1193,6 +1221,51 @@ class TestFlushSignals(CmdlineTmpl):
             ["viztracer", "--log_sparse", "--stream_interval", "60", "cmdline_test.py"],
             script=script,
             check_func=check,
+        )
+
+    def test_fork_while_dumping_without_hooks(self):
+        # The child doesn't send the chunk of its parent
+        with FakeServer() as server:
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-W",
+                    "ignore",
+                    "-c",
+                    textwrap.dedent("""
+                        import os, sys
+                        from viztracer import VizTracer
+
+                        class Name(str):
+                            def __del__(self):
+                                global pid
+                                pid = os.fork()
+
+                        tracer = VizTracer(
+                            report_endpoint=sys.argv[1], stream_interval=60,
+                            log_sparse=True, verbose=0
+                        )
+                        tracer.start()
+                        tracer.add_instant(Name("parent"))
+                        flushed = tracer.flush()
+                        if pid == 0:
+                            os._exit(flushed)
+                        assert os.waitpid(pid, 0)[1] == 0
+                        assert flushed
+                        tracer.stop()
+                        tracer.save()
+                    """),
+                    server.endpoint,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            server.accept()
+            chunks, _, err = self.finish(proc, server)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(
+            [names(events) for events, _ in chunks], [["parent"], ["viztracer flush"]]
         )
 
 

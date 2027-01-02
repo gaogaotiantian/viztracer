@@ -196,7 +196,7 @@ VizTracer
 
         It never waits for another :py:meth:`flush`, :py:meth:`sync` or :py:meth:`save`. If one is running, in any
         thread, it returns ``False`` and the events stay in the buffer for the next one. So a signal handler can call
-        it. It also returns ``False`` if the tracer is not connected to the report server.
+        it. It also returns ``False`` if the tracer is stopped or not connected to the report server.
 
         Needs a ``stream_interval`` above ``0`` and a report server, so either ``ignore_multiprocess=False`` or a
         ``report_endpoint``. Raises ``RuntimeError`` if ``stream_interval`` is ``0``.
