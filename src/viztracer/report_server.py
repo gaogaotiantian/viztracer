@@ -20,6 +20,9 @@ from .util import print_report_messages, safe_print, same_line_print
 # A tracer sends this to ask whether we have read everything before it. We reply
 # with a newline, see VizTracer.sync()
 SYNC_MARKER = b"\x01"
+# A tracer sends this when it will not send the rest of a chunk
+DROP_MARKER = b"\x02"
+# JSON escapes control characters, so the markers are not in the trace
 
 
 class Chunk(NamedTuple):
@@ -287,8 +290,7 @@ class ReportServer:
                             # A dropped connection has no complete report.
                             data = b""
                         if data:
-                            # JSON escapes control characters, so it's not in
-                            # the trace. It can come in the middle of a chunk
+                            # It can come in the middle of a chunk
                             sync_count = data.count(SYNC_MARKER)
                             if sync_count:
                                 data = data.replace(SYNC_MARKER, b"")
@@ -326,10 +328,23 @@ class ReportServer:
             fd, state["path"] = tempfile.mkstemp(dir=self._spool_dir)
             state["file"] = os.fdopen(fd, "w+b")
         spool = state["file"]
+        nul_offsets = state["nul_offsets"]
+        unfinished, *parts = data.split(DROP_MARKER)
+        self._append_to_spool(spool, nul_offsets, unfinished)
+        for part in parts:
+            # Remove what is after the last complete chunk
+            if len(nul_offsets) % 2:
+                nul_offsets.pop()
+            spool.seek(nul_offsets[-1] + 1 if nul_offsets else 0)
+            spool.truncate()
+            self._append_to_spool(spool, nul_offsets, part)
+
+    @staticmethod
+    def _append_to_spool(spool: BinaryIO, nul_offsets: list[int], data: bytes) -> None:
         position = spool.tell()
         offset = data.find(b"\0")
         while offset >= 0:
-            state["nul_offsets"].append(position + offset)
+            nul_offsets.append(position + offset)
             offset = data.find(b"\0", offset + 1)
         spool.write(data)
 

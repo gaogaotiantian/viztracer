@@ -118,8 +118,9 @@ class VizUI:
             type=float,
             default=0,
             help=(
-                "stream the trace to the report server instead of sending it at exit, "
-                "so a killed process only loses its latest data"
+                "above 0, let the program send its trace while it runs by calling flush() "
+                "of the tracer, so a killed process keeps what it sent. Nothing is sent "
+                "automatically yet, so the number has no other effect"
             ),
         )
         parser.add_argument(

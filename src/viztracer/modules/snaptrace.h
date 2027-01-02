@@ -105,6 +105,10 @@ struct ThreadInfo {
     // The node this thread fills, only in streaming mode, see is_filling()
     struct EventNode* filling;
 #endif
+    // Set when the thread has exited, see snaptrace_threaddestructor()
+    int exited;
+    // Links the infos being freed, see free_exited_threads()
+    struct ThreadInfo* next_exited;
 };
 
 struct MetadataNode {
@@ -112,6 +116,8 @@ struct MetadataNode {
     unsigned long tid;
     PyObject* name;
     struct ThreadInfo* thread_info;
+    // A dump of swap_buffer() has the name
+    int name_dumped;
 };
 
 typedef struct {
@@ -182,7 +188,7 @@ typedef struct {
     PyObject* thread_names;
 } RetiredBuffer;
 
-int swap_buffer(TracerObject* self, RetiredBuffer* retired);
+int swap_buffer(TracerObject* self, RetiredBuffer* retired, int all_names);
 void return_buffer(TracerObject* self, RetiredBuffer* retired);
 
 // Raise RuntimeError unless the buffer can be walked, see snaptrace.c

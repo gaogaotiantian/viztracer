@@ -56,7 +56,11 @@ class FakeServer:
             received.append(data.replace(b"\x01", b""))
             if count := data.count(b"\x01"):
                 conn.sendall(b"\n" * count)
-        parts = b"".join(received).split(b"\0")
+        parts = []
+        for data in b"".join(received).split(b"\x02"):
+            # The tracer drops what it has not finished
+            del parts[len(parts) // 2 * 2 :]
+            parts += data.split(b"\0")
         if parts[-1] == b"":
             parts.pop()
         assert len(parts) % 2 == 0, "incomplete chunk"
@@ -236,12 +240,14 @@ class TestFlush(CmdlineTmpl):
             )
 
     def test_concurrent_flush(self):
+        # A flush() that runs at the same time as another one does nothing
+        flushed = []
         with self.tracer(log_sparse=True) as (tracer, server):
 
             def work(idx):
                 for i in range(50):
                     tracer.add_instant(f"{idx}-{i}")
-                    tracer.flush()
+                    flushed.append(tracer.flush())
 
             chunks = []
             reader = threading.Thread(
@@ -259,6 +265,65 @@ class TestFlush(CmdlineTmpl):
         recorded = [n for events, _ in chunks for n in names(events) if "-" in n]
         self.assertEqual(
             sorted(recorded), sorted(f"{i}-{j}" for i in range(4) for j in range(50))
+        )
+        self.assertIn(True, flushed)
+
+    def test_flush_does_not_wait(self):
+        with self.tracer(log_sparse=True) as (tracer, server):
+            tracer.add_instant("large", "x" * (30 << 20))
+            thread = threading.Thread(target=tracer.flush)
+            thread.start()
+            while tracer._flushing_thread is None:
+                time.sleep(0.01)
+            tracer.add_instant("event")
+            start = time.monotonic()
+            self.assertFalse(tracer.flush())
+            self.assertLess(time.monotonic() - start, 5)
+            chunks = []
+            reader = threading.Thread(
+                target=lambda: chunks.extend(server.read_chunks(server.conn))
+            )
+            reader.start()
+            thread.join()
+            self.assertTrue(tracer.flush())
+            self.assertTrue(tracer.flush())
+            tracer.stop()
+            tracer.save()
+            reader.join()
+        self.assertEqual(names(chunks[0][0]), ["large"])
+        self.assertIn("event", names(chunks[1][0]))
+
+    def test_thread_names(self):
+        # Every thread name is sent once, except in the chunk of save()
+        ready = threading.Barrier(2, timeout=30)
+
+        def work():
+            tracer.add_instant("event")
+            ready.wait()
+            ready.wait()
+            tracer.add_instant("event")
+
+        with self.tracer(log_sparse=True) as (tracer, server):
+            tracer.add_instant("event")
+            tracer.flush()
+            thread = threading.Thread(target=work, name="worker")
+            thread.start()
+            ready.wait()
+            tracer.flush()
+            tracer.add_instant("event")
+            tracer.flush()
+            ready.wait()
+            thread.join()
+            tracer.flush()
+            tracer.stop()
+            tracer.save()
+            chunks = server.read_chunks(server.conn)
+        self.assertEqual(
+            [
+                [e["args"]["name"] for e in events if e["name"] == "thread_name"]
+                for events, _ in chunks[:-1]
+            ],
+            [["MainThread"], ["worker"], [], []],
         )
 
     def test_overflow(self):
@@ -291,21 +356,22 @@ class TestFlush(CmdlineTmpl):
     def test_control_from_event(self):
         # The code flush() runs can't flush or stop the tracer
         errors = []
+        flushed = []
 
         with self.tracer(log_sparse=True) as (tracer, server):
 
             class Name(str):
                 def __del__(self):
-                    for method in (tracer.flush, tracer.stop):
-                        try:
-                            method()
-                        except RuntimeError as exc:
-                            errors.append(str(exc))
+                    flushed.append(tracer.flush())
+                    try:
+                        tracer.stop()
+                    except RuntimeError as exc:
+                        errors.append(str(exc))
                     tracer.add_instant("ignored")
 
             tracer.add_instant(Name("event"))
             tracer.flush()
-            # flush() does nothing
+            self.assertEqual(flushed, [False])
             self.assertEqual(len(errors), 1)
             tracer.stop()
             tracer.save()
@@ -315,37 +381,38 @@ class TestFlush(CmdlineTmpl):
         )
 
     def test_deferred_sigterm(self):
-        # A SIGTERM in the code flush() runs is handled when flush() has the
-        # events. test_sigterm_while_dumping sends a real one
+        # A SIGTERM during flush() is handled when the chunk is sent.
+        # test_sigterm_while_dumping sends a real one
         with self.tracer(log_sparse=True) as (tracer, server):
-            taken = []
+            unfinished = []
 
             class Name(str):
                 def __del__(self):
                     tracer._sigterm_handler(signal.SIGTERM, None)
-                    taken.append(len(tracer._taken))
+                    unfinished.append(tracer._chunk_unfinished)
 
             tracer.add_instant(Name("event"))
             with (
                 unittest.mock.patch.object(
-                    tracer, "exit_routine", lambda: taken.append(len(tracer._taken))
+                    tracer,
+                    "exit_routine",
+                    lambda: unfinished.append(tracer._chunk_unfinished),
                 ),
                 unittest.mock.patch("viztracer.viztracer.signal.signal"),
                 unittest.mock.patch("viztracer.viztracer.os.kill") as kill,
             ):
                 tracer.flush()
             kill.assert_called_once_with(os.getpid(), signal.SIGTERM)
-            self.assertEqual(taken, [0, 1])
+            self.assertEqual(unfinished, [True, False])
             tracer.stop()
             tracer.save()
             chunks = server.read_chunks(server.conn)
         self.assertEqual(names(chunks[0][0]), ["event"])
 
     @contextlib.contextmanager
-    def interrupt(self, where, handler):
-        # Run handler like a signal handler that interrupts flush(), once.
-        # Handlers run after calls, so patch what flush() calls
-        module = "viztracer.viztracer"
+    def interrupt(self, tracer, where, handler):
+        # Run handler like a signal handler that interrupts flush() or sync(),
+        # once. Handlers run after calls, so patch what these call
         handlers = [handler]
 
         def run_handler():
@@ -357,106 +424,130 @@ class TestFlush(CmdlineTmpl):
                 run_handler()
             return map(func, *args)
 
-        dump_metadata = VizTracer._dump_metadata
+        def wrap(name, func):
+            def wrapper(*args):
+                result = func(*args)
+                if where == name:
+                    run_handler()
+                return result
 
-        def fake_dump_metadata(tracer):
-            if where == "make_chunk":
-                run_handler()
-            return dump_metadata(tracer)
+            return wrapper
 
+        class Socket:
+            # Sends a part of the data before the handler runs
+            def __init__(self, sock):
+                self.sock = sock
+
+            def __getattr__(self, name):
+                return getattr(self.sock, name)
+
+            def sendall(self, data):
+                if where == "send" and handlers and len(data) > 1:
+                    self.sock.sendall(data[: len(data) // 2])
+                    run_handler()
+                    data = data[len(data) // 2 :]
+                self.sock.sendall(data)
+
+        tracer.report_socket = Socket(tracer.report_socket)
         with (
-            unittest.mock.patch(f"{module}.map", fake_map, create=True),
-            unittest.mock.patch.object(VizTracer, "_dump_metadata", fake_dump_metadata),
+            unittest.mock.patch("viztracer.viztracer.map", fake_map, create=True),
+            unittest.mock.patch.object(
+                tracer, "_dump_and_swap", wrap("dump", tracer._dump_and_swap)
+            ),
+            unittest.mock.patch.object(
+                tracer, "_dump_metadata", wrap("trailer", tracer._dump_metadata)
+            ),
         ):
             yield
         self.assertEqual(handlers, [])
 
     def test_interrupted_flush(self):
-        def interrupt():
-            raise KeyboardInterrupt
-
-        # The large event takes several send()
         for where, size, action in itertools.product(
-            ("acquire", "_dump_and_swap", "make_chunk", "send"),
+            ("acquire", "dump", "trailer", "send"),
             (1, 3 << 20),
-            ("raise", "flush", "save"),
+            ("raise", "flush", "save", "restart"),
         ):
             with (
                 self.subTest(where=where, size=size, action=action),
                 self.tracer(log_sparse=True) as (tracer, server),
             ):
                 chunks = []
-                reader = threading.Thread(
-                    target=lambda: chunks.extend(server.read_chunks(server.conn))
-                )
-                reader.start()
+                readers = []
 
-                def flush():
-                    tracer.add_instant("in handler")
-                    tracer.flush()
-                    tracer.add_instant("after handler")
+                def read():
+                    conn = server.conn
+                    reader = threading.Thread(
+                        target=lambda: chunks.extend(server.read_chunks(conn))
+                    )
+                    reader.start()
+                    readers.append(reader)
 
-                def save():
+                def handler():
+                    if action == "raise":
+                        raise KeyboardInterrupt
+                    elif action == "flush":
+                        tracer.add_instant("in handler")
+                        # It only works before the other flush() has started
+                        self.assertEqual(tracer.flush(), where == "acquire")
+                        self.assertFalse(tracer.sync() and where != "acquire")
+                        return
                     # Like at exit, it doesn't start the tracer again
                     tracer.stop()
                     tracer.save()
+                    if action == "restart":
+                        thread = threading.Thread(target=server.accept)
+                        thread.start()
+                        tracer.start()
+                        thread.join()
+                        read()
 
+                read()
+                first = server.conn
+                tracer.add_instant("before")
+                tracer.flush()
                 tracer.add_instant("event", "x" * size)
-                expected = ["event"]
-                if action == "raise":
-                    with self.interrupt(where, interrupt):
+                with self.interrupt(tracer, where, handler):
+                    if action == "raise":
                         with self.assertRaises(KeyboardInterrupt):
                             tracer.flush()
-                elif action == "flush":
-                    expected += ["in handler", "after handler"]
-                    with self.interrupt(where, flush):
-                        tracer.flush()
-                else:
-                    with self.interrupt(where, save):
-                        tracer.flush()
-                self.assertFalse(tracer._flush_lock._is_owned())
+                    else:
+                        flushed = tracer.flush()
+                        if action == "flush":
+                            self.assertTrue(flushed)
+                        elif where != "acquire":
+                            self.assertFalse(flushed)
+                self.assertFalse(tracer._connection_lock._is_owned())
+                self.assertFalse(tracer._connection_busy)
+                self.assertEqual(tracer._started, action != "save")
                 if action != "save":
-                    self.assertTrue(tracer._started)
+                    tracer.add_instant("after")
+                    tracer.flush()
+                    self.assertTrue(tracer.sync())
                     tracer.stop()
                     tracer.save()
-                reader.join()
+                for reader in readers:
+                    reader.join()
+                first.close()
                 recorded = [n for events, _ in chunks for n in names(events)]
+                # The handler cut off the chunk
+                lost = where != "acquire" and action != "flush"
+                expected = (
+                    ["before"]
+                    + ["event"] * (not lost)
+                    + ["in handler"] * (action == "flush")
+                    + ["after"] * (action != "save")
+                )
                 self.assertEqual(
                     sorted(n for n in recorded if n != "viztracer flush"),
                     sorted(expected),
                 )
-
-    def test_restart_in_interrupted_flush(self):
-        # The handler saves and starts again with a new connection
-        for where in ("_dump_and_swap", "make_chunk", "send"):
-            with (
-                self.subTest(where=where),
-                self.tracer(log_sparse=True) as (tracer, server),
-            ):
-                first = server.conn
-
-                def restart():
-                    tracer.stop()
-                    tracer.save()
-                    thread = threading.Thread(target=server.accept)
-                    thread.start()
-                    tracer.start()
-                    thread.join()
-                    tracer.add_instant("second")
-
-                tracer.add_instant("first")
-                with self.interrupt(where, restart):
-                    tracer.flush()
-                self.assertTrue(tracer._started)
-                tracer.stop()
-                tracer.save()
-                for conn, name in ((first, "first"), (server.conn, "second")):
-                    chunks = server.read_chunks(conn)
-                    recorded = [n for events, _ in chunks for n in names(events)]
-                    self.assertEqual(
-                        [n for n in recorded if n != "viztracer flush"], [name]
-                    )
-                first.close()
+                truncated = [
+                    trailer["metadata"].get("viztracer_truncated_pids")
+                    for _, trailer in chunks
+                ]
+                self.assertEqual(
+                    [pids for pids in truncated if pids], [[os.getpid()]] * lost
+                )
 
     def test_sync(self):
         with self.tracer(log_sparse=True) as (tracer, server):
@@ -500,7 +591,7 @@ class TestFlush(CmdlineTmpl):
             done = threading.Event()
 
             def hold_lock():
-                with tracer._flush_lock:
+                with tracer._connection_lock:
                     locked.set()
                     done.wait(30)
 
@@ -549,48 +640,6 @@ class TestFlush(CmdlineTmpl):
             self.assertEqual(len(replies), 3)
         self.assertEqual(names(chunks[-1][0]), ["viztracer flush"])
 
-    def test_sync_leftover(self):
-        # sync() sends what an interrupted flush() left, until its timeout
-        def interrupt():
-            raise KeyboardInterrupt
-
-        with self.tracer(log_sparse=True) as (tracer, server):
-            tracer.add_instant("large", "x" * (30 << 20))
-            with self.interrupt("send", interrupt):
-                with self.assertRaises(KeyboardInterrupt):
-                    tracer.flush()
-            self.assertFalse(tracer.sync(0))
-
-            # The server is slow, but never so slow that one send() times out
-            stop = threading.Event()
-            received = []
-
-            def read_slowly():
-                while not stop.wait(0.05):
-                    received.append(server.conn.recv(1 << 16))
-
-            reader = threading.Thread(target=read_slowly)
-            reader.start()
-            start = time.monotonic()
-            self.assertFalse(tracer.sync(0.5))
-            self.assertLess(time.monotonic() - start, 5)
-            self.assertTrue(tracer._started)
-            stop.set()
-            reader.join()
-
-            def read():
-                while not received[-1].endswith(b"\x01"):
-                    received.append(server.conn.recv(1 << 20))
-                server.conn.sendall(b"\n")
-
-            reader = threading.Thread(target=read)
-            reader.start()
-            self.assertTrue(tracer.sync(float("inf")))
-            reader.join()
-        events, _, end = b"".join(received).split(b"\0")
-        self.assertEqual(end, b"\x01")
-        self.assertEqual(names(json.loads(b"[" + events + b"]")), ["large"])
-
     def test_interrupted_sync(self):
         for where, action in itertools.product(
             ("acquire", "send", "recv"), ("raise", "flush", "sync", "save", "restart")
@@ -615,9 +664,10 @@ class TestFlush(CmdlineTmpl):
                         raise KeyboardInterrupt
                     elif action == "flush":
                         tracer.add_instant("in handler")
-                        tracer.flush()
+                        # They only work before the other sync() has started
+                        self.assertEqual(tracer.flush(), where == "acquire")
                     elif action == "sync":
-                        self.assertTrue(tracer.sync())
+                        self.assertEqual(tracer.sync(), where == "acquire")
                     else:
                         tracer.stop()
                         tracer.save()
@@ -633,7 +683,7 @@ class TestFlush(CmdlineTmpl):
                 tracer.add_instant("event")
                 tracer.flush()
                 start = time.monotonic()
-                with self.interrupt(where, handler):
+                with self.interrupt(tracer, where, handler):
                     if action == "raise":
                         with self.assertRaises(KeyboardInterrupt):
                             tracer.sync()
@@ -644,8 +694,8 @@ class TestFlush(CmdlineTmpl):
                         elif action == "save":
                             self.assertFalse(synced)
                 self.assertLess(time.monotonic() - start, 10)
-                self.assertFalse(tracer._flush_lock._is_owned())
-                self.assertFalse(tracer._flushing)
+                self.assertFalse(tracer._connection_lock._is_owned())
+                self.assertFalse(tracer._connection_busy)
                 if action != "save":
                     self.assertTrue(tracer._started)
                     self.assertTrue(tracer.sync())
@@ -687,7 +737,7 @@ class TestFlush(CmdlineTmpl):
             tracer.add_instant("large", "x" * (30 << 20))
             flush = threading.Thread(target=tracer.flush)
             flush.start()
-            while not tracer._flushing:
+            while tracer._flushing_thread is None:
                 time.sleep(0.01)
 
             def save():
@@ -876,9 +926,10 @@ class TestFlushSignals(CmdlineTmpl):
             self.assertEqual(proc.stdout.readline(), "interrupted\n")
             chunks, _, err = self.finish(proc, server)
         self.assertEqual(proc.returncode, 0, err)
+        # The handler cut off the first chunk
         self.assertEqual(
             [names(events) for events, _ in chunks],
-            [["large"], ["after"], ["viztracer flush"]],
+            [["after"], ["viztracer flush"]],
         )
 
     def test_sigterm_while_dumping(self):
@@ -945,6 +996,92 @@ class TestFlushSignals(CmdlineTmpl):
             check_func=check,
         )
 
+    def test_flush_in_frequent_handler(self):
+        # The handlers must not wait for the flush() of the other thread, they
+        # would interrupt each other forever
+        script = """
+            import signal, threading
+            from viztracer import get_tracer
+            tracer = get_tracer()
+            stop = threading.Event()
+            signal.signal(signal.SIGALRM, lambda *_: tracer.flush())
+
+            def work(count):
+                for i in range(count):
+                    tracer.add_instant("event")
+
+            def flush():
+                while not stop.is_set():
+                    tracer.flush()
+                    work(1000)
+
+            thread = threading.Thread(target=flush)
+            thread.start()
+            signal.setitimer(signal.ITIMER_REAL, 0.001, 0.001)
+            work(100000)
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            stop.set()
+            thread.join()
+        """
+
+        def check(data):
+            counts = {}
+            for event in data["traceEvents"]:
+                if event["ph"] == "i":
+                    counts[event["tid"]] = counts.get(event["tid"], 0) + 1
+            self.assertIn(100000, counts.values())
+
+        self.template(
+            ["viztracer", "--log_sparse", "--stream_interval", "60", "cmdline_test.py"],
+            script=script,
+            check_func=check,
+        )
+
+    def test_flush_threads_in_child(self):
+        # The threads of a forked child use the same lock
+        script = """
+            import os, threading
+            from viztracer import get_tracer
+            tracer = get_tracer()
+
+            def work(idx):
+                for i in range(20):
+                    barrier.wait()
+                    tracer.add_instant(f"{idx}-{i}")
+                    tracer.flush()
+
+            for _ in range(5):
+                pid = os.fork()
+                if pid == 0:
+                    errors = []
+                    threading.excepthook = errors.append
+                    barrier = threading.Barrier(8, timeout=20)
+                    threads = [
+                        threading.Thread(target=work, args=(i,)) for i in range(8)
+                    ]
+                    for thread in threads:
+                        thread.start()
+                    for thread in threads:
+                        thread.join()
+                    assert tracer.flush()
+                    os._exit(len(errors))
+                assert os.waitpid(pid, 0)[1] == 0
+        """
+
+        def check(data):
+            events = [
+                (e["pid"], e["name"]) for e in data["traceEvents"] if e["ph"] == "i"
+            ]
+            self.assertEqual(len(events), 5 * 8 * 20)
+            self.assertEqual(len(set(events)), len(events))
+
+        self.template(
+            ["viztracer", "--log_sparse", "--stream_interval", "60", "cmdline_test.py"],
+            script=script,
+            check_func=check,
+            expected_stderr="Process ids",
+        )
+
     def test_fork_without_hooks(self):
         # The child doesn't send to the connection of its parent, and doesn't
         # wait for a lock that another thread of the parent held
@@ -993,41 +1130,6 @@ class TestFlushSignals(CmdlineTmpl):
         self.assertEqual(
             [names(events) for events, _ in chunks], [["large"], ["viztracer flush"]]
         )
-
-    def test_main_process_sigterm_while_dumping(self):
-        # The main process raises SystemExit out of flush()
-        script = """
-            import os, signal
-            from viztracer import get_tracer
-
-            class Name(str):
-                def __del__(self):
-                    os.kill(os.getpid(), signal.SIGTERM)
-
-            tracer = get_tracer()
-            tracer.add_instant("before")
-            tracer.add_instant(Name("event"))
-            try:
-                tracer.flush()
-            finally:
-                tracer.add_instant("cleanup")
-            tracer.add_instant("not reached")
-        """
-
-        def check(data):
-            self.assertEqual(
-                [e["name"] for e in data["traceEvents"] if e["ph"] == "i"],
-                ["before", "event", "cleanup"],
-            )
-            self.assertNotIn("viztracer_truncated_pids", data["metadata"])
-
-        result = self.template(
-            ["viztracer", "--log_sparse", "--stream_interval", "60", "cmdline_test.py"],
-            script=script,
-            success=False,
-            check_func=check,
-        )
-        self.assertEqual(result.returncode, -signal.SIGTERM)
 
     def test_fork_while_dumping(self):
         script = """

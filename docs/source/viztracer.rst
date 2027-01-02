@@ -192,14 +192,18 @@ VizTracer
 
         Send the events recorded so far to the report server without stopping the tracer. They are in the report
         even if the process is killed or exits with ``os._exit()`` later. Calls that are still running are only
-        recorded when they return. Does nothing if the tracer is stopped or not connected to the report server.
+        recorded when they return. Returns ``True`` when they are sent or there is nothing to send.
+
+        It never waits for another :py:meth:`flush`, :py:meth:`sync` or :py:meth:`save`. If one is running, in any
+        thread, it returns ``False`` and the events stay in the buffer for the next one. So a signal handler can call
+        it. It also returns ``False`` if the tracer is not connected to the report server.
 
         Needs a ``stream_interval`` above ``0`` and a report server, so either ``ignore_multiprocess=False`` or a
         ``report_endpoint``. Raises ``RuntimeError`` if ``stream_interval`` is ``0``.
 
-        A signal handler can call it, also when it interrupts another ``flush()``. If another thread is in
-        ``flush()``, it waits up to 30 seconds for that. The data of plugins and ``log_torch`` is only sent by
-        :py:meth:`save`.
+        If a signal handler raises an exception or calls :py:meth:`save` during a ``flush()``, the events of that
+        ``flush()`` are lost, and the report warns about it. The ``SIGTERM`` handler of VizTracer waits for the
+        ``flush()`` instead. The data of plugins and ``log_torch`` is only sent by :py:meth:`save`.
 
         The other threads keep running and are still traced. The trace shows how long it took as ``viztracer flush``.
         If the report server doesn't take the data for 30 seconds, the process continues without tracing.
@@ -218,7 +222,7 @@ VizTracer
         * The tracer is not connected to the report server, or the connection broke. If it broke, the process continues
           without tracing.
         * A signal handler called :py:meth:`save` while this waited, or this is called in a signal handler that
-          interrupted :py:meth:`save`.
+          interrupted :py:meth:`flush`, :py:meth:`sync` or :py:meth:`save`.
 
         Call it after :py:meth:`flush` when the process is about to be killed or to call ``os._exit()``:
 
@@ -228,11 +232,15 @@ VizTracer
             tracer.sync()
             os._exit(0)
 
+        If other threads also call :py:meth:`flush`, check that it returned ``True`` first. The report still lists the
+        process as one that didn't save its trace, as the report server can't know that nothing is missing.
+
         It doesn't send new events. The report server handles one process at a time, so this can take a while when
         many processes send their trace. Raises ``RuntimeError`` if ``stream_interval`` is ``0``.
 
-        While it waits, :py:meth:`flush` and :py:meth:`save` in other threads wait for it. After a timeout,
-        :py:meth:`save` waits up to 30 seconds for the late reply.
+        While it waits, :py:meth:`flush` returns ``False`` and :py:meth:`save` in other threads waits for it. After a
+        timeout, :py:meth:`save` waits up to 30 seconds for the late reply. Don't call it in a handler of a signal
+        that comes often, as the handlers would interrupt each other while they wait.
 
     .. py:method:: enable_thread_tracing()
 

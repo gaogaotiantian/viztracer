@@ -47,7 +47,7 @@ from .patch import (
     uninstall_all_hooks,
     unpatch_multiprocessing_pool,
 )
-from .report_server import SYNC_MARKER, ReportServer
+from .report_server import DROP_MARKER, SYNC_MARKER, ReportServer
 from .report_writer import EventWriter, Functions, ReportWriter, Trailer
 from .util import (
     check_report_name,
@@ -236,21 +236,16 @@ class VizTracer(Tracer):
             if (endpoint := os.getenv("VIZTRACER_REPORT_SERVER_ENDPOINT")) is not None:
                 self.report_endpoint = endpoint
 
-        # Held while sending to the report server, see _get_flush_lock()
-        self._flush_lock = threading.RLock()
-        self._flush_lock_pid = os.getpid()
-        # The thread with the lock is in flush() or save(). If they are set when
-        # it takes the lock again, a signal handler interrupted it
-        self._flushing = False
-        self._saving = False
-        # The events that flush() took from the buffer and has not put in a
-        # chunk yet
-        self._taken: list[tuple[io.BytesIO, DumpResult]] = []
-        # The thread that takes events from the buffer in flush()
-        self._flush_taking_thread: int | None = None
+        # Held while using the connection to the report server
+        self._connection_lock = threading.RLock()
+        # If this is set when a thread takes the lock again, a signal handler
+        # interrupted flush(), sync() or save() in that thread
+        self._connection_busy = False
+        # The thread that is in flush(), SIGTERM waits for it
+        self._flushing_thread: int | None = None
+        self._sigterm_deferred = False
         # The connection broke during a flush(), so there is nothing to save
         self._stream_lost = False
-        self._sigterm_deferred = False
         self._reset_stream()
 
         self._exiting = False
@@ -502,10 +497,12 @@ class VizTracer(Tracer):
             if not self.report_socket_file.readline():
                 raise ConnectionResetError("the report server closed the connection")
             if self._connection_pid != os.getpid():
-                # A forked child, they are the parent's
-                self._taken = []
-                self._flush_taking_thread = None
-                self._flushing = self._saving = False
+                # A forked child. Another thread of the parent can hold the lock,
+                # and this is the only thread now
+                self._connection_lock = threading.RLock()
+                self._connection_busy = False
+                self._flushing_thread = None
+                self._sigterm_deferred = False
             self._reset_stream()
             self._stream_lost = False
         except (OSError, ValueError) as e:
@@ -528,9 +525,13 @@ class VizTracer(Tracer):
         # The state of flush() for a new connection. A process forked without
         # our hooks inherits the connection, but it must not send to it
         self._connection_pid = os.getpid()
-        # The chunk that is being sent, and the sizes of what was sent of it
-        self._chunk: tuple[memoryview, list[int]] | None = None
-        # The functions in the previous chunks
+        # A flush() has not sent its whole chunk. If it's not running anymore, an
+        # exception or a handler that saves cut it off
+        self._chunk_unfinished = False
+        # The events of a flush() were lost that way
+        self._chunk_dropped = False
+        # What the previous chunks have
+        self._sent_thread_names = False
         self._sent_functions: Functions = {}
         # The sizes of the SYNC_MARKERs we sent, and the server's replies to them
         self._sent_syncs: list[int] = []
@@ -852,22 +853,19 @@ class VizTracer(Tracer):
             writer.add_events(plugin_data["traceEvents"], {})
             writer.plugin_metadata.update(plugin_data["metadata"])
 
-    def flush(self) -> None:
+    def flush(self) -> bool:
         """
         Send the events recorded so far to the report server as a chunk, see
         ReportServer._read_chunks(). The other threads keep tracing.
 
-        A signal handler can run in the middle of this and
-          * raise. The next flush() or save() sends what is left.
-          * flush(), sync() or save(), then exit or return here. It sends what is
-            left on a new socket object and closes ours, so our next send() fails
-            instead of repeating data. See _send_chunks().
-        Handlers only run after calls, at the start of functions and in loops, so
-        the assignments that belong together have no call in between.
+        Returns False if it didn't, because we are not connected or another
+        flush(), sync() or save() is running. It doesn't wait for that: if it's
+        called from a signal handler, that one can be in the same thread, and
+        waiting handlers that interrupt each other would never end.
         """
         if self.stream_interval <= 0:
             raise RuntimeError("flush() only works with stream_interval above 0")
-        self._use_connection(self._flush, FLUSH_TIMEOUT)
+        return self._use_connection(self._flush, 0)
 
     def sync(self, timeout: float = FLUSH_TIMEOUT) -> bool:
         """
@@ -884,49 +882,92 @@ class VizTracer(Tracer):
         # A socket can't wait longer than 2**31 ms, this is 11 days
         timeout = min(timeout, 1_000_000)
         deadline = time.monotonic() + timeout
-        return self._use_connection(lambda: self._sync(deadline), timeout)
+        return self._use_connection(lambda sock: self._sync(sock, deadline), timeout)
 
-    def _use_connection(self, func: Callable[[], bool], timeout: float) -> bool:
-        # Call func, which uses the connection to the report server. Returns
-        # False if it can't. timeout is for the other threads that use it
-        lock = self._get_flush_lock()
+    def _use_connection(
+        self, func: Callable[[socket.socket], bool], timeout: float
+    ) -> bool:
+        # Call func with the connection to the report server. Returns False if
+        # it can't. timeout is for the other threads that use it
+        if self._connection_pid != os.getpid():
+            # Forked without our hooks, it's the connection of the parent
+            return False
+        lock = self._connection_lock
         acquired: list[bool] = []
         try:
-            # If another thread is flushing, wait until its chunk is sent: the
-            # caller may be about to kill the process. If a handler raises, we
-            # still know whether we have the lock
+            # In one call, so we know whether we have the lock if a handler raises
             acquired.extend(map(lock.acquire, (True,), (timeout,)))
-            if (
-                True not in acquired
-                or self._saving
-                or self.report_socket is None
-                or self._connection_pid != os.getpid()
-            ):
-                # Another thread has it, a handler called us in save(), not
-                # tracing or not our connection
+            sock = self.report_socket
+            if True not in acquired or self._connection_busy or sock is None:
                 return False
-            interrupted = self._flushing
-            self._flushing = True
+            self._connection_busy = True
             try:
-                if interrupted:
-                    self._replace_socket()
-                return func()
+                return func(sock)
             except OSError as exc:
-                self._lose_stream(exc)
+                # If it's another socket, a handler saved the trace and closed ours
+                if self.report_socket is sock:
+                    self._lose_stream(exc)
                 return False
             finally:
-                self._flushing = interrupted
+                self._connection_busy = False
         finally:
             if True in acquired:
                 lock.release()
 
-    def _flush(self) -> bool:
-        start = self.getts()
-        self._take_events()
-        taken = self.getts()
-        total_events = self._send_chunks(FLUSH_TIMEOUT)
-        end = self.getts()
-        if total_events:
+    def _flush(self, sock: socket.socket) -> bool:
+        self._flushing_thread = threading.get_ident()
+        try:
+            start = self.getts()
+            unfinished = self._chunk_unfinished
+            self._chunk_unfinished = True
+            file = io.BytesIO()
+            result = self._dump_and_swap(
+                file,
+                self._get_pid(),
+                self._get_process_name(),
+                unfinished or not self._sent_thread_names,
+            )
+            if self.report_socket is not sock:
+                # The dump ran code that forked, or a handler saved the trace
+                return False
+            if result is None:
+                self._chunk_unfinished = unfinished
+                return True
+            dumped = self.getts()
+            # The server needs every function once
+            sent = self._sent_functions
+            functions: Functions = {
+                name: location
+                for name, location in result["functions"].items()
+                if name not in sent or (location is not None and sent[name] is None)
+            }
+            trailer: Trailer = {
+                "metadata": {
+                    "viztracer_overflow": result["overflow"],
+                    **self._dump_metadata(),
+                },
+                "functions": functions,
+                "total_events": result["event_count"],
+                "pid": self._get_pid(),
+            }
+            if self.report_server_process is not None:
+                trailer["output_file"] = self._default_output_file()
+
+            sock.settimeout(FLUSH_TIMEOUT)
+            if unfinished:
+                self._drop_chunk(sock)
+            end_of_chunk = b"\0%b\0" % json.dumps(trailer).encode("utf-8")
+            for data in (memoryview(file.getvalue()), end_of_chunk):
+                # The timeout is for each sendall()
+                for offset in range(0, len(data), 1 << 20):
+                    sock.sendall(data[offset : offset + (1 << 20)])
+            if self.report_socket is not sock:  # pragma: no cover
+                # A handler saved the trace after we sent everything
+                return False
+            self._chunk_unfinished = False
+            self._sent_thread_names = True
+            self._sent_functions.update(functions)
+            end = self.getts()
             self.add_raw(
                 {
                     "ph": "X",
@@ -935,173 +976,50 @@ class VizTracer(Tracer):
                     "ts": start,
                     "dur": end - start,
                     "args": {
-                        "events": total_events,
-                        "dump_us": taken - start,
-                        "send_us": end - taken,
+                        "events": result["total_entries"],
+                        "dump_us": dumped - start,
+                        "send_us": end - dumped,
                     },
                 }
             )
-        return True
-
-    def _sync(self, deadline: float) -> bool:
-        try:
-            # What an interrupted flush() left
-            self._send_chunks(FLUSH_TIMEOUT, deadline)
-            return self._wait_for_server(deadline)
-        except (TimeoutError, BlockingIOError):
-            # The server is busy. The reply can still come, see _send_report()
-            return False
-
-    def _wait_for_server(self, deadline: float, send: bool = True) -> bool:
-        # Send a SYNC_MARKER and wait for the replies to all we sent. They come in
-        # order, so then the server has read what is before the last marker.
-        # Without send, only wait for the replies
-        sent, replies = self._sent_syncs, self._sync_replies
-        while (sock := self.report_socket) is not None and self._sent_syncs is sent:
-            try:
-                sock.settimeout(max(deadline - time.monotonic(), 0))
-                if send:
-                    # In one call, like in _send_chunks()
-                    sent.extend(map(sock.send, (SYNC_MARKER,)))
-                    send = False
-                elif len(replies) >= len(sent):
-                    return True
-                else:
-                    replies.extend(map(sock.recv, (1,)))
-                    if b"" in replies:
-                        raise ConnectionResetError("the report server closed it")
-            except OSError:
-                if self.report_socket is sock:
-                    raise
-                # A handler closed it, continue with the current state
-        # A handler saved the trace
-        return False
-
-    def _get_flush_lock(self) -> threading.RLock:
-        if self._flush_lock_pid != os.getpid():
-            # Another thread can hold the lock when a process forks
-            self._flush_lock = threading.RLock()
-            self._flush_lock_pid = os.getpid()
-        return self._flush_lock
-
-    def _replace_socket(self) -> None:
-        # Close the socket object of the flush() that we interrupted, but keep
-        # the connection
-        sock = self.report_socket
-        assert sock is not None
-        new_sock = sock.dup()
-        new_file = new_sock.makefile("rwb")
-        new_sock.close()  # new_file keeps it open, like in connect_report_server()
-        old_file = self.report_socket_file
-        if self.report_socket is sock:
-            self.report_socket = new_sock
-            self.report_socket_file = new_file
-        else:  # pragma: no cover
-            # Another handler did it
-            old_file = new_file
-        if old_file is not None:
-            old_file.close()
-
-    def _take_events(self) -> None:
-        # Move the events from the buffer to _taken. This is one call of C code,
-        # so no handler runs between taking the events and keeping them, except
-        # in Python code that the dump runs. It can't stop the tracer then
-        previous = self._flush_taking_thread
-        self._flush_taking_thread = threading.get_ident()
-        try:
-            self._taken.extend(
-                filter(
-                    None,
-                    map(
-                        self._dump_and_swap,
-                        (io.BytesIO(),),
-                        (self._get_pid(),),
-                        (self._get_process_name(),),
-                    ),
-                )
-            )
+            return True
         finally:
-            self._flush_taking_thread = previous
+            self._flushing_thread = None
             if self._sigterm_deferred:
                 self._sigterm_deferred = False
                 self._sigterm_handler(signal.SIGTERM, sys._getframe())
 
-    def _send_chunks(self, timeout: float | None, deadline: float | None = None) -> int:
-        # Send _chunk and what is in _taken. Returns the number of events in the
-        # chunks this made. timeout is for the server to accept any data,
-        # deadline is for everything
-        total_events = 0
-        while (sock := self.report_socket) is not None:
-            chunk = self._chunk
-            if chunk is None:
-                if not self._taken:
-                    break
-                total_events += self._make_chunk(self._taken[0])
-                continue
-            data, sent_sizes = chunk
-            try:
-                sock.settimeout(timeout)
-                while (offset := sum(sent_sizes)) < len(data):
-                    if deadline is not None:
-                        if (timeout := deadline - time.monotonic()) <= 0:
-                            raise TimeoutError
-                        sock.settimeout(timeout)
-                    # In one call, so no sent data is missing in sent_sizes
-                    sent_sizes.extend(
-                        map(sock.send, (data[offset : offset + (1 << 20)],))
-                    )
-                sock.settimeout(None)
-            except OSError:
-                if self.report_socket is sock:
-                    raise
-                # A handler closed it, continue with the current state
-                continue
-            if self._chunk is chunk:
-                self._chunk = None
-        return total_events
+    def _drop_chunk(self, sock: socket.socket) -> None:
+        # Tell the server to drop what it has of the unfinished chunk
+        sock.sendall(DROP_MARKER)
+        self._chunk_dropped = True
 
-    def _make_chunk(self, taken: "tuple[io.BytesIO, DumpResult]") -> int:
-        # Make _chunk of the first events in _taken. Returns how many, or 0 if a
-        # handler did it
-        file, result = taken
-        # The server needs every function once
-        sent = self._sent_functions
-        functions: Functions = {
-            name: location
-            for name, location in result["functions"].items()
-            if name not in sent or (location is not None and sent[name] is None)
-        }
-        trailer: Trailer = {
-            "metadata": {
-                "viztracer_overflow": result["overflow"],
-                **self._dump_metadata(),
-            },
-            "functions": functions,
-            "total_events": result["event_count"],
-            "pid": self._get_pid(),
-        }
-        if self.report_server_process is not None:
-            trailer["output_file"] = self._default_output_file()
-        data = b"\0".join((file.getbuffer(), json.dumps(trailer).encode("utf-8"), b""))
-        chunk: tuple[memoryview, list[int]] = (memoryview(data), [])
-        if (
-            self._chunk is not None
-            or not self._taken
-            or self._taken[0] is not taken
-            or self._sent_functions is not sent
-        ):
-            return 0
-        self._chunk = chunk
-        del self._taken[0]
-        sent.update(functions)
-        return result["total_entries"]
+    def _sync(self, sock: socket.socket, deadline: float) -> bool:
+        try:
+            sock.settimeout(max(deadline - time.monotonic(), 0))
+            # In one call, so they are right if a handler raises
+            self._sent_syncs.extend(map(sock.send, (SYNC_MARKER,)))
+            self._read_sync_replies(sock, deadline)
+            return True
+        except (TimeoutError, BlockingIOError):
+            # The server is busy. The reply can still come, see _send_report()
+            return False
+
+    def _read_sync_replies(self, sock: socket.socket, deadline: float) -> None:
+        # They come in order, so after the last one the server has read what is
+        # before the last marker
+        sent, replies = self._sent_syncs, self._sync_replies
+        while len(replies) < len(sent):
+            sock.settimeout(max(deadline - time.monotonic(), 0))
+            replies.extend(map(sock.recv, (1,)))
+            if b"" in replies:
+                raise ConnectionResetError("the report server closed it")
 
     def _lose_stream(self, exc: OSError) -> None:
         # The server is gone or stuck. It keeps the chunks it has. Run the
         # program without tracing instead of blocking it again
         self._stream_lost = True
         self._close_report_socket()
-        self._taken = []
         self._reset_stream()
         with contextlib.suppress(OSError, ValueError):
             sys.stderr.write(
@@ -1175,25 +1093,27 @@ class VizTracer(Tracer):
             output_file = self._default_output_file()
 
         error = None
-        lock = self._get_flush_lock()
+        if self._connection_pid != os.getpid():
+            # Forked without our hooks, another thread of the parent can hold it
+            self._connection_lock = threading.RLock()
+        lock = self._connection_lock
         acquired: list[bool] = []
+        busy = False
         try:
-            # Another thread may be in flush(), see there
+            # Wait for a flush() in another thread, see _use_connection(). If a
+            # handler called us in a flush(), its chunk is dropped
             acquired.extend(map(lock.acquire, (True,)))
-            self._saving = True
+            busy, self._connection_busy = self._connection_busy, True
             if self.report_socket_file is not None:
                 self._send_report(self.report_socket_file, output_file)
         except OSError as exc:
             # The server died, or the traced program closed our socket
             error = f"Unable to send the trace to the report server: {exc}"
         finally:
-            self._saving = False
             if True in acquired:
+                self._connection_busy = busy
                 try:
                     self._close_report_socket()
-                    # It can have events if sending failed. An interrupted
-                    # flush() adds to this list, so keep it
-                    self._taken.clear()
                     self._stream_lost = False
                 finally:
                     lock.release()
@@ -1235,16 +1155,19 @@ class VizTracer(Tracer):
 
     def _send_report(self, file: io.BufferedRWPair, output_file: str) -> None:
         # Send the last chunk, which has no pid and no NUL at the end
-        if self.stream_interval > 0 and self._connection_pid == os.getpid():
-            self._send_chunks(None)
-            if len(self._sync_replies) < len(self._sent_syncs):
-                # A sync() timed out. If we close the connection with an unread
-                # reply, the server can lose the data it has not read
-                with contextlib.suppress(OSError):
-                    self._wait_for_server(time.monotonic() + FLUSH_TIMEOUT, send=False)
-            if self.report_socket is not None:
-                # An interrupted flush() may have left its timeout
-                self.report_socket.settimeout(None)
+        sock = self.report_socket
+        if (
+            self.stream_interval > 0
+            and sock is not None
+            and self._connection_pid == os.getpid()
+        ):
+            # A sync() can have timed out. If we close the connection with an
+            # unread reply, the server can lose the data it has not read
+            with contextlib.suppress(OSError):
+                self._read_sync_replies(sock, time.monotonic() + FLUSH_TIMEOUT)
+            sock.settimeout(None)
+            if self._chunk_unfinished:
+                self._drop_chunk(sock)
         writer = EventWriter(cast(BinaryIO, file))
         self._write_events(writer)
         trailer: Trailer = {
@@ -1252,6 +1175,8 @@ class VizTracer(Tracer):
             "functions": writer.functions,
             "total_events": writer.total_events,
         }
+        if self._chunk_dropped:
+            trailer["metadata"]["viztracer_truncated_pids"] = [self._get_pid()]
         if writer.plugin_metadata:
             trailer["plugin_metadata"] = writer.plugin_metadata
         if self.report_server_process is not None:
@@ -1313,9 +1238,9 @@ class VizTracer(Tracer):
         # SIGTERM in util._exit_function() or while saving, let the exit
         # finish, exit_routine() terminates the process by SIGTERM after it
         self._sigterm_received = True
-        if self._flush_taking_thread == threading.get_ident():
-            # The code that flush() runs then can't stop the tracer. flush() calls
-            # this again after that
+        if self._flushing_thread == threading.get_ident():
+            # Saving now would drop the chunk. flush() calls this again when it
+            # has sent it
             self._sigterm_deferred = True
             return
         exit_funcs = (self.exit_routine, multiprocessing.util._exit_function)  # type: ignore[attr-defined]

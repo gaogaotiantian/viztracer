@@ -658,6 +658,21 @@ class TestReportServerChunks(CmdlineTmpl):
         self.assertChunks(report, ["a", "a", "a", "b"])
         self.assertNotIn("viztracer_truncated_pids", report["metadata"])
 
+    def test_drop_marker(self):
+        # It drops what came after the last complete chunk
+        with self.server() as (endpoint, _, finish):
+            with self.connect(endpoint) as sock:
+                dropped = self.chunk("dropped", pid=1)
+                nul_offset = dropped.index(b"\0")
+                for size in (0, 5, nul_offset, nul_offset + 1, nul_offset + 5):
+                    sock.sendall(dropped[:size] + b"\x02" + self.chunk("a", pid=1))
+                # In another recv()
+                sock.sendall(dropped[:5] + b"\x01")
+                self.assertEqual(sock.recv(1), b"\n")
+                sock.sendall(b"\x02\x02" + self.chunk("b", last=True))
+            report, _, _ = finish()
+        self.assertChunks(report, ["a"] * 5 + ["b"])
+
     def test_killed_process(self):
         partial = self.chunk("partial", pid=42)
         nul_offset = partial.index(b"\0")
