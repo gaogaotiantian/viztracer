@@ -48,41 +48,6 @@ Log the value of a variable under a name.
 An ``int`` or ``float`` is logged as a counter, which the viewer draws as a graph over time.
 Anything else is logged as an instant event with the value printed by ``objprint``.
 
-Magic Comment
--------------
-
-With ``--magic_comment``, VizTracer logs from special comments. When you run without VizTracer,
-they are just comments, with no overhead and no dependency on ``viztracer``.
-
-.. code-block::
-
-    viztracer --magic_comment your_program.py
-
-A comment on its own line calls ``log_instant`` or ``log_var``:
-
-.. code-block:: python
-
-    # !viztracer: log_instant("start logging")
-    a = 3
-    # !viztracer: log_var("a", a)
-
-A ``# !viztracer: log`` comment after a statement logs the assigned value if the statement is
-an assignment, and an instant event with the statement as the name otherwise:
-
-.. code-block:: python
-
-    a = 3  # !viztracer: log
-    f()  # !viztracer: log
-
-Both forms take a condition:
-
-.. code-block:: python
-
-    a = 3  # !viztracer: log if a == 3
-    # !viztracer: log_var("a", a) if a == 3
-
-Magic comments only work with the ``viztracer`` command.
-
 .. _duration_event_label:
 
 Duration Event
@@ -129,4 +94,4 @@ Keep the Code Working Without VizTracer
         tracer.log_instant("cache miss")
 
 ``VizCounter``, ``VizObject`` and ``VizLoggingHandler`` take ``None`` as the tracer and do nothing then,
-and so do magic comments and ``@log_sparse``.
+and so does ``@log_sparse``.

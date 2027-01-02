@@ -121,8 +121,8 @@ VizTracer
     The arguments are also attributes of the same name. Except ``tracer_entries``, you can change them
     while the tracer is stopped. Changing what to record while tracing raises ``RuntimeError``.
 
-    ``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``, ``--log_exception``,
-    ``--magic_comment`` and ``--log_exit`` only exist on the command line.
+    ``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``, ``--log_exception``
+    and ``--log_exit`` only exist on the command line.
 
     **Control**
 

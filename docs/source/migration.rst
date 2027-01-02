@@ -62,6 +62,26 @@ report now, and it does what they were for. Just delete them.
 ``VizTracer`` raises ``TypeError`` for a removed argument, and ``viztracer`` exits with an error that
 names the removed option. In ``.viztracerrc`` they are ignored.
 
+Magic comments
+~~~~~~~~~~~~~~
+
+``--magic_comment`` is removed. ``# !viztracer:`` comments in your code do nothing now. Use ``--log_var``,
+``--log_number`` or ``--log_attr`` to log a variable without changing your code, or log from the code:
+
+.. code-block:: python
+
+    # 1.x
+    a = 3  # !viztracer: log if a == 3
+
+    # 2.0
+    from viztracer import get_tracer
+
+    a = 3
+    if tracer := get_tracer():
+        tracer.log_var("a", a, cond=a == 3)
+
+See :doc:`custom_event_intro`.
+
 The cvf format
 ~~~~~~~~~~~~~~
 
@@ -350,8 +370,8 @@ The program runs like it does with python
 Options that change the source code
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``,
-``--log_exception`` and ``--magic_comment`` only worked when ``viztracer`` ran a script in 1.x, for
+``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec`` and
+``--log_exception`` only worked when ``viztracer`` ran a script in 1.x, for
 the script and the modules that it imported without a bytecode cache. They now apply to every module
 that is compiled while tracing, including the libraries that your program imports, with ``-m`` and
 ``-c``, and in the child processes.

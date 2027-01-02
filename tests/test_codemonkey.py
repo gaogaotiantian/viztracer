@@ -32,29 +32,6 @@ class TestCodeMonkey(BaseTmpl):
         _compile = monkey.compile
         _compile(code_string, "test.py", "exec")
 
-    def test_source_processor(self):
-        monkey = CodeMonkey("test.py")
-        monkey.add_source_processor()
-        tree = compile("a = 0", "test.py", "exec", ast.PyCF_ONLY_AST)
-        _compile = monkey.compile
-        # make sure AST can compile
-        _compile(tree, "test.py", "exec")
-
-        # some unittest
-        self.assertIs(monkey.source_processor.process(tree), tree)
-        self.assertEqual(
-            monkey.source_processor.process("# !viztracer: log_instant('test')"),
-            "__viz_tracer__.log_instant('test')",
-        )
-        self.assertEqual(
-            monkey.source_processor.process("a = 3  # !viztracer: log"),
-            "a = 3  ; __viz_tracer__.log_var('a', (a))",
-        )
-        self.assertEqual(
-            monkey.source_processor.process("f()  # !viztracer: log"),
-            "f()  ; __viz_tracer__.log_instant('f()')",
-        )
-
 
 class TestAstTransformer(BaseTmpl):
     def test_invalid(self):
@@ -193,24 +170,26 @@ class TestInstrumentation(CmdlineTmpl):
 
     def test_instrumented_repr(self):
         script = """
+            from viztracer import get_tracer
+
             class P:
                 def __repr__(self):
-                    a = self  # !viztracer: log
-                    b = self  # !viztracer: log
+                    a = self
+                    get_tracer().log_var("a", a)
                     return "42"
 
             def f():
-                p = P()  # !viztracer: log
+                p = P()
+                get_tracer().log_var("p", p)
 
             f()
         """
         for args, logged in (
             (["--log_var", ".*"], "p = 42"),
             (["--log_func_exec", ".*"], "p = 42"),
-            (["--magic_comment"], '{"object": "42"}'),
         ):
             with self.subTest(args=args):
-                self.check_instrument(args, script, [logged])
+                self.check_instrument(args, script, [logged, '{"object": "42"}'])
 
     def test_raise_evaluated_once(self):
         script = """
@@ -234,57 +213,3 @@ class TestInstrumentation(CmdlineTmpl):
             script,
             ["Exception - make() = ValueError()", "Exception = None"],
         )
-
-
-class TestMagicComment(CmdlineTmpl):
-    def test_log_var(self):
-        script = textwrap.dedent("""
-            def test():
-                pass
-            # !viztracer: log_instant("test")
-            a = 3  # !viztracer: log
-            # !viztracer: log_var("a", a)
-            # !viztracer: log_var("a", a) if a == 3
-            # !viztracer: log_var("a", a) if a != 3
-            a = 3  # !viztracer: log if a == 3
-            a = 3  # !viztracer: log if a != 3
-            test()  # !viztracer: log if a == 3
-        """)
-
-        def check_func(data):
-            instant_count = 0
-            var_count = 0
-            for event in data["traceEvents"]:
-                if event["ph"] == "i":
-                    self.assertIn("test", event["name"])
-                    instant_count += 1
-                elif event["ph"] == "C":
-                    self.assertEqual(event["name"], "a")
-                    self.assertEqual(event["args"], {"value": 3})
-                    var_count += 1
-            self.assertEqual(instant_count, 2)
-            self.assertEqual(var_count, 4)
-
-        self.template(
-            ["viztracer", "--magic_comment", "cmdline_test.py"],
-            script=script,
-            check_func=check_func,
-        )
-
-    def test_source_encoding(self):
-        script = '# !viztracer: log_instant("evt")\nassert "café" == "caf\\xe9"\n'
-
-        def check_func(data):
-            self.assertIn("evt", [e["name"] for e in data["traceEvents"]])
-
-        for content in [
-            ("# coding: latin-1\n" + script).encode("latin-1"),
-            b"\xef\xbb\xbf" + script.encode("utf-8"),
-        ]:
-            with open("cmdline_test.py", "wb") as f:
-                f.write(content)
-            self.template(
-                ["viztracer", "--magic_comment", "cmdline_test.py"],
-                script=None,
-                check_func=check_func,
-            )
