@@ -405,6 +405,15 @@ snaptrace_createthreadinfo(TracerObject* self) {
         if (node->tid == info->tid) {
             Py_DECREF(node->name);
             node->name = thread_name;
+#if _WIN32
+            // The threads that exit aren't marked there, but the one that had
+            // this tid is gone
+            if (node->thread_info && !get_releasing_thread()) {
+                node->thread_info->metadata_node = NULL;
+                node->thread_info->next_exited = exited;
+                exited = node->thread_info;
+            }
+#endif
             node->thread_info = info;
             info->metadata_node = node;
             found_node = 1;
@@ -569,12 +578,16 @@ free_exited_threads(TracerObject* self)
 // stop() vs. writers
 // =============================================================================
 
-// The writers, the tracing callbacks, add_*() and get_func_args(), increment
-// their thread's writer_depth for their whole duration, and only touch the
-// trace data if collecting is still set after incrementing it. stop() clears
+// The writers are the tracing callbacks, add_*(), get_func_args() and the
+// methods that change the thread's depths, like pause(). They increment their
+// thread's writer_depth for their whole duration, and only touch the trace
+// data if collecting is still set after incrementing it. stop() clears
 // collecting and waits for the other threads' writer_depth to drop to 0 before
-// it flushes the stacks, and dump(), clear(), reset_stack() and the setters
+// it reads the stacks, and dump(), clear(), reset_stack() and the setters
 // need collecting == 0, so nothing walks, frees or changes what a writer uses.
+//
+// Only the thread itself changes its stack and depths. stop() just starts a new
+// session, and a thread drops what it has from an older one in its next writer.
 //
 // The callbacks can run Python code, like the repr of an argument, which can
 // release the GIL. That code runs with its thread's writer_depth above 0, so it
@@ -607,6 +620,25 @@ free_exited_threads(TracerObject* self)
 #define DECREMENT_COUNTER(counter) ((counter) = (counter) > 0 ? (counter) - 1 : 0)
 #endif
 
+// Drop the unfinished calls of the current thread, and start over in the current
+// session. This can run arbitrary code, so call it in a writer, or between
+// begin_release() and end_release() while stopped.
+static Py_NO_INLINE void
+reset_thread_stack(TracerObject* self, struct ThreadInfo* info)
+{
+    struct FunctionNode* stack_top = info->stack_top;
+    clear_stack(&stack_top);
+    info->stack_top = stack_top;
+    Py_CLEAR(info->curr_task);
+    Py_CLEAR(info->curr_task_frame);
+    info->curr_stack_depth = 0;
+    info->ignore_stack_depth = 0;
+    info->log_only_depth = 0;
+    info->paused = 0;
+    // Last, so a child forked by that code doesn't read a half-cleared stack
+    info->session = self->session;
+}
+
 // Return 1 and the thread info if the writer can write, 0 if it should skip
 // the event, and -1 on error. A writer skips what runs in another writer of
 // the thread: CPython doesn't call the callbacks while one runs, but they can
@@ -633,6 +665,9 @@ writer_enter(TracerObject* self, struct ThreadInfo** info_out)
     if (!is_collecting(self)) {
         DECREMENT_COUNTER(info->writer_depth);
         return 0;
+    }
+    if (info->session != self->session) {
+        reset_thread_stack(self, info);
     }
     *info_out = info;
     return 1;
@@ -1060,14 +1095,13 @@ is_cfunc(PyObject* func)
     return PyCFunction_Check(func) || Py_IS_TYPE(func, &PyMethodDescr_Type);
 }
 
-// Move what the event needs to name the C function on the stack into the event
+// Store what the event needs to name the C function on the stack
 static inline void
 set_fee_cfunc(struct EventNode* node, struct FunctionNode* stack_node)
 {
     if (Py_IS_TYPE(stack_node->func, &PyMethodDescr_Type)) {
         node->data.fee.ml_name = ((PyMethodDescrObject*)stack_node->func)->d_method->ml_name;
-        node->data.fee.owner = (PyObject*)stack_node->self_type;
-        stack_node->self_type = NULL;
+        node->data.fee.owner = Py_XNewRef((PyObject*)stack_node->self_type);
         return;
     }
 
@@ -1629,45 +1663,28 @@ cleanup:
 // snaptrace.Tracer methods
 // =============================================================================
 
-// stop_collecting() has stopped the writers, and the release keeps the infos of
-// the threads that exit during the flush.
+// Record the calls that haven't returned. stop_collecting() has stopped the
+// writers, so the stacks don't change, and this only reads them. The release
+// keeps the infos of the threads that exit meanwhile.
 static void
-tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
+tracer__flush_unfinished(TracerObject* self, struct ThreadInfo* curr_info, int flush_as_finish)
 {
     begin_release();
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
 
-    // The calls an exited thread never finished are dropped
-    struct ThreadInfo* exited = take_exited_threads(self);
-
-    struct MetadataNode* meta_node = self->metadata_head;
-    while(meta_node) {
+    for (struct MetadataNode* meta_node = self->metadata_head; meta_node; meta_node = meta_node->next) {
         struct ThreadInfo* info = meta_node->thread_info;
-
-        if (info == NULL) {
-            meta_node = meta_node->next;
+        // The calls an exited thread never finished are dropped
+        if (!info || has_exited(info) || info->session != self->session) {
             continue;
         }
 
-        // Detach both references while the thread info is protected. A
-        // finalizer can suspend the critical section and allow it to be freed.
-        PyObject* curr_task = info->curr_task;
-        PyFrameObject* curr_task_frame = info->curr_task_frame;
-        info->curr_task = NULL;
-        info->curr_task_frame = NULL;
-        struct FunctionNode* func_node = info->stack_top;
-
-        while (func_node->prev && info->curr_stack_depth > 0) {
+        for (struct FunctionNode* func_node = info->stack_top; func_node->prev; func_node = func_node->prev) {
             // Fake a FEE node to get the name
             struct EventNode* fee_node = get_next_node(self);
 
             fee_node->tid = meta_node->tid;
-
-            if (flush_as_finish) {
-                fee_node->data.fee.dur = get_ts() - func_node->ts;
-            } else {
-                fee_node->data.fee.dur = 0;
-            }
+            fee_node->data.fee.dur = flush_as_finish ? get_ts() - func_node->ts : 0;
 
             if (PyCode_Check(func_node->func)) {
                 set_node_ts_type(fee_node, func_node->ts, flush_as_finish ? PY_RETURN_NODE : PY_CALL_NODE);
@@ -1677,29 +1694,16 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
                 set_node_ts_type(fee_node, func_node->ts, flush_as_finish ? C_RETURN_NODE : C_CALL_NODE);
                 set_fee_cfunc(fee_node, func_node);
             }
-
-            // Clean up the node
-            Py_CLEAR(func_node->args);
-            Py_CLEAR(func_node->func);
-            Py_CLEAR(func_node->self_type);
-
-            func_node = func_node->prev;
-            info->curr_stack_depth -= 1;
         }
-        info->stack_top = func_node;
-        // Returns and resume() don't change these while stopped
-        info->curr_stack_depth = 0;
-        info->ignore_stack_depth = 0;
-        info->log_only_depth = 0;
-        info->paused = 0;
-        meta_node = meta_node->next;
-        Py_XDECREF(curr_task);
-        Py_XDECREF(curr_task_frame);
     }
 
-    free_taken_threads(exited);
+    free_exited_threads(self);
 
     SNAPTRACE_THREAD_PROTECT_END();
+
+    self->session += 1;
+    // This thread can drop its calls now, the others do it in their next writer
+    reset_thread_stack(self, curr_info);
     end_release();
 }
 
@@ -1860,9 +1864,9 @@ tracer_stop(TracerObject* self, PyObject* stop_option)
 
         if (PyUnicode_CheckExact(stop_option) &&
                 strcmp(PyUnicode_AsUTF8(stop_option), "flush_as_finish") == 0) {
-            tracer__flush_unfinished(self, 1);
+            tracer__flush_unfinished(self, info, 1);
         } else {
-            tracer__flush_unfinished(self, 0);
+            tracer__flush_unfinished(self, info, 0);
         }
     }
 
@@ -1894,52 +1898,36 @@ tracer_stop(TracerObject* self, PyObject* stop_option)
     Py_RETURN_NONE;
 }
 
+// Only pauses this thread. Its events take the ignored path in the callbacks.
 static PyObject*
 tracer_pause(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
-    if (in_tracer_code(self)) {
-        Py_RETURN_FALSE;
+    struct ThreadInfo* info = NULL;
+    int entered = LOAD_FLAG(self->tracing_calls) ? writer_enter(self, &info) : 0;
+    if (entered < 0) {
+        return NULL;
     }
-
-    if (is_collecting(self) && LOAD_FLAG(self->tracing_calls)) {
-        struct ThreadInfo* info = get_thread_info((TracerObject*)self);
-        if (!info) {
-            set_collecting(self, 0);
-            PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
-            return NULL;
-        }
-
-        if (!info->paused) {
-            // Only this thread pauses. Its events take the ignored path in
-            // the callbacks.
-            info->paused = 1;
-            Py_RETURN_TRUE;
-        }
+    int changed = 0;
+    if (entered) {
+        changed = !info->paused;
+        info->paused = 1;
+        writer_exit(info);
     }
-
-    Py_RETURN_FALSE;
+    return PyBool_FromLong(changed);
 }
 
 static PyObject*
 tracer_resume(TracerObject* self, PyObject* Py_UNUSED(unused))
 {
-    if (in_tracer_code(self)) {
-        Py_RETURN_NONE;
+    struct ThreadInfo* info = NULL;
+    int entered = LOAD_FLAG(self->tracing_calls) ? writer_enter(self, &info) : 0;
+    if (entered < 0) {
+        return NULL;
     }
-
-    if (is_collecting(self) && LOAD_FLAG(self->tracing_calls)) {
-        struct ThreadInfo* info = get_thread_info(self);
-        if (!info) {
-            set_collecting(self, 0);
-            PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
-            return NULL;
-        }
-
-        if (info->paused) {
-            info->paused = 0;
-        }
+    if (entered) {
+        info->paused = 0;
+        writer_exit(info);
     }
-
     Py_RETURN_NONE;
 }
 
@@ -2051,14 +2039,8 @@ tracer_resetstack(TracerObject* self, PyObject* Py_UNUSED(unused))
         return NULL;
     }
 
-    info->curr_stack_depth = 0;
-    info->ignore_stack_depth = 0;
-    info->log_only_depth = 0;
-
-    struct FunctionNode* stack_top = info->stack_top;
     begin_release();
-    clear_stack(&stack_top);
-    info->stack_top = stack_top;
+    reset_thread_stack(self, info);
     end_release();
 
     Py_RETURN_NONE;
@@ -2268,15 +2250,21 @@ tracer_setignorestackcounter(TracerObject* self, PyObject* value)
         return NULL;
     }
 
-    struct ThreadInfo* info = get_thread_info(self);
-
-    if (!info) {
-        PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
+    int new_value = (int)PyLong_AsLong(value);
+    if (new_value == -1 && PyErr_Occurred()) {
         return NULL;
     }
 
-    current_value = info->ignore_stack_depth;
-    info->ignore_stack_depth = PyLong_AsLong(value);
+    struct ThreadInfo* info = NULL;
+    int entered = writer_enter(self, &info);
+    if (entered < 0) {
+        return NULL;
+    }
+    if (entered) {
+        current_value = info->ignore_stack_depth;
+        info->ignore_stack_depth = new_value;
+        writer_exit(info);
+    }
 
     return Py_BuildValue("i", current_value);
 }
@@ -2296,16 +2284,16 @@ tracer_log_only_enter(TracerObject* self, PyObject* depth_obj)
     if (depth == -1 && PyErr_Occurred()) {
         return NULL;
     }
-    if (!CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ONLY) || !is_collecting(self) ||
-            in_tracer_code(self)) {
-        Py_RETURN_NONE;
-    }
-    struct ThreadInfo* info = get_thread_info(self);
-    if (!info) {
-        PyErr_SetString(PyExc_RuntimeError, "VizTracer: Failed to get thread info. This should not happen.");
+    struct ThreadInfo* info = NULL;
+    int entered = CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ONLY) ? writer_enter(self, &info) : 0;
+    if (entered < 0) {
         return NULL;
     }
+    if (!entered) {
+        Py_RETURN_NONE;
+    }
     if (info->paused) {
+        writer_exit(info);
         Py_RETURN_NONE;
     }
 
@@ -2327,6 +2315,7 @@ tracer_log_only_enter(TracerObject* self, PyObject* depth_obj)
             info->log_only_depth = info->curr_stack_depth + (int)depth;
         }
     }
+    writer_exit(info);
     return saved;
 }
 
@@ -2335,16 +2324,25 @@ tracer_log_only_exit(TracerObject* self, PyObject* saved)
 {
     int ignore_stack_depth = 0;
     int log_only_depth = 0;
-    struct ThreadInfo* info = find_thread_info(self);
-    // stop() or reset_stack() may have reset the depths already
-    if (saved == Py_None || !info || !info->log_only_depth) {
+    if (saved == Py_None) {
         Py_RETURN_NONE;
     }
     if (!PyArg_ParseTuple(saved, "ii", &ignore_stack_depth, &log_only_depth)) {
         return NULL;
     }
-    info->ignore_stack_depth = ignore_stack_depth;
-    info->log_only_depth = log_only_depth;
+    struct ThreadInfo* info = NULL;
+    int entered = writer_enter(self, &info);
+    if (entered < 0) {
+        return NULL;
+    }
+    if (entered) {
+        // The depths start over after a stop()
+        if (info->log_only_depth) {
+            info->ignore_stack_depth = ignore_stack_depth;
+            info->log_only_depth = log_only_depth;
+        }
+        writer_exit(info);
+    }
     Py_RETURN_NONE;
 }
 
