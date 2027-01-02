@@ -132,6 +132,8 @@ typedef struct {
     // The include_files or exclude_files the callbacks use, see tracer_start()
     PyObject* filter_files;
     PyObject* log_func_repr;
+    // The regexes of the functions dump() logs the entries of, NULL for none
+    PyObject* log_func_entry;
     double min_duration;
     struct EventNode* buffer;
     long buffer_size;
@@ -172,6 +174,7 @@ void end_release(void);
 
 extern PyObject* threading_module;
 extern PyObject* json_module;
+extern PyObject* re_module;
 extern PyObject* asyncio_module;
 extern PyObject* asyncio_tasks_module;
 

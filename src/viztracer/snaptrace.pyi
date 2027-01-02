@@ -34,6 +34,8 @@ class Tracer:
     log_only: bool
     # Called with each argument/return value to get its string
     log_func_repr: Callable[[Any], str] | None
+    # Regexes, dump() logs the entries of the functions they match
+    log_func_entry: list[str] | None
 
     def __init__(self, tracer_entries: int, /) -> None: ...
     def threadtracefunc(self, frame: FrameType, event: str, arg: Any, /) -> None:
@@ -55,12 +57,7 @@ class Tracer:
     def _has_events(self) -> bool: ...
     def clear(self) -> None: ...
     def dump(
-        self,
-        f: BinaryIO,
-        pid: int,
-        process_name: str,
-        consume: bool = True,
-        log_func_entry: Callable[[str], bool] | None = None,
+        self, f: BinaryIO, pid: int, process_name: str, consume: bool = True
     ) -> DumpResult:
         """write the buffer to f as comma-separated JSON events, no brackets.
         The buffer is emptied unless consume is False"""

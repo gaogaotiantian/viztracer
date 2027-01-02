@@ -390,7 +390,7 @@ typedef struct {
     PyObject* functions;   // name -> [filename, lineno], or None for raw events
     PyObject* code_dict;  // code objects already in functions
     PyObject* task_dict;  // asyncio task -> name, NULL unless LOG_ASYNC
-    PyObject* log_func_entry;  // function name -> bool, None to log no entries
+    PyObject* log_func_entry;  // list of regexes, NULL to log no entries
     unsigned long func_entry_count;
     // Direct-mapped cache of the code objects already in functions, so the
     // hot path is a pointer compare instead of a dict lookup
@@ -520,18 +520,38 @@ write_event_header(Dump* d, struct EventNode* node, unsigned long tid)
     W_LIT(w, ",");
 }
 
+// Whether a regex of log_func_entry matches the name, -1 on error
+static int
+match_func_entry(Dump* d, PyObject* name)
+{
+    for (Py_ssize_t i = 0; i < PyList_Size(d->log_func_entry); i++) {
+        PyObject* pattern = PySequence_GetItem(d->log_func_entry, i);
+        if (pattern == NULL) {
+            return -1;
+        }
+        PyObject* match = PyObject_CallMethod(re_module, "fullmatch", "OO", pattern, name);
+        Py_DECREF(pattern);
+        if (match == NULL) {
+            return -1;
+        }
+        Py_DECREF(match);
+        if (match != Py_None) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // An instant event at the start of a Python call that log_func_entry matches
 static void
 write_func_entry(Dump* d, struct EventNode* node, unsigned long tid)
 {
     Writer* w = &d->w;
     PyObject* name = node->data.fee.code->co_name;
-    PyObject* matched = PyObject_CallOneArg(d->log_func_entry, name);
-    if (matched == NULL) {
+    int matched = match_func_entry(d, name);
+    if (matched < 0) {
         w->failed = 1;
-        return;
-    }
-    if (matched == Py_True) {
+    } else if (matched) {
         write_event_header(d, node, tid);
         W_LIT(w, "\"ph\":\"i\",\"cat\":\"INSTANT\",\"name\":\"Function Entry - ");
         w_str(w, name);
@@ -540,7 +560,6 @@ write_func_entry(Dump* d, struct EventNode* node, unsigned long tid)
         W_LIT(w, " is called'\",\"args\":null,\"s\":\"p\"}");
         d->func_entry_count++;
     }
-    Py_DECREF(matched);
 }
 
 // One trace event. The caller wrote the array elements before this one, so
@@ -687,7 +706,7 @@ write_event(Dump* d, struct EventNode* node)
     }
     W_LIT(w, "}");
 
-    if (d->log_func_entry != Py_None && !w->failed &&
+    if (d->log_func_entry != NULL && !w->failed &&
             (type == PY_CALL_NODE || type == PY_RETURN_NODE)) {
         write_func_entry(d, node, tid);
     }
@@ -717,16 +736,15 @@ write_meta(Writer* w, unsigned long pid, unsigned long tid, const char* kind, Py
 // surrounding "traceEvents" array and the report header/footer. The events
 // are written in order: the process metadata, the thread names, then the
 // events and the async task names.
-// The buffer is emptied, unless consume is false. log_func_entry is called
-// with the name of every Python call, True logs an instant event for it.
+// The buffer is emptied, unless consume is false.
 PyObject*
 tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
 {
     PyObject* file = NULL;
-    static char* kwlist[] = {"f", "pid", "process_name", "consume", "log_func_entry", NULL};
+    static char* kwlist[] = {"f", "pid", "process_name", "consume", NULL};
     // SNAPTRACE_THREAD_PROTECT_START/END delimit a C scope, everything used
     // after or inside them is declared here
-    Dump d = {.log_func_entry = Py_None};
+    Dump d = {0};
     PyObject* result = NULL;
     long pid = 0;
     PyObject* process_name = NULL;
@@ -741,8 +759,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     int log_async = 0;
     int consume = 1;
 
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "OlO|pO", kwlist, &file, &pid, &process_name, &consume,
-                                     &d.log_func_entry)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "OlO|p", kwlist, &file, &pid, &process_name, &consume)) {
         return NULL;
     }
     if (check_stopped(self) < 0) {
@@ -770,6 +787,8 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
         Py_DECREF(d.w.write);
         return NULL;
     }
+
+    d.log_func_entry = Py_XNewRef(self->log_func_entry);
 
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
     curr = self->buffer + self->buffer_head_idx;
@@ -837,6 +856,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     Py_XDECREF(d.task_dict);
     Py_XDECREF(d.code_dict);
     end_release();
+    Py_XDECREF(d.log_func_entry);
     Py_XDECREF(d.w.write);
     if (d.w.failed) {
         Py_XDECREF(d.functions);

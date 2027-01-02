@@ -700,19 +700,11 @@ class VizTracer(Tracer):
     def reset_stack(self) -> None:
         super().reset_stack()
 
-    # log_func_entry is an attribute here, not an argument
     @_control
-    def dump(  # type: ignore[override]
+    def dump(
         self, f: BinaryIO, pid: int, process_name: str, consume: bool = True
     ) -> "DumpResult":
-        match: Callable[[str], bool] | None = None
-        if self.log_func_entry:
-            patterns = [re.compile(pattern) for pattern in self.log_func_entry]
-            # Cached because it's called for every Python call in the buffer
-            match = functools.cache(
-                lambda name: any(pattern.fullmatch(name) for pattern in patterns)
-            )
-        return super().dump(f, pid, process_name, consume, match)
+        return super().dump(f, pid, process_name, consume)
 
     @_control
     def parse(self) -> int:

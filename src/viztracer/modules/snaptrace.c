@@ -31,6 +31,7 @@
 TracerObject* curr_tracer = NULL;
 PyObject* threading_module = NULL;
 PyObject* json_module = NULL;
+PyObject* re_module = NULL;
 PyObject* asyncio_module = NULL;
 PyObject* asyncio_tasks_module = NULL;
 PyObject* trio_module = NULL;
@@ -2456,6 +2457,7 @@ Tracer_New(PyTypeObject* type, PyObject* args, PyObject* kwargs)
         self->include_files = NULL;
         self->exclude_files = NULL;
         self->filter_files = NULL;
+        self->log_func_entry = NULL;
         self->min_duration = 0;
         self->buffer = NULL;
         self->buffer_head_idx = 0;
@@ -2514,6 +2516,7 @@ Tracer_dealloc(TracerObject* self)
     Py_XDECREF(self->include_files);
     Py_XDECREF(self->exclude_files);
     Py_XDECREF(self->filter_files);
+    Py_XDECREF(self->log_func_entry);
     PyMem_FREE(self->buffer);
 
     // Free what the infos own, before the MetadataNodes are freed. The infos
@@ -2585,6 +2588,7 @@ snaptrace_free(void* Py_UNUSED(unused)) {
     Py_CLEAR(trio_lowlevel_module);
     Py_CLEAR(curr_task_getters[1]);
     Py_CLEAR(json_module);
+    Py_CLEAR(re_module);
     Py_CLEAR(sys_module);
 }
 
@@ -2646,6 +2650,7 @@ PyInit_snaptrace(void)
         PyErr_Clear();
     }
     json_module = PyImport_ImportModule("json");
+    re_module = PyImport_ImportModule("re");
 
 #if PY_VERSION_HEX >= 0x030C0000
     sys_module = PyImport_ImportModule("sys");

@@ -295,6 +295,8 @@ class TestTracer(BaseTmpl):
         # A bad regex fails before it can lose a trace
         with self.assertRaises(re.error):
             VizTracer(verbose=0, log_func_entry=["("])
+        with self.assertRaises(TypeError):
+            tracer.log_func_entry = "fib"
 
 
 class TestCTracer(BaseTmpl):
