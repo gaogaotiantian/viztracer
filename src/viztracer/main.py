@@ -239,7 +239,7 @@ class VizUI:
             "--log_exception",
             action="store_true",
             default=False,
-            help="log exceptions raised by raise statements in the traced source",
+            help="log exceptions raised by raise statements, needs Python 3.12+",
         )
         parser.add_argument(
             "--report_endpoint",
@@ -508,6 +508,9 @@ class VizUI:
                 ):
                     return False, f"Unknown report_server config: {config}"
 
+        if options.log_exception and sys.version_info < (3, 12):
+            return False, "--log_exception needs Python 3.12 or later"
+
         self.options, self.command = options, command
         self.init_kwargs = {
             "tracer_entries": options.tracer_entries,
@@ -528,6 +531,7 @@ class VizUI:
             "log_only": options.log_only,
             "log_async": options.log_async,
             "log_audit": options.log_audit,
+            "log_exception": options.log_exception,
             "log_torch": options.log_torch,
             "pid_suffix": options.pid_suffix,
             "register_global": True,
@@ -544,7 +548,6 @@ class VizUI:
             "log_attr": options.log_attr,
             "log_func_exec": options.log_func_exec,
             "log_func_entry": options.log_func_entry,
-            "log_exception": options.log_exception,
             "log_exit": options.log_exit,
         }
 

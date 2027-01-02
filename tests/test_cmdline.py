@@ -1026,6 +1026,16 @@ class TestCommandLineBasic(CmdlineTmpl):
         )
 
     def test_log_exception(self):
+        if sys.version_info < (3, 12):
+            self.template(
+                ["viztracer", "--log_exception", "cmdline_test.py"],
+                script="",
+                expected_output_file=None,
+                success=False,
+                expected_stdout=".*needs Python 3.12.*",
+            )
+            return
+
         script = textwrap.dedent("""
             try:
                 raise Exception("lol")
@@ -1038,13 +1048,6 @@ class TestCommandLineBasic(CmdlineTmpl):
             script=script,
             expected_output_file="result.json",
             expected_entries=3,
-        )
-        # Coverage for visit_Raise without change
-        self.template(
-            ["viztracer", "--log_var", "a", "-o", "result.json", "cmdline_test.py"],
-            script=script,
-            expected_output_file="result.json",
-            expected_entries=2,
         )
 
     @unittest.skipIf(

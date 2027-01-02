@@ -9,7 +9,7 @@ VizTracer
 
     Return the global tracer, or ``None`` if there isn't one. See :doc:`global_tracer`.
 
-.. py:class:: VizTracer(tracer_entries=1000000, *, verbose=1, max_stack_depth=-1, include_files=None, exclude_files=None, ignore_c_function=False, ignore_frozen=False, log_func_retval=False, log_func_args=False, log_func_repr=None, log_func_with_objprint=False, log_print=False, log_gc=False, log_sparse=False, log_only=False, log_async=False, log_torch=False, log_audit=None, ignore_multiprocess=True, pid_suffix=False, file_info=True, register_global=True, report_endpoint=None, min_duration=0, process_name=None, output_file="result.json", plugins=None)
+.. py:class:: VizTracer(tracer_entries=1000000, *, verbose=1, max_stack_depth=-1, include_files=None, exclude_files=None, ignore_c_function=False, ignore_frozen=False, log_func_retval=False, log_func_args=False, log_func_repr=None, log_func_with_objprint=False, log_print=False, log_gc=False, log_sparse=False, log_only=False, log_async=False, log_torch=False, log_audit=None, log_exception=False, ignore_multiprocess=True, pid_suffix=False, file_info=True, register_global=True, report_endpoint=None, min_duration=0, process_name=None, output_file="result.json", plugins=None)
 
     Only ``tracer_entries`` can be passed by position, the others are keyword-only.
 
@@ -94,6 +94,9 @@ VizTracer
         * - ``log_audit``
           - ``None``
           - ``Sequence[str]``. Regexes of the audit events to log. ``[]`` logs all of them.
+        * - ``log_exception``
+          - ``False``
+          - ``bool``. Log the exceptions raised with ``raise``. Needs Python 3.12+.
         * - ``ignore_multiprocess``
           - ``True``
           - ``bool``. ``False`` to trace the child processes too, see :doc:`concurrency`. **The command line traces them by default**,
@@ -121,7 +124,7 @@ VizTracer
     The arguments are also attributes of the same name. Except ``tracer_entries``, you can change them
     while the tracer is stopped. Changing what to record while tracing raises ``RuntimeError``.
 
-    ``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``, ``--log_exception``
+    ``--log_var``, ``--log_number``, ``--log_attr``, ``--log_func_entry``, ``--log_func_exec``
     and ``--log_exit`` only exist on the command line.
 
     **Control**

@@ -32,6 +32,8 @@ class Tracer:
     log_async: bool
     trace_self: bool
     log_only: bool
+    # Python 3.12+
+    log_exception: bool
     # Called with each argument/return value to get its string
     log_func_repr: Callable[[Any], str] | None
 

@@ -110,7 +110,7 @@ Most options are also arguments of :py:class:`VizTracer` with the same name.
     * - ``--log_gc``
       - Log every garbage collection as a span.
     * - ``--log_exception``
-      - Log the exceptions raised with ``raise``.
+      - Log the exceptions raised with ``raise``. Needs Python 3.12+.
     * - ``--log_exit``
       - Also trace the functions that run at exit.
     * - ``--log_var <regex>...``

@@ -440,6 +440,40 @@ Tracer_log_only_getter(TracerObject* self, void* closure)
 }
 
 static int
+Tracer_log_exception_setter(TracerObject* self, PyObject* value, void* closure)
+{
+    if (check_setter(self, value) < 0) {
+        return -1;
+    }
+
+    if (!PyBool_Check(value)) {
+        PyErr_SetString(PyExc_TypeError, "log_exception must be a boolean");
+        return -1;
+    }
+
+    if (value == Py_True) {
+#if PY_VERSION_HEX < 0x030C0000
+        PyErr_SetString(PyExc_ValueError, "log_exception needs Python 3.12 or later");
+        return -1;
+#endif
+        SET_FLAG(self->check_flags, SNAPTRACE_LOG_EXCEPTION);
+    } else {
+        UNSET_FLAG(self->check_flags, SNAPTRACE_LOG_EXCEPTION);
+    }
+    return 0;
+}
+
+static PyObject*
+Tracer_log_exception_getter(TracerObject* self, void* closure)
+{
+    if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_EXCEPTION)) {
+        Py_RETURN_TRUE;
+    } else {
+        Py_RETURN_FALSE;
+    }
+}
+
+static int
 Tracer_log_func_repr_setter(TracerObject* self, PyObject* value, void* closure)
 {
     if (check_setter(self, value) < 0) {
@@ -485,6 +519,7 @@ PyGetSetDef Tracer_getsetters[] = {
     {"log_async", (getter)Tracer_log_async_getter, (setter)Tracer_log_async_setter, "log_async", NULL},
     {"trace_self", (getter)Tracer_trace_self_getter, (setter)Tracer_trace_self_setter, "trace_self", NULL},
     {"log_only", (getter)Tracer_log_only_getter, (setter)Tracer_log_only_setter, "log_only", NULL},
+    {"log_exception", (getter)Tracer_log_exception_getter, (setter)Tracer_log_exception_setter, "log_exception", NULL},
     {"log_func_repr", (getter)Tracer_log_func_repr_getter, (setter)Tracer_log_func_repr_setter, "log_func_repr", NULL},
     {NULL}
 };
