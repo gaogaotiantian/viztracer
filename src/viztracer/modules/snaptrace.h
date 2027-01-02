@@ -93,6 +93,8 @@ struct ThreadInfo {
     // With log_only, the calls are only traced below this depth, see
     // tracer_log_only_enter(). 0 outside of @log_only
     int log_only_depth;
+    // The session of the tracer that the stack and the depths are from
+    int session;
     unsigned long tid;
     struct FunctionNode* stack_top;
     PyObject* curr_task;
@@ -141,6 +143,8 @@ typedef struct {
     struct MetadataNode* metadata_head;
     // start() enabled the tracing callbacks, log_sparse doesn't
     int tracing_calls;
+    // Incremented by stop(), which makes the stacks of all threads outdated
+    int session;
 } TracerObject;
 
 static inline int

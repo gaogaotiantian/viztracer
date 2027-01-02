@@ -1327,6 +1327,11 @@ class TestControlFromFinalizer(CmdlineTmpl):
             def deep(n):
                 if n:
                     return deep(n - 1)
+                if action not in ("save", "clear"):
+                    # Record nothing more: without the GIL, an Arg that this
+                    # thread drops is freed later by the main thread, outside of
+                    # the tracer. The others join this thread first
+                    tracer.pause()
                 ready.set()
                 leave.wait()
 
@@ -1497,6 +1502,54 @@ class TestControlFromFinalizer(CmdlineTmpl):
         thread.join()
         self.assertEqual(errors, [TypeError])
         tracer.clear()
+
+
+class TestStopLeavesOtherStacks(BaseTmpl):
+    # stop() used to clear the stacks of all threads. Now it only reads them, and
+    # each thread drops its old calls itself when it uses the tracer again
+    def test_stop_leaves_other_stacks(self):
+        freed_by = []
+        ready = threading.Event()
+        restarted = threading.Event()
+
+        class Arg:
+            def __del__(self):
+                freed_by.append(threading.current_thread())
+
+        def unfinished():
+            tracer.add_func_args("arg", Arg())
+            tracer.pause()
+            ready.set()
+            restarted.wait()
+
+        def worker():
+            unfinished()
+            abs(1)
+
+        tracer = VizTracer(verbose=0)
+        thread = threading.Thread(target=worker)
+        self.addCleanup(restarted.set)
+        tracer.start()
+        thread.start()
+        self.assertTrue(ready.wait(10))
+        tracer.stop()
+        self.assertEqual(freed_by, [])
+        # The thread did nothing since, so its calls aren't recorded again
+        # It's also not paused anymore
+        tracer.start()
+        tracer.stop()
+        tracer.start()
+        restarted.set()
+        thread.join()
+        tracer.stop()
+        self.assertEqual(freed_by, [thread])
+
+        tracer.parse()
+        events = [e for e in tracer.data["traceEvents"] if e["ph"] != "M"]
+        unfinished_events = [e for e in events if "unfinished" in e["name"]]
+        self.assertEqual([e["ph"] for e in unfinished_events], ["B"])
+        tid = unfinished_events[0]["tid"]
+        self.assertIn("builtins.abs", [e["name"] for e in events if e["tid"] == tid])
 
 
 class TestManyTracers(CmdlineTmpl):
