@@ -40,6 +40,7 @@ class TestAstTransformer(BaseTmpl):
             "[a,b]",
             "(a,b)",
             "*a",
+            "f()",
         ]
         # just for coverage
         invalid_test_cases = ["a[1,2:3]", "a>b"]
