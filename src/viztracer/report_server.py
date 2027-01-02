@@ -17,6 +17,13 @@ from typing import Any, BinaryIO, NamedTuple, TextIO, cast
 from .report_writer import ReportWriter, Trailer
 from .util import print_report_messages, safe_print, same_line_print
 
+# A tracer sends this to ask whether we have read everything before it. We reply
+# with a newline, see VizTracer.sync()
+SYNC_MARKER = b"\x01"
+# A tracer sends this when it will not send the rest of a chunk
+DROP_MARKER = b"\x02"
+# JSON escapes control characters, so the markers are not in the trace
+
 
 class Chunk(NamedTuple):
     """A chunk in a spool, see ReportServer._read_chunks()"""
@@ -283,26 +290,16 @@ class ReportServer:
                             # A dropped connection has no complete report.
                             data = b""
                         if data:
-                            if state["file"] is None:
-                                if self._spool_dir is None:
-                                    directory = os.path.dirname(
-                                        os.path.abspath(self.output_file)
-                                    )
-                                    os.makedirs(directory, exist_ok=True)
-                                    self._spool_dir = tempfile.mkdtemp(
-                                        prefix=".viztracer_", dir=directory
-                                    )
-                                fd, state["path"] = tempfile.mkstemp(
-                                    dir=self._spool_dir
-                                )
-                                state["file"] = os.fdopen(fd, "w+b")
-                            spool = state["file"]
-                            position = spool.tell()
-                            offset = data.find(b"\0")
-                            while offset >= 0:
-                                state["nul_offsets"].append(position + offset)
-                                offset = data.find(b"\0", offset + 1)
-                            spool.write(data)
+                            # It can come in the middle of a chunk
+                            sync_count = data.count(SYNC_MARKER)
+                            if sync_count:
+                                data = data.replace(SYNC_MARKER, b"")
+                            if data:
+                                self._write_spool(state, data)
+                            if sync_count:
+                                # The process may be dead already
+                                with contextlib.suppress(OSError):
+                                    conn.send(b"\n" * sync_count)
                             continue
                         self._finish_connection(state)
                         sel.unregister(conn)
@@ -320,6 +317,36 @@ class ReportServer:
             if self.verbose > 0 or unfinished_children:
                 same_line_print("")
             sel.close()
+
+    def _write_spool(self, state: dict[str, Any], data: bytes) -> None:
+        # state is the data of a connection, see collect()
+        if state["file"] is None:
+            if self._spool_dir is None:
+                directory = os.path.dirname(os.path.abspath(self.output_file))
+                os.makedirs(directory, exist_ok=True)
+                self._spool_dir = tempfile.mkdtemp(prefix=".viztracer_", dir=directory)
+            fd, state["path"] = tempfile.mkstemp(dir=self._spool_dir)
+            state["file"] = os.fdopen(fd, "w+b")
+        spool = state["file"]
+        nul_offsets = state["nul_offsets"]
+        unfinished, *parts = data.split(DROP_MARKER)
+        self._append_to_spool(spool, nul_offsets, unfinished)
+        for part in parts:
+            # Remove what is after the last complete chunk
+            if len(nul_offsets) % 2:
+                nul_offsets.pop()
+            spool.seek(nul_offsets[-1] + 1 if nul_offsets else 0)
+            spool.truncate()
+            self._append_to_spool(spool, nul_offsets, part)
+
+    @staticmethod
+    def _append_to_spool(spool: BinaryIO, nul_offsets: list[int], data: bytes) -> None:
+        position = spool.tell()
+        offset = data.find(b"\0")
+        while offset >= 0:
+            nul_offsets.append(position + offset)
+            offset = data.find(b"\0", offset + 1)
+        spool.write(data)
 
     @staticmethod
     def _read_trailer(spool: BinaryIO, start: int, end: int | None) -> Trailer | None:
@@ -354,6 +381,8 @@ class ReportServer:
             trailer_end = nul_offsets[i + 1] if i + 1 < len(nul_offsets) else None
             trailer = cls._read_trailer(spool, events_end + 1, trailer_end)
             if trailer is None:
+                # Drop a chunk without a complete trailer, its events can be cut
+                # off too
                 break
             chunks.append(Chunk(offset, events_end - offset, trailer))
             if trailer_end is not None:

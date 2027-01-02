@@ -282,6 +282,42 @@ Tracer_min_duration_getter(TracerObject* self, void* closure)
 }
 
 static int
+Tracer_stream_interval_setter(TracerObject* self, PyObject* value, void* closure)
+{
+    if (check_setter(self, value) < 0) {
+        return -1;
+    }
+
+    if (!PyFloat_Check(value) && !PyLong_Check(value)) {
+        PyErr_SetString(PyExc_TypeError, "stream_interval must be a float or an integer");
+        return -1;
+    }
+
+    double interval = PyFloat_AsDouble(value);
+    if (interval == -1 && PyErr_Occurred()) {
+        return -1;
+    }
+    if (!Py_IS_FINITE(interval) || interval < 0) {
+        PyErr_SetString(PyExc_ValueError, "stream_interval must be a finite number of seconds, 0 to turn streaming off");
+        return -1;
+    }
+
+    self->stream_interval = interval;
+    if (interval > 0) {
+        SET_FLAG(self->check_flags, SNAPTRACE_STREAMING);
+    } else {
+        UNSET_FLAG(self->check_flags, SNAPTRACE_STREAMING);
+    }
+    return 0;
+}
+
+static PyObject*
+Tracer_stream_interval_getter(TracerObject* self, void* closure)
+{
+    return PyFloat_FromDouble(self->stream_interval);
+}
+
+static int
 Tracer_log_func_args_setter(TracerObject* self, PyObject* value, void* closure)
 {
     if (check_setter(self, value) < 0) {
@@ -480,6 +516,7 @@ PyGetSetDef Tracer_getsetters[] = {
     {"verbose", (getter)Tracer_verbose_getter, (setter)Tracer_verbose_setter, "verbose", NULL},
     {"lib_file_path", (getter)Tracer_lib_file_path_getter, (setter)Tracer_lib_file_path_setter, "lib_file_path", NULL},
     {"min_duration", (getter)Tracer_min_duration_getter, (setter)Tracer_min_duration_setter, "min_duration", NULL},
+    {"stream_interval", (getter)Tracer_stream_interval_getter, (setter)Tracer_stream_interval_setter, "stream_interval", NULL},
     {"log_func_retval", (getter)Tracer_log_func_retval_getter, (setter)Tracer_log_func_retval_setter, "log_func_retval", NULL},
     {"log_func_args", (getter)Tracer_log_func_args_getter, (setter)Tracer_log_func_args_setter, "log_func_args", NULL},
     {"log_async", (getter)Tracer_log_async_getter, (setter)Tracer_log_async_setter, "log_async", NULL},

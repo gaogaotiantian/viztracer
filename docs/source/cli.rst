@@ -88,6 +88,8 @@ Most options are also arguments of :py:class:`VizTracer` with the same name.
       - Don't trace child processes. See :doc:`concurrency`.
     * - ``--log_async``
       - Show every ``asyncio`` or ``trio`` task as its own thread.
+    * - ``--stream_interval <seconds>``
+      - Let the traced processes send their trace while they run, see :py:meth:`VizTracer.flush`. Off by default.
     * - ``--report_endpoint <host:port>``
       - Send the trace to a report server instead of writing a file. See :ref:`report_server`.
 

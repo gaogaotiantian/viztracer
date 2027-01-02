@@ -61,6 +61,7 @@ extern PyMutex snaptrace_mutex;
 #define SNAPTRACE_LOG_ASYNC (1 << 8)
 #define SNAPTRACE_TRACE_SELF (1 << 9)
 #define SNAPTRACE_LOG_ONLY (1 << 10)
+#define SNAPTRACE_STREAMING (1 << 11)
 
 #define SET_FLAG(reg, flag) ((reg) |= (flag))
 #define UNSET_FLAG(reg, flag) ((reg) &= (~(flag)))
@@ -100,6 +101,10 @@ struct ThreadInfo {
     struct MetadataNode* metadata_node;
     // The number of writers this thread is in, see writer_enter()
     int writer_depth;
+#ifdef Py_GIL_DISABLED
+    // The node this thread fills, only in streaming mode, see is_filling()
+    struct EventNode* filling;
+#endif
     // Set when the thread has exited, see snaptrace_threaddestructor()
     int exited;
     // Links the infos being freed, see free_exited_threads()
@@ -111,6 +116,8 @@ struct MetadataNode {
     unsigned long tid;
     PyObject* name;
     struct ThreadInfo* thread_info;
+    // A dump of swap_buffer() has the name
+    int name_dumped;
 };
 
 typedef struct {
@@ -137,6 +144,10 @@ typedef struct {
     long buffer_size;
     long buffer_head_idx;
     long buffer_tail_idx;
+    // In streaming mode, flush() swaps the buffer with this empty one of the
+    // same size. NULL before the first flush() and during one
+    struct EventNode* standby_buffer;
+    double stream_interval;
     int64_t sync_marker;
     struct MetadataNode* metadata_head;
     // start() enabled the tracing callbacks, log_sparse doesn't
@@ -162,6 +173,23 @@ set_collecting(TracerObject* self, int collecting)
     self->collecting = collecting;
 #endif
 }
+
+// A writer that can only run while the tracer is collecting. Return 1 if it
+// can write, 0 if not and -1 on error
+int enter_writer(TracerObject* self, struct ThreadInfo** info_out);
+void exit_writer(struct ThreadInfo* info);
+
+// The buffer that a flush() took from the writers. It doesn't change anymore
+typedef struct {
+    struct EventNode* nodes;
+    long head_idx;
+    long tail_idx;
+    // The (tid, name) of the threads
+    PyObject* thread_names;
+} RetiredBuffer;
+
+int swap_buffer(TracerObject* self, RetiredBuffer* retired, int all_names);
+void return_buffer(TracerObject* self, RetiredBuffer* retired);
 
 // Raise RuntimeError unless the buffer can be walked, see snaptrace.c
 int check_stopped(TracerObject* self);

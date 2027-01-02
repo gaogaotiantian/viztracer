@@ -32,6 +32,8 @@ class Tracer:
     log_async: bool
     trace_self: bool
     log_only: bool
+    # In seconds, above 0 turns on the streaming mode
+    stream_interval: float
     # Called with each argument/return value to get its string
     log_func_repr: Callable[[Any], str] | None
 
@@ -59,6 +61,13 @@ class Tracer:
     ) -> DumpResult:
         """write the buffer to f as comma-separated JSON events, no brackets.
         The buffer is emptied unless consume is False"""
+        ...
+
+    def _dump_and_swap(
+        self, f: BinaryIO, pid: int, process_name: str, all_names: bool, /
+    ) -> DumpResult | None:
+        """dump() while tracing, in streaming mode. None if there are no events.
+        Without all_names, only with the thread names that no previous call had"""
         ...
 
     def setignorestackcounter(self, value: int, /) -> int:

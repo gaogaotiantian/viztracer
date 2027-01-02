@@ -101,8 +101,8 @@ def print_report_messages(
             pids = ", ".join(str(pid) for pid in msg_args["pids"])
             color_print(
                 "WARNING",
-                "\nSome processes were killed or still running before they sent their "
-                f"whole trace, you lost their latest data.\n    Process ids: {pids}\n",
+                "\nSome processes were killed, interrupted or still running before they "
+                f"saved their trace, it can miss events.\n    Process ids: {pids}\n",
                 file=sys.stderr,
             )
         elif msg_type == "invalid_json":

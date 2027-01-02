@@ -168,9 +168,111 @@ unicode_startswith(PyObject* s, const char* prefix, size_t prefix_len)
 // be taken, so it's emptied before its references are released: a dealloc can
 // run Python code, or block and suspend the critical section, and the next
 // writer can take the node then.
-static inline struct EventNode*
-get_next_node(TracerObject* self)
+#ifdef Py_GIL_DISABLED
+// Whether a thread took one of the count nodes from start, but has not filled
+// it yet. With the GIL, a thread doesn't release it before the node is filled.
+// Call with snaptrace_mutex held
+static int
+is_filling(TracerObject* self, struct EventNode* start, long count)
 {
+    for (struct MetadataNode* node = self->metadata_head; node; node = node->next) {
+        if (node->thread_info) {
+            struct EventNode* filling = _Py_atomic_load_ptr_acquire(&node->thread_info->filling);
+            if (filling && filling >= start && filling < start + count) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void
+yield_thread(void)
+{
+    // Detach, as the other thread may need a stop-the-world
+    Py_BEGIN_ALLOW_THREADS
+#if _WIN32
+    SwitchToThread();
+#else
+    sched_yield();
+#endif
+    Py_END_ALLOW_THREADS
+}
+#endif
+
+static Py_NO_INLINE struct EventNode*
+get_next_node_streaming(TracerObject* self, struct ThreadInfo* info)
+{
+    // Like get_next_node(), but nothing can run Python code or block between
+    // taking a node and filling it, as swap_buffer() waits for it. So make
+    // room in a full buffer first.
+    struct EventNode* node = NULL;
+
+    while (1) {
+        struct EventNode dropped;
+        int busy = 0;
+
+        SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+        long next_idx = self->buffer_tail_idx + 1;
+        if (next_idx >= self->buffer_size) {
+            next_idx = 0;
+        }
+        if (next_idx != self->buffer_head_idx) {
+            node = self->buffer + self->buffer_tail_idx;
+            self->buffer_tail_idx = next_idx;
+            self->total_entries += 1;
+#ifdef Py_GIL_DISABLED
+            _Py_atomic_store_ptr(&info->filling, node);
+#endif
+        } else {
+            struct EventNode* oldest = self->buffer + self->buffer_head_idx;
+#ifdef Py_GIL_DISABLED
+            // The whole buffer can wrap while a thread fills a node
+            busy = is_filling(self, oldest, 1);
+#endif
+            if (!busy) {
+                dropped = *oldest;
+                // The next writer doesn't set every field of the node
+                memset(&oldest->data, 0, sizeof(oldest->data));
+                self->buffer_head_idx += 1;
+                if (self->buffer_head_idx >= self->buffer_size) {
+                    self->buffer_head_idx = 0;
+                }
+            }
+        }
+        SNAPTRACE_THREAD_PROTECT_END();
+
+        if (node) {
+            return node;
+        }
+#ifdef Py_GIL_DISABLED
+        if (busy) {
+            yield_thread();
+            continue;
+        }
+#endif
+        clear_node(&dropped);
+    }
+}
+
+// The writer filled the node from get_next_node()
+static inline void
+node_filled(TracerObject* self, struct ThreadInfo* info)
+{
+#ifdef Py_GIL_DISABLED
+    if (CHECK_FLAG(self->check_flags, SNAPTRACE_STREAMING)) {
+        _Py_atomic_store_ptr_release(&info->filling, NULL);
+    }
+#endif
+}
+
+static inline struct EventNode*
+get_next_node(TracerObject* self, struct ThreadInfo* info)
+{
+    if (CHECK_FLAG(self->check_flags, SNAPTRACE_STREAMING)) {
+        return get_next_node_streaming(self, info);
+    }
+
     struct EventNode* node = NULL;
 
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
@@ -405,6 +507,7 @@ snaptrace_createthreadinfo(TracerObject* self) {
         if (node->tid == info->tid) {
             Py_DECREF(node->name);
             node->name = thread_name;
+            node->name_dumped = 0;
             node->thread_info = info;
             info->metadata_node = node;
             found_node = 1;
@@ -652,6 +755,18 @@ in_tracer_code(TracerObject* self)
     return info && info->writer_depth > 0;
 }
 
+int
+enter_writer(TracerObject* self, struct ThreadInfo** info_out)
+{
+    return writer_enter(self, info_out);
+}
+
+void
+exit_writer(struct ThreadInfo* info)
+{
+    writer_exit(info);
+}
+
 // Methods that control the tracer call this first
 static int
 check_control(TracerObject* self)
@@ -751,6 +866,9 @@ snaptrace_atfork_child(void)
         // The forking thread has a new tid in the child
         if (info) {
             info->writer_depth = 0;
+#ifdef Py_GIL_DISABLED
+            info->filling = NULL;
+#endif
             info->tid = get_tid();
             if (info->metadata_node) {
                 info->metadata_node->tid = info->tid;
@@ -1007,7 +1125,7 @@ tracer_pyreturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObje
                 func_args = pack_return_value(func_args, retval);
             }
 
-            struct EventNode* node = get_next_node(self);
+            struct EventNode* node = get_next_node(self, info);
 
             set_node_ts_type(node, info->stack_top->ts, PY_RETURN_NODE);
             node->data.fee.dur = dur;
@@ -1020,6 +1138,7 @@ tracer_pyreturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObje
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
                 node->data.fee.asyncio_task = Py_XNewRef(info->curr_task);
             }
+            node_filled(self, info);
         }
         // Finish return whether to log the data
         info->stack_top = info->stack_top->prev;
@@ -1104,7 +1223,7 @@ tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObjec
                 return 0;
             }
 
-            struct EventNode* node = get_next_node(self);
+            struct EventNode* node = get_next_node(self, info);
 
             set_node_ts_type(node, info->stack_top->ts, C_RETURN_NODE);
             node->data.fee.dur = dur;
@@ -1114,6 +1233,7 @@ tracer_creturn_callback(TracerObject* self, struct ThreadInfo* info, PyCodeObjec
             if (CHECK_FLAG(self->check_flags, SNAPTRACE_LOG_ASYNC)) {
                 node->data.fee.asyncio_task = Py_XNewRef(info->curr_task);
             }
+            node_filled(self, info);
         }
         // Finish return whether to log the data
         info->stack_top = info->stack_top->prev;
@@ -1659,7 +1779,7 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
 
         while (func_node->prev && info->curr_stack_depth > 0) {
             // Fake a FEE node to get the name
-            struct EventNode* fee_node = get_next_node(self);
+            struct EventNode* fee_node = get_next_node(self, info);
 
             fee_node->tid = meta_node->tid;
 
@@ -1677,6 +1797,8 @@ tracer__flush_unfinished(TracerObject* self, int flush_as_finish)
                 set_node_ts_type(fee_node, func_node->ts, flush_as_finish ? C_RETURN_NODE : C_CALL_NODE);
                 set_fee_cfunc(fee_node, func_node);
             }
+
+            node_filled(self, info);
 
             // Clean up the node
             Py_CLEAR(func_node->args);
@@ -2010,6 +2132,122 @@ tracer_clear(TracerObject* self, PyObject* Py_UNUSED(unused))
     Py_RETURN_NONE;
 }
 
+static void
+add_thread_name(PyObject* thread_names, struct MetadataNode* node)
+{
+    PyObject* item = Py_BuildValue("kO", node->tid, node->name);
+    if (!item || PyList_Append(thread_names, item) < 0) {
+        // The thread has no name in the trace then
+        PyErr_Clear();
+    }
+    Py_XDECREF(item);
+}
+
+// Take the buffer from the writers and give them the empty standby buffer, for
+// a flush(). The other threads keep writing, so only one thread can flush at a
+// time, which VizTracer.flush() ensures. The caller is a writer, so stop()
+// waits for it. A process forked during a flush() doesn't get the retired
+// buffer back and allocates another one.
+// retired gets the thread names that no previous call had, or all of them.
+// Return -1 on error, then nothing changed
+int
+swap_buffer(TracerObject* self, RetiredBuffer* retired, int all_names)
+{
+    struct EventNode* standby = self->standby_buffer;
+
+    if (!standby) {
+        standby = (struct EventNode*) PyMem_Calloc(self->buffer_size, sizeof(struct EventNode));
+        if (!standby) {
+            PyErr_NoMemory();
+            return -1;
+        }
+    }
+    self->standby_buffer = NULL;
+
+    retired->thread_names = PyList_New(0);
+    if (!retired->thread_names) {
+        self->standby_buffer = standby;
+        return -1;
+    }
+
+    // Nothing here runs Python code, so the buffer has all the events of the
+    // threads that exited. Their names are not needed after this dump
+    struct MetadataNode* exited = NULL;
+    struct ThreadInfo* exited_infos = NULL;
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    exited_infos = take_exited_threads(self);
+    retired->nodes = self->buffer;
+    retired->head_idx = self->buffer_head_idx;
+    retired->tail_idx = self->buffer_tail_idx;
+    self->buffer = standby;
+    self->buffer_head_idx = 0;
+    self->buffer_tail_idx = 0;
+    struct MetadataNode** link = &self->metadata_head;
+    while (*link) {
+        struct MetadataNode* node = *link;
+        if (node->thread_info) {
+            link = &node->next;
+        } else {
+            *link = node->next;
+            node->next = exited;
+            exited = node;
+        }
+    }
+    SNAPTRACE_THREAD_PROTECT_END();
+
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    for (struct MetadataNode* node = self->metadata_head; node; node = node->next) {
+        // Without events, there is no dump
+        if (retired->head_idx != retired->tail_idx && (all_names || !node->name_dumped)) {
+            node->name_dumped = 1;
+            add_thread_name(retired->thread_names, node);
+        }
+    }
+    SNAPTRACE_THREAD_PROTECT_END();
+    while (exited) {
+        struct MetadataNode* next = exited->next;
+        if (all_names || !exited->name_dumped) {
+            add_thread_name(retired->thread_names, exited);
+        }
+        Py_DECREF(exited->name);
+        PyMem_FREE(exited);
+        exited = next;
+    }
+
+#ifdef Py_GIL_DISABLED
+    // Wait for the writers that took a node of the retired buffer to fill it
+    int busy = 1;
+    while (busy) {
+        SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+        busy = is_filling(self, retired->nodes, self->buffer_size);
+        SNAPTRACE_THREAD_PROTECT_END();
+        if (busy) {
+            yield_thread();
+        }
+    }
+#endif
+
+    // This can run Python code
+    SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
+    free_taken_threads(exited_infos);
+    SNAPTRACE_THREAD_PROTECT_END();
+    return 0;
+}
+
+// The caller cleared the nodes of the retired buffer
+void
+return_buffer(TracerObject* self, RetiredBuffer* retired)
+{
+    if (self->standby_buffer) {
+        // The flush() forked, and the child already flushed
+        PyMem_FREE(retired->nodes);
+    } else {
+        self->standby_buffer = retired->nodes;
+    }
+    retired->nodes = NULL;
+    Py_CLEAR(retired->thread_names);
+}
+
 // Only the forking thread is in the child, so this doesn't need stop(), which
 // would reset the stack of the calls it's still in
 static PyObject*
@@ -2102,12 +2340,13 @@ add_instant(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObjec
         Py_INCREF(scope);
     }
 
-    node = get_next_node(self);
+    node = get_next_node(self, info);
     set_node_ts_type(node, get_ts(), INSTANT_NODE);
     node->tid = info->tid;
     node->data.instant.name = Py_NewRef(name);
     node->data.instant.args = Py_NewRef(instant_args);
     node->data.instant.scope = scope;
+    node_filled(self, info);
 
     Py_RETURN_NONE;
 }
@@ -2151,11 +2390,12 @@ add_counter(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObjec
         return NULL;
     }
 
-    node = get_next_node(self);
+    node = get_next_node(self, info);
     set_node_ts_type(node, get_ts(), COUNTER_NODE);
     node->tid = info->tid;
     node->data.counter.name = Py_NewRef(name);
     node->data.counter.args = Py_NewRef(counter_args);
+    node_filled(self, info);
 
     Py_RETURN_NONE;
 }
@@ -2179,13 +2419,14 @@ add_object(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObject
         object_args = Py_None;
     }
 
-    node = get_next_node(self);
+    node = get_next_node(self, info);
     set_node_ts_type(node, get_ts(), OBJECT_NODE);
     node->tid = info->tid;
     node->data.object.ph = Py_NewRef(ph);
     node->data.object.id = Py_NewRef(id);
     node->data.object.name = Py_NewRef(name);
     node->data.object.args = Py_NewRef(object_args);
+    node_filled(self, info);
 
     Py_RETURN_NONE;
 }
@@ -2201,11 +2442,12 @@ add_raw(TracerObject* self, struct ThreadInfo* info, PyObject* args, PyObject* k
         return NULL;
     }
 
-    node = get_next_node(self);
+    node = get_next_node(self, info);
     node->tid = info->tid;
     // The raw dict has its own timestamp
     set_node_ts_type(node, 0, RAW_NODE);
     node->data.raw = Py_NewRef(raw);
+    node_filled(self, info);
 
     Py_RETURN_NONE;
 }
@@ -2396,6 +2638,7 @@ static PyMethodDef Tracer_methods[] = {
     {"stop", (PyCFunction)tracer_stop, METH_O, "stop profiling"},
     {"dump", (PyCFunction)tracer_dump, METH_VARARGS|METH_KEYWORDS, "dump buffer to a binary writable object"},
     {"_has_events", (PyCFunction)tracer_has_events, METH_NOARGS, "whether the buffer has events"},
+    {"_dump_and_swap", (PyCFunction)tracer_dump_and_swap, METH_VARARGS, "dump buffer while tracing, in streaming mode"},
     {"clear", (PyCFunction)tracer_clear, METH_NOARGS, "clear buffer"},
     {"_clear_after_fork", (PyCFunction)tracer_clear_after_fork, METH_NOARGS, "clear the buffer inherited from the parent process"},
     {"_control_enter", (PyCFunction)tracer_control_enter, METH_NOARGS, "enter a method that controls the tracer"},
@@ -2460,6 +2703,8 @@ Tracer_New(PyTypeObject* type, PyObject* args, PyObject* kwargs)
         self->buffer = NULL;
         self->buffer_head_idx = 0;
         self->buffer_tail_idx = 0;
+        self->standby_buffer = NULL;
+        self->stream_interval = 0;
         self->sync_marker = 0;
         self->metadata_head = NULL;
     } else {
@@ -2515,6 +2760,7 @@ Tracer_dealloc(TracerObject* self)
     Py_XDECREF(self->exclude_files);
     Py_XDECREF(self->filter_files);
     PyMem_FREE(self->buffer);
+    PyMem_FREE(self->standby_buffer);
 
     // Free what the infos own, before the MetadataNodes are freed. The infos
     // of the threads that are still running leak, but they no longer own

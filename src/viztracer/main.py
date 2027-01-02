@@ -114,6 +114,16 @@ class VizUI:
             help="minimum duration of function to log",
         )
         parser.add_argument(
+            "--stream_interval",
+            type=float,
+            default=0,
+            help=(
+                "above 0, let the program send its trace while it runs by calling flush() "
+                "of the tracer, so a killed process keeps what it sent. Nothing is sent "
+                "automatically yet, so the number has no other effect"
+            ),
+        )
+        parser.add_argument(
             "--exclude_files",
             nargs="*",
             default=None,
@@ -484,6 +494,16 @@ class VizUI:
                 f"Can't convert {options.min_duration} to time. Format should be 0.3ms or 13us",
             )
 
+        if not 0 <= options.stream_interval < float("inf"):
+            return False, "--stream_interval has to be a number of seconds"
+        if (
+            options.stream_interval
+            and options.ignore_multiprocess
+            and options.report_endpoint is None
+            and os.getenv("VIZTRACER_REPORT_SERVER_ENDPOINT") is None
+        ):
+            return False, "--stream_interval doesn't work with --ignore_multiprocess"
+
         if options.log_torch:
             try:
                 import torch  # type: ignore  # noqa: F401
@@ -535,6 +555,7 @@ class VizUI:
             "plugins": options.plugins,
             "trace_self": options.trace_self,
             "min_duration": min_duration,
+            "stream_interval": options.stream_interval,
             "process_name": None,
         }
         # VizTracer only takes these before the program starts
