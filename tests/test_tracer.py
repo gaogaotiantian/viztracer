@@ -7,9 +7,10 @@ import gzip
 import io
 import json
 import os
+import re
 import tempfile
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from viztracer import VizTracer, __version__, ignore_function
 from viztracer.report_writer import ReportWriter
@@ -221,6 +222,81 @@ class TestTracer(BaseTmpl):
             result["total_entries"], len([e for e in events if e["ph"] != "M"])
         )
         self.assertEqual(result["functions"], functions)
+
+    def test_log_func_entry(self):
+        class A:
+            def entry_method(self):
+                pass
+
+        async def entry_async():
+            pass
+
+        def entry_gen():
+            yield
+
+        def other_entry():
+            pass
+
+        def entry_unfinished():
+            tracer.stop()
+
+        tracer = VizTracer(
+            verbose=0, log_async=True, log_func_entry=["entry_.*", "fib"]
+        )
+        self.assertEqual(tracer.init_kwargs["log_func_entry"], ["entry_.*", "fib"])
+        # Like --attach, or a child process that creates its own tracer
+        tracer = VizTracer(**json.loads(json.dumps(tracer.init_kwargs)))
+        tracer.start()
+        A().entry_method()
+        asyncio.run(entry_async())
+        list(entry_gen())
+        other_entry()
+        fib(1)
+        entry_unfinished()
+        buf = io.BytesIO()
+        result = tracer.dump(buf, os.getpid(), "test", consume=False)
+        events = json.loads(b"[" + buf.getvalue() + b"]")
+        self.assertEqual(result["event_count"], len(events))
+
+        entries = [e for e in events if e["ph"] == "i"]
+        # A generator is entered again when it resumes
+        names = ["entry_method", "entry_async", "entry_gen", "entry_gen"]
+        names += ["fib", "entry_unfinished"]
+        self.assertEqual(
+            [e["name"] for e in entries],
+            [f"Function Entry - {name} = '{name} is called'" for name in names],
+        )
+        calls = [e for e in events if e["ph"] in "XB"]
+        self.assertIn("B", [e["ph"] for e in calls])
+        for name, entry in zip(names, entries):
+            self.assertTrue(
+                any(
+                    name in call["name"]
+                    and all(call[key] == entry[key] for key in ("ts", "pid", "tid"))
+                    for call in calls
+                )
+            )
+
+        # The error of a failed write is kept
+        file = Mock()
+        file.write.side_effect = OSError("disk full")
+        tracer.start()
+        fib(20)  # Fill the write buffer of dump()
+        tracer.stop()
+        with self.assertRaisesRegex(OSError, "disk full"):
+            tracer.dump(file, os.getpid(), "test", consume=False)
+
+        # It's applied when the trace is saved
+        tracer.log_func_entry = None
+        buf = io.BytesIO()
+        tracer.dump(buf, os.getpid(), "test")
+        self.assertNotIn(b"Function Entry", buf.getvalue())
+
+        # A bad regex fails before it can lose a trace
+        with self.assertRaises(re.error):
+            VizTracer(verbose=0, log_func_entry=["("])
+        with self.assertRaises(TypeError):
+            tracer.log_func_entry = "fib"
 
 
 class TestCTracer(BaseTmpl):

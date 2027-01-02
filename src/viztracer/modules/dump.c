@@ -390,6 +390,8 @@ typedef struct {
     PyObject* functions;   // name -> [filename, lineno], or None for raw events
     PyObject* code_dict;  // code objects already in functions
     PyObject* task_dict;  // asyncio task -> name, NULL unless LOG_ASYNC
+    PyObject* log_func_entry;  // list of regexes, NULL to log no entries
+    unsigned long func_entry_count;
     // Direct-mapped cache of the code objects already in functions, so the
     // hot path is a pointer compare instead of a dict lookup
     PyCodeObject* code_cache[1024];
@@ -504,6 +506,62 @@ write_fee_name(Writer* w, struct EventNode* node)
     }
 }
 
+// The fields every event but the raw ones starts with
+static void
+write_event_header(Dump* d, struct EventNode* node, unsigned long tid)
+{
+    Writer* w = &d->w;
+    W_LIT(w, ",{\"pid\":");
+    w_int(w, (long long)d->pid);
+    W_LIT(w, ",\"tid\":");
+    w_int(w, (long long)tid);
+    W_LIT(w, ",\"ts\":");
+    w_us(w, system_ts_to_ns(get_node_ts(node)));
+    W_LIT(w, ",");
+}
+
+// Whether a regex of log_func_entry matches the name, -1 on error
+static int
+match_func_entry(Dump* d, PyObject* name)
+{
+    for (Py_ssize_t i = 0; i < PyList_Size(d->log_func_entry); i++) {
+        PyObject* pattern = PySequence_GetItem(d->log_func_entry, i);
+        if (pattern == NULL) {
+            return -1;
+        }
+        PyObject* match = PyObject_CallMethod(re_module, "fullmatch", "OO", pattern, name);
+        Py_DECREF(pattern);
+        if (match == NULL) {
+            return -1;
+        }
+        Py_DECREF(match);
+        if (match != Py_None) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// An instant event at the start of a Python call that log_func_entry matches
+static void
+write_func_entry(Dump* d, struct EventNode* node, unsigned long tid)
+{
+    Writer* w = &d->w;
+    PyObject* name = node->data.fee.code->co_name;
+    int matched = match_func_entry(d, name);
+    if (matched < 0) {
+        w->failed = 1;
+    } else if (matched) {
+        write_event_header(d, node, tid);
+        W_LIT(w, "\"ph\":\"i\",\"cat\":\"INSTANT\",\"name\":\"Function Entry - ");
+        w_str(w, name);
+        W_LIT(w, " = '");
+        w_str(w, name);
+        W_LIT(w, " is called'\",\"args\":null,\"s\":\"p\"}");
+        d->func_entry_count++;
+    }
+}
+
 // One trace event. The caller wrote the array elements before this one, so
 // every event starts with the comma that separates them.
 static void
@@ -555,13 +613,7 @@ write_event(Dump* d, struct EventNode* node)
         return;
     }
 
-    W_LIT(w, ",{\"pid\":");
-    w_int(w, (long long)d->pid);
-    W_LIT(w, ",\"tid\":");
-    w_int(w, (long long)tid);
-    W_LIT(w, ",\"ts\":");
-    w_us(w, system_ts_to_ns(get_node_ts(node)));
-    W_LIT(w, ",");
+    write_event_header(d, node, tid);
 
     switch (type) {
     case PY_CALL_NODE:
@@ -653,6 +705,11 @@ write_event(Dump* d, struct EventNode* node)
         return;
     }
     W_LIT(w, "}");
+
+    if (d->log_func_entry != NULL && !w->failed &&
+            (type == PY_CALL_NODE || type == PY_RETURN_NODE)) {
+        write_func_entry(d, node, tid);
+    }
 }
 
 // {"ph":"M","pid":P,"tid":T,"name":"<kind>","args":{"name":V}}. The caller
@@ -731,6 +788,8 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
         return NULL;
     }
 
+    d.log_func_entry = Py_XNewRef(self->log_func_entry);
+
     SNAPTRACE_THREAD_PROTECT_START(&snaptrace_mutex);
     curr = self->buffer + self->buffer_head_idx;
     overflowed = ((self->buffer_tail_idx + 1) % self->buffer_size) == self->buffer_head_idx;
@@ -797,6 +856,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     Py_XDECREF(d.task_dict);
     Py_XDECREF(d.code_dict);
     end_release();
+    Py_XDECREF(d.log_func_entry);
     Py_XDECREF(d.w.write);
     if (d.w.failed) {
         Py_XDECREF(d.functions);
@@ -805,7 +865,7 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     result = Py_BuildValue("{s:O,s:k,s:k,s:O}",
             "overflow", overflowed ? Py_True : Py_False,
             "total_entries", counter,
-            "event_count", counter + metadata_count,
+            "event_count", counter + metadata_count + d.func_entry_count,
             "functions", d.functions);
     Py_XDECREF(d.functions);
     return result;

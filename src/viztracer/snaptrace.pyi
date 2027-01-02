@@ -34,6 +34,8 @@ class Tracer:
     log_only: bool
     # Called with each argument/return value to get its string
     log_func_repr: Callable[[Any], str] | None
+    # Regexes, dump() logs the entries of the functions they match
+    log_func_entry: list[str] | None
 
     def __init__(self, tracer_entries: int, /) -> None: ...
     def threadtracefunc(self, frame: FrameType, event: str, arg: Any, /) -> None:

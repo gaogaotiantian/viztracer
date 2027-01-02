@@ -471,6 +471,31 @@ Tracer_log_func_repr_getter(TracerObject* self, void* closure)
     return Py_NewRef(self->log_func_repr);
 }
 
+static int
+Tracer_log_func_entry_setter(TracerObject* self, PyObject* value, void* closure)
+{
+    if (check_setter(self, value) < 0) {
+        return -1;
+    }
+
+    if (!PyList_Check(value) && value != Py_None) {
+        PyErr_SetString(PyExc_TypeError, "log_func_entry must be a list or None");
+        return -1;
+    }
+
+    Py_XSETREF(self->log_func_entry, value == Py_None ? NULL : Py_NewRef(value));
+    return 0;
+}
+
+static PyObject*
+Tracer_log_func_entry_getter(TracerObject* self, void* closure)
+{
+    if (self->log_func_entry == NULL) {
+        Py_RETURN_NONE;
+    }
+    return Py_NewRef(self->log_func_entry);
+}
+
 PyGetSetDef Tracer_getsetters[] = {
     {"max_stack_depth", (getter)Tracer_max_stack_depth_getter, (setter)Tracer_max_stack_depth_setter, "max_stack_depth", NULL},
     {"include_files", (getter)Tracer_include_files_getter, (setter)Tracer_include_files_setter, "include_files", NULL},
@@ -486,5 +511,6 @@ PyGetSetDef Tracer_getsetters[] = {
     {"trace_self", (getter)Tracer_trace_self_getter, (setter)Tracer_trace_self_setter, "trace_self", NULL},
     {"log_only", (getter)Tracer_log_only_getter, (setter)Tracer_log_only_setter, "log_only", NULL},
     {"log_func_repr", (getter)Tracer_log_func_repr_getter, (setter)Tracer_log_func_repr_setter, "log_func_repr", NULL},
+    {"log_func_entry", (getter)Tracer_log_func_entry_getter, (setter)Tracer_log_func_entry_setter, "log_func_entry", NULL},
     {NULL}
 };

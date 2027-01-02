@@ -528,6 +528,7 @@ class VizUI:
             "log_only": options.log_only,
             "log_async": options.log_async,
             "log_audit": options.log_audit,
+            "log_func_entry": options.log_func_entry,
             "log_torch": options.log_torch,
             "pid_suffix": options.pid_suffix,
             "register_global": True,
@@ -543,7 +544,6 @@ class VizUI:
             "log_number": options.log_number,
             "log_attr": options.log_attr,
             "log_func_exec": options.log_func_exec,
-            "log_func_entry": options.log_func_entry,
             "log_exception": options.log_exception,
             "log_exit": options.log_exit,
         }
