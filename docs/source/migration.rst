@@ -202,7 +202,7 @@ returned that tracer after the block.
 
 The methods that control the tracer, like ``start()``, ``stop()``, ``save()`` and ``clear()``, also raise
 ``RuntimeError`` when two threads call them at the same time, or when they are called from code that the
-tracer runs, like the ``__repr__`` of an argument with ``log_func_args``. See
+tracer runs, like the ``__repr__`` of an argument with ``log_func_args`` or the ``__del__`` of a logged object. See
 :ref:`tracer_threads` for details.
 
 pause() and resume() work on the current thread

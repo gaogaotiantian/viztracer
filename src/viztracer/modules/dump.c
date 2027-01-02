@@ -760,8 +760,12 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
         // A consuming dump() empties the buffer whether it succeeds or not: the
         // events that were already written are gone, so the unwritten ones
         // can't be kept
+        // Writing is not in the release, as a SIGTERM handler can run in it and
+        // has to save the trace
         if (consume) {
+            begin_release();
             clear_node(curr);
+            end_release();
         }
         curr = curr + 1;
         if (curr == self->buffer + self->buffer_size) {
@@ -788,8 +792,11 @@ tracer_dump(TracerObject* self, PyObject* args, PyObject* kw)
     w_flush(&d.w);
     SNAPTRACE_THREAD_PROTECT_END();
 
+    // These can have the last references to the tasks and the code
+    begin_release();
     Py_XDECREF(d.task_dict);
     Py_XDECREF(d.code_dict);
+    end_release();
     Py_XDECREF(d.w.write);
     if (d.w.failed) {
         Py_XDECREF(d.functions);
